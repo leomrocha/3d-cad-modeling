@@ -28,6 +28,12 @@ It never starts OCS, removes stale descriptors, automatically retries or saves a
 6. A definitive stale-state rejection permits refreshing and reconsidering the edit, not blind batch replay. Establish that a write did not commit before issuing a new identity.
 
 
+## Capture a model-aligned native view
+
+1. Open the checked saved model in an owned OpenCADStudio GUI session. Identify the model's positive up direction in world coordinates and select a base view that shows its projection. Set the camera twist so that the projection points toward the top of the viewport. In OpenCADStudio 2026.42, `-VIEW SWISO` followed by `DVIEW`, `TW`, `300`, and Enter aligned world +Y up for that base view. Choose the twist for the actual model frame and base view. Confirm the upward projection from the visible world axes or two known world points.
+2. For a mating-interface close-up, pass the verified handles of both mating features to `view_focus` with `highlight: false`. Check that the result reports `zoomed: true` and inspect the frame for both features. Keep the focused zoom for the capture.
+3. Request `capture` with `scope: "viewport"`. If capture is asynchronous, poll the original request ID with a bounded wait. Retain the completed response's camera and image dimensions with the PNG hash and saved model hash.
+
 ## Verify layer isolation and restoration
 
 1. Read the live layer table and the matching layer records. Pin the drawing identity, layer handles and original visibility flags. Resolve effective layers through visible assembly occurrences, including nested block instances.
