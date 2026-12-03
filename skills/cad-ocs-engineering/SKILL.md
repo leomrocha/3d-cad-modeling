@@ -164,6 +164,8 @@ Save IN_PROGRESS files and models incrementally and save the completed revision 
 
 For calculations and solver work, use [computational engineering](references/computational-engineering.md) and the [model contract](references/model-contract.md). Supply actual material, load, boundary and convergence inputs. Format conversion records its source, target, tool and preserved/changed information.
 
+For a builder-to-verifier handoff, identify the saved path and hash, requested representation, expected bodies and occurrences, completed checks and checks assigned to the verifier. Compare the saved geometry with that inventory using the authorized persistence method. Check that alternate views of one assembly preserve its occurrence count. Record each verification result against its own requirement.
+
 ## Report and preserve evidence
 
 Report actual actions, paths, units, frames, measurements, errors and checks. Keep original source bytes, native models, operation journals, verified checkpoints and output receipts in caller-owned persistent storage. Use [evidence labels and capability checks](references/sources-and-capabilities.md) and report the representation actually constructed.
