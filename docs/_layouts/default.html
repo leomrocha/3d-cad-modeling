@@ -23,6 +23,7 @@
             {% for section in site.navigation %}
             <li><a href="{% unless page.url == "/" %}{{ '/' | relative_url }}{% endunless %}#{{ section.id | escape }}">{{ section.title | escape }}</a></li>
             {% endfor %}
+            <li><a href="{{ '/materials-catalogue.html' | relative_url }}"{% if page.url == '/materials-catalogue.html' %} aria-current="page"{% endif %}>Materials Catalogue</a></li>
           </ul>
         </nav>
       </aside>

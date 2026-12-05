@@ -13,6 +13,7 @@ exclude:
   - examples
   - tools.md
   - PAGES.md
+  - generate-materials-catalogue.sh
 navigation:
   - title: "TLDR Install"
     id: tldr-install

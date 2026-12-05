@@ -83,6 +83,8 @@ When I see things are ready enough, I send the automated 3D modeling pipeline to
 2. `skills/` — agent task instructions.
 3. `scripts/` and `tests/` — reusable helpers and their checks.
 
+[Materials Catalogue]({{ '/materials-catalogue.html' | relative_url }}) lists sources for physical material properties, with publisher routes, evidence and data licence findings.
+
 ## Examples
 
 ### Tractor service-access assembly
