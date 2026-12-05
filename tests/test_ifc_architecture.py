@@ -773,6 +773,58 @@ class IFCArchitectureTests(unittest.TestCase):
         self.assertEqual(related_room_features(model, room_ids=[room.GlobalId]), {room: ()})
         self.assertEqual(model.to_string(), before)
 
+    def test_related_spatial_zone_keeps_native_links_and_room_boundaries(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, levels, (room, _) = self.building(schema)
+                zone = run("root.create_entity", model, ifc_class="IfcSpatialZone", predefined_type="THERMAL")
+                group = run("root.create_entity", model, ifc_class="IfcZone", name="Outer zone")
+                run("group.assign_group", model, products=[zone], group=group)
+                column, _ = self.product(model, body, levels[0], "IfcColumn", "Referenced column")
+                fixture, _ = self.product(model, body, zone, "IfcFurnishingElement", "Contained fixture")
+                wall, _ = self.product(model, body, levels[0], name="Room boundary")
+                reference = run("spatial.reference_structure", model, products=[room, column],
+                                relating_structure=zone)
+                boundary = model.create_entity(
+                    "IfcRelSpaceBoundary", GlobalId=ifcopenshell.guid.new(), RelatingSpace=room,
+                    RelatedBuildingElement=wall, PhysicalOrVirtualBoundary="PHYSICAL",
+                    InternalOrExternalBoundary="INTERNAL",
+                )
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+                source = Path(directory) / "original.ifc"
+                model.write(str(source))
+                original = source.read_bytes()
+                reopened = ifcopenshell.open(str(source))
+                snapshot = reopened.to_string()
+                expected = {
+                    (zone.GlobalId, room.GlobalId, reference.GlobalId),
+                    (zone.GlobalId, column.GlobalId, reference.GlobalId),
+                    (zone.GlobalId, fixture.GlobalId, fixture.ContainedInStructure[0].GlobalId),
+                    (room.GlobalId, wall.GlobalId, boundary.GlobalId),
+                }
+                for selected_id in (zone.GlobalId, group.GlobalId):
+                    matches = related_room_features(reopened, zone_ids=[selected_id])
+                    rows = {(item.GlobalId, feature.GlobalId, relation.GlobalId)
+                            for item, features in matches.items() for feature, relation in features}
+                    self.assertEqual(rows, expected)
+                    output = StringIO()
+                    with redirect_stdout(output):
+                        main(["related", str(source), "--zone", selected_id])
+                    printed = [line.split("\t") for line in output.getvalue().splitlines()]
+                    self.assertEqual(len(printed), len(expected))
+                    self.assertEqual({(item, feature, relation_id)
+                                      for item, feature, _, _, _, relation_id in printed}, expected)
+                self.assertEqual(reopened.to_string(), snapshot)
+                self.assertFalse(reopened.history)
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(list(source.parent.iterdir()), [source])
+
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:
             source = Path(directory) / "source.ifc"

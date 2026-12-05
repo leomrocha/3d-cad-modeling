@@ -123,8 +123,8 @@ created = create_default_room_zones(model, selected_room_ids, thermal_zone_ids=k
 
 ## Find features related to IFC rooms or zones
 
-1. Select the rooms or `IfcZone` groups by GlobalId. Pass `--room` or `--zone` to `related` mode. Repeat either option for multiple selections. Zone selections include rooms in nested zone memberships.
-2. Read each result as source room, related feature, feature class, feature name, relationship class and relationship GlobalId. The command reads native room boundaries, containment and spatial references. A shared boundary feature appears under each room that has a boundary relationship to it.
+1. Select rooms or zones by GlobalId. Pass `--room` for an `IfcSpace` or `--zone` for an `IfcZone` or `IfcSpatialZone` in `related` mode. Repeat either option for multiple selections. Group selections include rooms and spatial zones in nested zone memberships.
+2. Read each result as source room or spatial zone, related feature, feature class, feature name, relationship class and relationship GlobalId. The command reads native room boundaries, containment and spatial references. For a spatial zone, it also follows its contained or referenced rooms to their own feature links. A shared boundary feature appears under each room that has a boundary relationship to it.
 3. Use the feature GlobalIds with [IFC object search](#find-objects-in-an-ifc-model) to select the required objects. The relationships describe how the source room relates to a feature. The command leaves the IFC model and its zone assignments unchanged.
 
 ```sh

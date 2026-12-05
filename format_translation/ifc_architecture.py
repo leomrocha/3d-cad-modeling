@@ -250,14 +250,16 @@ def rename_object(model, global_id, name):
 
 
 def _ifc_objects_by_id(model, global_ids, ifc_class):
+    classes = (ifc_class,) if isinstance(ifc_class, str) else ifc_class
+    expected = " or ".join(classes)
     objects = {}
     for global_id in global_ids:
         try:
             entity = model.by_guid(global_id)
         except RuntimeError as error:
-            raise ValueError(f"No {ifc_class} with GlobalId {global_id!r}") from error
-        if not entity.is_a(ifc_class):
-            raise ValueError(f"GlobalId {global_id!r} belongs to {entity.is_a()}, expected {ifc_class}")
+            raise ValueError(f"No {expected} with GlobalId {global_id!r}") from error
+        if not any(entity.is_a(candidate) for candidate in classes):
+            raise ValueError(f"GlobalId {global_id!r} belongs to {entity.is_a()}, expected {expected}")
         objects[global_id] = entity
     return objects.values()
 
@@ -279,34 +281,47 @@ def room_zone_memberships(model, room_ids):
     return memberships
 
 
+def _spatial_feature_links(spatial):
+    for attribute in ("ContainsElements", "ReferencesElements"):
+        for relation in getattr(spatial, attribute, ()):
+            yield from ((item, relation) for item in relation.RelatedElements if item.is_a("IfcProduct"))
+
+
 def related_room_features(model, *, room_ids=(), zone_ids=()):
-    """Return each selected room's explicit (feature, relationship) pairs."""
+    """Return explicit (feature, relationship) pairs by room or spatial zone."""
     rooms = set(_ifc_objects_by_id(model, room_ids, "IfcSpace"))
-    pending = list(_ifc_objects_by_id(model, zone_ids, "IfcZone"))
+    zone_classes = ("IfcZone", "IfcSpatialZone")
+    pending = list(_ifc_objects_by_id(model, zone_ids, zone_classes))
     visited = set()
+    results = {}
     while pending:
         zone = pending.pop()
         if zone in visited:
             continue
         visited.add(zone)
+        if zone.is_a("IfcSpatialZone"):
+            links = list(_spatial_feature_links(zone))
+            results[zone] = links
+            rooms.update(item for item, _ in links if item.is_a("IfcSpace"))
+            continue
         for relation in zone.IsGroupedBy:
             for member in relation.RelatedObjects:
                 if member.is_a("IfcSpace"):
                     rooms.add(member)
-                elif member.is_a("IfcZone"):
+                elif any(member.is_a(candidate) for candidate in zone_classes):
                     pending.append(member)
 
-    results = {}
-    for room in sorted(rooms, key=_identity):
+    for room in rooms:
         features = [
             (boundary.RelatedBuildingElement, boundary)
             for boundary in room.BoundedBy if boundary.RelatedBuildingElement is not None
         ]
-        for attribute in ("ContainsElements", "ReferencesElements"):
-            for relation in getattr(room, attribute, ()):
-                features.extend((item, relation) for item in relation.RelatedElements if item.is_a("IfcProduct"))
-        results[room] = tuple(sorted(features, key=lambda pair: (_identity(pair[0]), _identity(pair[1]))))
-    return results
+        features.extend(_spatial_feature_links(room))
+        results[room] = features
+    return {
+        source: tuple(sorted(results[source], key=lambda pair: (_identity(pair[0]), _identity(pair[1]))))
+        for source in sorted(results, key=_identity)
+    }
 
 
 def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
@@ -471,9 +486,9 @@ def _related_main(argv):
         matches = related_room_features(model, room_ids=options.room, zone_ids=options.zone)
     except (OSError, ValueError, RuntimeError, ImportError) as error:
         parser.exit(2, f"{error}\n")
-    for room, features in matches.items():
+    for source, features in matches.items():
         for feature, relation in features:
-            print(f"{_identity(room)}\t{_identity(feature)}\t{feature.is_a()}\t{feature.Name or ''!r}"
+            print(f"{_identity(source)}\t{_identity(feature)}\t{feature.is_a()}\t{feature.Name or ''!r}"
                   f"\t{relation.is_a()}\t{_identity(relation)}")
 
 
