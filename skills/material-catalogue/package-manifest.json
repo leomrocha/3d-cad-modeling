@@ -12,7 +12,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "80c7908efcf9a1532a455b79fca95e14b1d4234d69e62f1dc16cfa49a6ac0554"
+      "sha256": "2ce137a441b307011abaae130854207f065a7896a25a59841a7b8f0e8b3a8719"
     },
     "references/material-source-download.md": {
       "source": "references/material-source-download.md",
@@ -52,7 +52,7 @@
     },
     "scripts/material_catalogue_store.py": {
       "source": "scripts/material_catalogue_store.py",
-      "sha256": "8429f0be0c62724c19ca52fa7256e1e4e739028cb7e264df6c97834b916d9c03"
+      "sha256": "5522489be65f7ac3c5369aefecae10e90b8e8a51b277064e7d4f20552d4002c4"
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",

@@ -40,7 +40,7 @@ _DEPENDENCY_LOCATORS = {
     ("002", "Modelica unit declaration"): "base-classes",
 }
 _LOCATOR_DIGEST = re.compile(
-    r"(?P<filename>.+), lines? [0-9]+(?:–[0-9]+)?(?:, [^,]+)?, SHA-256 (?P<digest>[0-9a-f]{64})"
+    r"(?P<filename>.+), (?P<location>lines? [0-9]+(?:–[0-9]+)?(?:, [^,]+)?), SHA-256 (?P<digest>[0-9a-f]{64})"
 )
 _SCALAR = re.compile(r"[+-]?[ \t]*(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _UNITS = {
@@ -54,10 +54,25 @@ _UNITS = {
     "kJ/(kg.K)": ("specific_heat_capacity", 1000),
     "kJ/(kg·K)": ("specific_heat_capacity", 1000),
 }
+_PROPERTY_QUANTITIES = {
+    "thermal_conductivity": "thermal_conductivity",
+    "density": "density",
+    "specific_heat_capacity": "specific_heat_capacity",
+    "brdf_am15g": "inverse_solid_angle",
+    "brdf_spectral": "inverse_solid_angle",
+}
 
 
 class StoreError(ValueError):
     """The selected catalogue evidence or local index could not be used."""
+
+
+class RevisionConflict(StoreError):
+    """The candidate's base revision has changed."""
+
+
+type _EvidenceRef = tuple[str, str, str | None, str | None, str]
+type _ManifestKey = tuple[str, str, str]
 
 
 @dataclass(frozen=True)
@@ -66,6 +81,7 @@ class Candidate:
     records: tuple[MaterialRecord, ...]
     diagnostics: tuple[str, ...] = ()
     manifests: tuple[ArtifactManifest, ...] = ()
+    base_revisions: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -122,11 +138,12 @@ def candidate_path(destination: Path, sha256: str) -> Path:
 
 def _stage(
     destination: Path, records: tuple[MaterialRecord, ...], diagnostics: tuple[str, ...] = (),
-    manifests: tuple[ArtifactManifest, ...] = (),
+    manifests: tuple[ArtifactManifest, ...] = (), *, base_revisions: tuple[int, ...],
 ) -> Candidate:
     data = _json({
         "version": _VERSION, "records": [asdict(record) for record in records],
         "diagnostics": diagnostics, "manifests": [asdict(manifest) for manifest in manifests],
+        "base_revisions": base_revisions,
     }).encode("utf-8")
     sha256 = hashlib.sha256(data).hexdigest()
     path = candidate_path(destination, sha256)
@@ -145,7 +162,7 @@ def _stage(
                     raise StoreError(f"Staged candidate {sha256} has different contents. See {path}.")
         finally:
             temporary.unlink(missing_ok=True)
-    return Candidate(sha256, records, diagnostics, manifests)
+    return Candidate(sha256, records, diagnostics, manifests, base_revisions)
 
 
 def _verified_manifest(
@@ -211,7 +228,8 @@ def extract_candidate(
         records, diagnostics = extract_hannover(destination=destination, materials=support, measurements=original)
     else:
         records, diagnostics = extract_modelica(destination=destination, material=original, base_classes=support)
-    return _stage(destination, records, diagnostics, (original, support))
+    bases = _candidate_bases(destination, records)
+    return _stage(destination, records, diagnostics, (original, support), base_revisions=bases)
 
 
 def stage_manual_candidate(
@@ -226,6 +244,7 @@ def stage_manual_candidate(
     if any(record.identity.source_id != source_id for record in records):
         raise StoreError(f"Manual entries must identify selected source {source_id}")
     catalogue = catalogue if catalogue is not None else load_catalogue()
+    bases = _candidate_bases(destination, records, manual=True)
     manifests = {}
     for record in records:
         identity = record.identity
@@ -237,7 +256,7 @@ def stage_manual_candidate(
             except StoreError:
                 # Validation reports malformed locators beside their observations.
                 continue
-            for resource_id, digest, _, _ in references:
+            for resource_id, digest, _, _, _ in references:
                 key = identity.source_id, resource_id, digest
                 if key not in manifests:
                     try:
@@ -245,7 +264,13 @@ def stage_manual_candidate(
                     except (DownloadError, StoreError):
                         # Validation reports missing evidence beside its observation.
                         manifests[key] = None
-    return _stage(destination, records, manifests=tuple(item for item in manifests.values() if item is not None))
+    for record, base in zip(records, bases, strict=True):
+        inherited, _ = _carried_dependencies(destination, record, base)
+        manifests.update(inherited)
+    return _stage(
+        destination, records, manifests=tuple(item for item in manifests.values() if item is not None),
+        base_revisions=bases,
+    )
 
 
 def read_candidate(destination: Path, sha256: str) -> Candidate:
@@ -257,9 +282,16 @@ def read_candidate(destination: Path, sha256: str) -> Candidate:
         payload = json.loads(data)
         if payload["version"] != _VERSION:
             raise StoreError(f"Unsupported candidate format version {payload['version']}")
+        bases = payload.get("base_revisions")
+        if bases is not None and (
+            not isinstance(bases, list) or len(bases) != len(payload["records"])
+            or any(type(base) is not int or base < 0 for base in bases)
+        ):
+            raise StoreError("Candidate contains invalid base revisions")
         return Candidate(
             sha256, tuple(_decode_record(row) for row in payload["records"]),
             tuple(payload["diagnostics"]), tuple(ArtifactManifest(**row) for row in payload["manifests"]),
+            tuple(bases) if bases is not None else None,
         )
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise StoreError(f"Cannot read candidate {sha256} at {path}: {exc}") from exc
@@ -273,12 +305,26 @@ def _record_key(identity: RecordIdentity) -> tuple[str, str, str, str]:
     return identity.source_id, identity.release, identity.resource_id, identity.source_record_id
 
 
+def _candidate_bases(
+    destination: Path, records: tuple[MaterialRecord, ...], *, manual: bool = False,
+) -> tuple[int, ...]:
+    latest = {_record_key(record.identity): record.identity.revision for record in read_record_index(destination).records}
+    bases = []
+    for record in records:
+        key = _record_key(record.identity)
+        revision = latest.get(key, 0) if all(map(_nonempty, key)) else 0
+        if revision and manual and type(record.identity.revision) is int and record.identity.revision > 0:
+            revision = record.identity.revision
+        bases.append(revision)
+    return tuple(bases)
+
+
 def _evidence_refs(
     identity: RecordIdentity, value: PropertyValue,
-) -> Iterator[tuple[str, str, str | None, str | None]]:
+) -> Iterator[_EvidenceRef]:
     locator = value.source_locator
     if _nonempty(locator.artifact_sha256):
-        yield identity.resource_id, locator.artifact_sha256, locator.filename, locator.url
+        yield identity.resource_id, locator.artifact_sha256, locator.filename, locator.url, locator.location
     for name, location in value.conditions:
         resource = _DEPENDENCY_LOCATORS.get((identity.source_id, name))
         if resource:
@@ -287,7 +333,63 @@ def _evidence_refs(
                 match = _LOCATOR_DIGEST.fullmatch(part)
                 if match is None:
                     raise StoreError(f"{name} requires an original filename, source locator and SHA-256.")
-                yield resource, match["digest"], match["filename"], None
+                yield resource, match["digest"], match["filename"], None, match["location"]
+
+
+def _carried_dependencies(
+    destination: Path, record: MaterialRecord, base: int,
+) -> tuple[dict[_ManifestKey, ArtifactManifest], dict[int, tuple[_EvidenceRef, ...]]]:
+    """Find dependency pins from accepted evidence for observations carried into a correction."""
+    identity = record.identity
+    resources, dependency = _ADAPTERS.get(identity.source_id, ((), ""))
+    if not base or identity.resource_id not in resources:
+        return {}, {}
+    path = _private_path(destination, _INDEX)
+    if not path.is_file():
+        return {}, {}
+    manifests = {}
+    by_digest = {}
+    by_location = {}
+    try:
+        with closing(_open_readonly(path)) as connection:
+            rows = connection.execute(
+                "SELECT revision, CAST(payload AS BLOB), CAST(payload_sha256 AS BLOB), evidence"
+                " FROM records JOIN reviews ON candidate_sha256 = sha256"
+                " WHERE source_id = ? AND release = ? AND resource_id = ? AND record_id = ? AND revision <= ?"
+                " ORDER BY revision DESC",
+                (*_record_key(identity), base),
+            )
+            for revision, payload, digest, evidence in rows:
+                predecessor = _record_from_row(*_record_key(identity), revision, payload, digest)
+                for value in predecessor.values:
+                    prior = tuple(ref for ref in _evidence_refs(identity, value) if ref[0] == dependency)
+                    locator = value.source_locator
+                    if prior and _nonempty(locator.artifact_sha256):
+                        by_digest.setdefault((value.property_id, locator.artifact_sha256), prior)
+                        by_location.setdefault((value.property_id, locator.location), prior)
+                for row in json.loads(evidence)["manifests"]:
+                    manifest = ArtifactManifest(**row)
+                    if (manifest.source_id, manifest.resource_id, manifest.release) == (
+                        identity.source_id, dependency, identity.release,
+                    ):
+                        manifests.setdefault((identity.source_id, dependency, manifest.sha256), manifest)
+    except (sqlite3.Error, OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise StoreError(f"Cannot read dependency evidence for {'/'.join(_record_key(identity))}: {exc}") from exc
+    required = {}
+    for index, value in enumerate(record.values):
+        locator = value.source_locator
+        if not _nonempty(value.property_id):
+            continue
+        if _nonempty(locator.artifact_sha256):
+            prior = by_digest.get((value.property_id, locator.artifact_sha256))
+        elif _nonempty(locator.location):
+            prior = by_location.get((value.property_id, locator.location))
+        else:
+            prior = None
+        if prior:
+            required[index] = prior
+    keys = {(identity.source_id, resource, digest) for refs in required.values() for resource, digest, _, _, _ in refs}
+    return {key: manifest for key, manifest in manifests.items() if key in keys}, required
 
 
 def _conversion_matches(value: PropertyValue) -> bool:
@@ -296,6 +398,11 @@ def _conversion_matches(value: PropertyValue) -> bool:
         return False
     original_unit = _UNITS.get(value.original_unit)
     converted_unit = _UNITS.get(value.normalized_unit)
+    quantity = _PROPERTY_QUANTITIES.get(value.property_id) if _nonempty(value.property_id) else None
+    if quantity is not None and (
+        original_unit is None or converted_unit is None or original_unit[0] != quantity or converted_unit[0] != quantity
+    ):
+        return False
     ratio = 1
     if original_unit and converted_unit and original_unit[0] == converted_unit[0]:
         ratio = original_unit[1] / converted_unit[1]
@@ -310,7 +417,8 @@ def _conversion_matches(value: PropertyValue) -> bool:
 
 
 def _validate_evidence(
-    identity: RecordIdentity, value: PropertyValue, manifests: dict[tuple[str, str, str], ArtifactManifest],
+    identity: RecordIdentity, value: PropertyValue, manifests: dict[_ManifestKey, ArtifactManifest],
+    required: tuple[_EvidenceRef, ...],
 ) -> Iterator[str]:
     locator = value.source_locator
     conditions = dict(value.conditions)
@@ -330,7 +438,10 @@ def _validate_evidence(
     ):
         yield "a Modelica library unit requires the BaseClasses declaration locator."
     try:
-        for resource, digest, filename, url in _evidence_refs(identity, value):
+        references = tuple(_evidence_refs(identity, value))
+        if any(ref not in references for ref in required):
+            yield "carried observation requires its reviewed adapter dependency locator."
+        for resource, digest, filename, url, _ in dict.fromkeys((*references, *required)):
             manifest = manifests.get((identity.source_id, resource, digest))
             if manifest is None:
                 yield f"no verified staged original for {resource}/{digest}."
@@ -358,7 +469,8 @@ def validate_candidate(catalogue: Catalogue, destination: Path, candidate: Candi
         except (DownloadError, StoreError) as exc:
             errors.append(str(exc))
     seen = set()
-    for record in candidate.records:
+    bases = candidate.base_revisions or (0,) * len(candidate.records)
+    for record, base in zip(candidate.records, bases, strict=True):
         identity = record.identity
         key = _record_key(identity)
         prefix = "/".join(map(str, key))
@@ -374,21 +486,29 @@ def validate_candidate(catalogue: Catalogue, destination: Path, candidate: Candi
             errors.append(f"{prefix}: source or resource absent from the source directory.")
         elif identity.release != (resource.release or source.release or "UNKNOWN"):
             errors.append(f"{prefix}: release differs from the source directory.")
-        if type(identity.revision) is not int or identity.revision != 1:
-            errors.append(f"{prefix}: candidate revision must be 1. The index assigns the reviewed revision.")
+        if type(identity.revision) is not int or identity.revision < 1 or (not base and identity.revision != 1):
+            errors.append(f"{prefix}: use revision 1 for a new record or the reviewed base revision for a correction.")
         if record.grade is not None and not _nonempty(record.grade):
             errors.append(f"{prefix}: grade must be a nonempty string when supplied.")
         if not record.values:
             findings.append(f"{prefix}: no property values supplied.")
+        try:
+            inherited, required = _carried_dependencies(destination, record, base)
+        except StoreError as exc:
+            errors.append(str(exc))
+            continue
+        for manifest_key, snapshot in inherited.items():
+            if manifests.get(manifest_key) != snapshot:
+                errors.append(f"{prefix}: reviewed adapter dependency changed for {snapshot.resource_id}/{snapshot.sha256}.")
         properties_seen = set()
-        for value in record.values:
+        for index, value in enumerate(record.values):
             property_label = f"{prefix}/{value.property_id}"
             locator = value.source_locator
             if not all(map(_nonempty, (value.property_id, value.property_name, value.evidence_status, locator.location))):
                 errors.append(f"{property_label}: property ID, name, evidence status and exact source locator are required.")
             fields_valid = all(item is None or isinstance(item, str) for item in (
                 value.original_value, value.original_unit, locator.filename, locator.artifact_sha256,
-                locator.publication_title, locator.url,
+                locator.publication_title, locator.url, locator.location,
             ))
             conditions_valid = all(len(pair) == 2 and all(isinstance(item, str) for item in pair)
                                    for pair in value.conditions)
@@ -397,7 +517,8 @@ def validate_candidate(catalogue: Catalogue, destination: Path, candidate: Candi
             if not conditions_valid:
                 errors.append(f"{property_label}: conditions must contain name and value strings.")
             if fields_valid and conditions_valid and _nonempty(value.evidence_status):
-                errors.extend(f"{property_label}: {error}" for error in _validate_evidence(identity, value, manifests))
+                errors.extend(f"{property_label}: {error}" for error in
+                              _validate_evidence(identity, value, manifests, required.get(index, ())))
             normalized = value.normalized_value
             if normalized is not None or value.normalized_unit is not None:
                 if (
@@ -570,12 +691,18 @@ def _append_reviews(connection: sqlite3.Connection, candidate: Candidate, reason
     })
     new_records = []
     rows = []
-    for record in candidate.records:
+    bases = candidate.base_revisions or (0,) * len(candidate.records)
+    for record, base in zip(candidate.records, bases, strict=True):
         key = _record_key(record.identity)
         previous, = connection.execute(
             "SELECT MAX(revision) FROM records WHERE source_id = ? AND release = ? AND resource_id = ? AND record_id = ?",
             key,
         ).fetchone()
+        if (previous or 0) != base:
+            raise RevisionConflict(
+                f"Revision conflict for {'/'.join(key)}: candidate based on revision {base}, "
+                f"latest reviewed revision is {previous or 0}. Review the latest record and stage a new correction."
+            )
         identity = replace(record.identity, revision=(previous or 0) + 1)
         reviewed_record = replace(record, identity=identity)
         payload = _json(asdict(reviewed_record))
@@ -657,6 +784,8 @@ def review_candidate(catalogue: Catalogue, destination: Path, sha256: str, reaso
                         _initialize(connection, schema)
                 _check_recovery_reviews(connection)
                 return _append_reviews(connection, candidate, reason)
+        except RevisionConflict:
+            raise
         except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError) as exc:
             raise StoreError(f"Catalogue review could not update the index. Retry or run recover-index. {exc}") from exc
 

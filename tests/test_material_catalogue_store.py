@@ -32,10 +32,10 @@ class CatalogueStoreTests(unittest.TestCase):
         self.primary = self.destination / ".catalogue" / "records.sqlite3"
         self.backup = self.destination / ".catalogue" / "records-recovery.sqlite3"
 
-    def manual(self, value="3.1", *, source_id="002", material="Concrete", record_id="Soil.Concrete"):
+    def manual(self, value="3.1", *, source_id="002", material="Concrete", record_id="Soil.Concrete", revision=1):
         release, resource = ("15.0.0", "soil") if source_id == "002" else ("1.0", "dataset")
         record = MaterialRecord(
-            RecordIdentity(source_id, release, resource, record_id, 1),
+            RecordIdentity(source_id, release, resource, record_id, revision),
             material, (
                 PropertyValue(
                     "thermal_conductivity", "Thermal conductivity", value, "W/(m.K)", "library default",
@@ -168,6 +168,10 @@ end BaseClasses;
         for value, error in (
             (replace(converted, normalized_value=0.840), "normalized value does not match"),
             (replace(converted, normalized_unit="kg/m3"), "normalized value does not match"),
+            (replace(converted, original_unit="kg/m³", normalized_unit="kg/m³", normalized_value=0.840),
+             "normalized value does not match"),
+            (replace(converted, original_unit="unsupported-unit", normalized_unit="unsupported-unit", normalized_value=0.840),
+             "normalized value does not match"),
             (replace(converted, source_locator=replace(converted.source_locator, filename="alias.mo")), "property provenance differs"),
             (replace(converted, source_locator=replace(converted.source_locator, url=dependency.manifest_path.as_uri())),
              "property provenance differs"),
@@ -175,6 +179,10 @@ end BaseClasses;
              "no verified staged original"),
             (replace(converted, conditions=tuple(pair for pair in converted.conditions if pair[0] != "Modelica unit declaration")),
              "requires the BaseClasses declaration"),
+            (replace(converted, conditions=tuple(
+                (name, value.replace("line 6", "line 5") if name == "Modelica unit declaration" else value)
+                for name, value in converted.conditions
+            )), "reviewed adapter dependency locator"),
         ):
             with self.subTest(error=error, value=value):
                 rejected = self.stage(replace(corrected, values=(value,)))
@@ -196,6 +204,56 @@ end BaseClasses;
         self.assertEqual(store.read_record_index(self.destination, revision=1).records, (first,))
         self.assertEqual({path: hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}, originals)
 
+    def test_reported_unit_survives_when_normalization_is_unavailable(self):
+        baseline = self.manual().records[0]
+        reported = replace(
+            baseline.values[0], property_id="specific_heat_capacity", property_name="Specific heat capacity",
+            original_value="0.84", original_unit="publisher-unit",
+        )
+        generic = replace(
+            reported, property_id="porosity", property_name="Porosity", original_unit="1",
+            normalized_value=0.84, normalized_unit="1",
+        )
+        candidate = self.stage(replace(baseline, values=(reported, generic)))
+        self.assertEqual(self.review(candidate)[0].values, (reported, generic))
+
+    def test_modelica_correction_cannot_drop_the_reviewed_base_classes_reference(self):
+        artifact = self.modelica()
+        dependency = self.base_classes()
+        candidate = store.extract_candidate(self.catalogue, self.destination, source_id="002", artifact_sha256=artifact.sha256)
+        first, = self.review(candidate)
+        stripped = replace(first.values[0], conditions=(), evidence_status="source table")
+        self.assert_rejects_stripped_dependency(replace(first, values=(stripped, *first.values[1:])), dependency)
+
+    def test_hannover_correction_cannot_keep_sample_conditions_after_dropping_the_metadata_reference(self):
+        dependency = self.register(
+            "001", "materials", "materials.csv",
+            "material_name,category,description,measurement_date\nexample,roof,Ceramic sample,2024-08-03\n",
+        )
+        readings = self.register(
+            "001", "brdf-spectral", "readings.csv",
+            "material_name,theta_in,phi_in,theta_out,phi_out,w400,w405\nexample,0,0,9,180,0.0412,0.06\n",
+        )
+        candidate = store.extract_candidate(self.catalogue, self.destination, source_id="001", artifact_sha256=readings.sha256)
+        first, = self.review(candidate)
+        value, = first.values
+        stripped = replace(value, conditions=tuple(pair for pair in value.conditions if pair[0] != "Hannover material metadata"))
+        self.assert_rejects_stripped_dependency(replace(first, values=(stripped,)), dependency)
+
+    def assert_rejects_stripped_dependency(self, record, dependency):
+        original = dependency.path.read_bytes()
+        dependency.path.write_bytes(b"damaged dependency")
+        staged = self.stage(record)
+        self.assertIn(dependency.sha256, {manifest.sha256 for manifest in staged.manifests})
+        errors = store.validate_candidate(self.catalogue, self.destination, staged).errors
+        self.assertTrue(any("Original SHA-256 or size differs" in error for error in errors))
+        with self.assertRaisesRegex(store.StoreError, "reviewed adapter dependency locator"):
+            self.review(staged)
+        dependency.path.write_bytes(original)
+        with self.assertRaisesRegex(store.StoreError, "reviewed adapter dependency locator"):
+            self.review(staged)
+        self.assertEqual(store.read_record_index(self.destination).records[0].identity.revision, 1)
+
     def test_pending_manifest_is_ignored_until_registration_finishes(self):
         artifact = self.modelica()
         self.base_classes()
@@ -216,24 +274,40 @@ end BaseClasses;
         self.assertFalse(self.primary.exists())
         self.assertEqual(store.read_candidate(self.destination, invalid.sha256), invalid)
 
-    def test_competing_writes_preserve_revisions_and_recovery(self):
-        candidates = [self.manual(value) for value in ("3.1", "3.2", "3.3")]
+    def test_competing_corrections_reject_stale_base_and_preserve_recovery(self):
+        first, = self.review(self.manual())
+        edit = replace(first, values=(first.values[0], replace(first.values[1], original_value="1950", evidence_status="reported")))
+        candidates = (self.manual("3.2"), self.stage(edit))
         barrier = Barrier(len(candidates))
 
         def write(candidate):
             barrier.wait(timeout=10)
-            return self.review(candidate)[0]
+            try:
+                return self.review(candidate)
+            except store.StoreError as exc:
+                return str(exc)
 
         with ThreadPoolExecutor(max_workers=len(candidates)) as executor:
-            records = sorted(executor.map(write, candidates), key=lambda record: record.identity.revision)
-        self.assertEqual([record.identity.revision for record in records], [1, 2, 3])
-        self.assertEqual({record.values[0].original_value for record in records}, {"3.1", "3.2", "3.3"})
+            outcomes = list(executor.map(write, candidates))
+        accepted = [outcome for outcome in outcomes if isinstance(outcome, tuple)]
+        rejected = [outcome for outcome in outcomes if isinstance(outcome, str)]
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(len(rejected), 1)
+        self.assertIn("candidate based on revision 1, latest reviewed revision is 2", rejected[0])
+        winner = candidates[outcomes.index(accepted[0])]
+        second, = accepted[0]
+        self.assertEqual(self.review(winner), (second,))
+        late = self.manual("3.3")
+        with self.assertRaisesRegex(store.StoreError, "Revision conflict"):
+            self.review(late)
+        third, = self.review(self.manual("3.3", revision=2))
         self.primary.write_bytes(b"corrupt")
         index = store.read_record_index(self.destination)
         self.assertEqual(index.state, IndexState.UNAVAILABLE)
         self.assertTrue(self.catalogue.search("reflectance", index=index).sources)
         self.assertEqual(store.recover_record_index(self.destination), self.primary)
-        for record in records:
+        self.assertEqual(self.review(winner), (second,))
+        for record in (first, second, third):
             self.assertEqual(store.read_record_index(self.destination, revision=record.identity.revision).records, (record,))
 
     def test_record_payload_corruption_keeps_an_independent_source_readable(self):
@@ -263,7 +337,9 @@ end BaseClasses;
         self.assertEqual(store.recover_record_index(self.destination), self.primary)
         self.assertEqual(store.read_record_index(self.destination).records, (second,))
         self.assertEqual(store.read_record_index(self.destination, revision=1).records, (first,))
-        self.assertEqual(self.review(candidate)[0].identity.revision, 3)
+        with self.assertRaisesRegex(store.StoreError, "Revision conflict"):
+            self.review(candidate)
+        self.assertEqual(self.review(self.manual("3.3", revision=2))[0].identity.revision, 3)
 
     def test_recovery_detects_a_missing_newest_row_with_the_review_and_other_records_present(self):
         first, = self.review(self.manual())
