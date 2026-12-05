@@ -325,6 +325,51 @@ class IFCArchitectureTests(unittest.TestCase):
         model.undo()
         self.assertEqual(wall.Name, "Original")
 
+    def test_rename_leaves_model_and_redo_intact_when_history_is_disabled(self):
+        model, body, _, _, _ = self.building()
+        wall, _ = self.product(model, body, name="Original")
+        rename_object(model, wall.GlobalId, "Previous edit")
+        model.undo()
+        model.set_history_size(0)
+        previous_redo = list(model.future)
+        before = model.to_string()
+        with self.assertRaisesRegex(ValueError, "undo history"):
+            rename_object(model, wall.GlobalId, "Unrecorded edit")
+        self.assertEqual(rename_object(model, wall.GlobalId, "Original"), wall)
+        self.assertEqual(model.history_size, 0)
+        self.assertEqual(model.future, previous_redo)
+        self.assertEqual(model.to_string(), before)
+        model.set_history_size(64)
+        model.redo()
+        self.assertEqual(wall.Name, "Previous edit")
+
+    def test_rename_rejects_unrepresentable_names_before_recording_an_edit(self):
+        import ifcopenshell
+
+        model, body, _, _, _ = self.building()
+        wall, _ = self.product(model, body, name="Original")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "original.ifc"
+            model.write(str(path))
+            original = path.read_bytes()
+            opened = ifcopenshell.open(str(path))
+            target = opened.by_guid(wall.GlobalId)
+            opened.begin_transaction()
+            transaction = opened.transaction
+            for name in ("Truncated\x00 name", "Unencodable \ud800"):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "name"):
+                    rename_object(opened, target.GlobalId, name)
+                self.assertIs(opened.transaction, transaction)
+                self.assertEqual(target.Name, "Original")
+            rename_object(opened, target.GlobalId, "Mur — façade")
+            opened.end_transaction()
+            opened.undo()
+            self.assertEqual(target.Name, "Original")
+            opened.redo()
+            self.assertEqual(target.Name, "Mur — façade")
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:
             source = Path(directory) / "source.ifc"

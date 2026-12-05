@@ -221,6 +221,15 @@ def rename_object(model, global_id, name):
         raise TypeError("Provide the IFC product name as text or None to clear it")
     if product.Name == name:
         return product
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+    if name is not None:
+        if "\x00" in name:
+            raise ValueError("The IFC product name contains a NUL character")
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError("The IFC product name cannot be encoded as UTF-8") from error
 
     if model.transaction is not None:
         product.Name = name
