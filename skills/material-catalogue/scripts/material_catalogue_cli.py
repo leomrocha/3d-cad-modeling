@@ -37,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
         acquisition.add_argument("--source", required=True, metavar="ID")
         acquisition.add_argument("--resource", action="append", required=True, metavar="ID")
         acquisition.add_argument(
-            "--release", required=True, help="recorded resource release, or UNKNOWN when unavailable",
+            "--release", required=True, help="release of the selected publisher file, or UNKNOWN when unavailable",
         )
         acquisition.add_argument("--destination", type=Path, required=True, metavar="DIRECTORY")
     register.add_argument("--file", type=Path, required=True, help="original file to register")
@@ -74,8 +74,9 @@ def _selected_release(source: Source, resource: Resource, requested: str) -> str
     expected = resource.release or "UNKNOWN"
     if requested != expected:
         raise ValueError(
-            f"Resource {source.id}/{resource.id} records release {expected!r}, "
-            f"requested release {requested!r}."
+            f"Resource {source.id}/{resource.id} selects {resource.url} for release {expected!r}. "
+            f"Release {requested!r} requires its own publisher URL. "
+            "The command selects URLs by source and resource ID."
         )
     return resource.release
 

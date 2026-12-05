@@ -8,15 +8,15 @@
     },
     "NOTICE.md": {
       "source": "NOTICE.md",
-      "sha256": "25ca479965f072237370e77ac921c707aa0ed5b080c263cb4d38e949a164bc4e"
+      "sha256": "87cca10c4ff31f2b57bfa111dca16f180c43605d7c361b3d47aca8adb1174322"
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "2db90f3065d9c1136d08ff8470ee9b35386a079a7643a93e4f2ec850876a40cd"
+      "sha256": "7bfcfbd693aca94ef037903cc223e3a18f4c5260a217f91d397835ec6d7c2091"
     },
     "references/material-source-download.md": {
       "source": "references/material-source-download.md",
-      "sha256": "8aac7e1aff5a7af35b1d6f1295176e8ac59d7e2a357795630b3ca48e2f4997f1"
+      "sha256": "e19d959102e5f0f239c53832a4699a270fef6ae16f4f727742fdba55afcb5b7d"
     },
     "references/materials-catalogue-sources.md": {
       "source": "references/materials-catalogue-sources.md",
@@ -36,23 +36,23 @@
     },
     "scripts/material_catalogue_adapters/hannover.py": {
       "source": "scripts/material_catalogue_adapters/hannover.py",
-      "sha256": "a37309e63e1bb5928e924a676ee9773e29d3bdf739668d808a08488ed45c260f"
+      "sha256": "4eacf69a0f8518a7ba67cad35e7ee6554c5e8df79d5c560f82a1551f991464dc"
     },
     "scripts/material_catalogue_adapters/modelica.py": {
       "source": "scripts/material_catalogue_adapters/modelica.py",
-      "sha256": "cfdc206d2d31687d4af188124920cc4dc08b921e022c0b0c8565f015d790edac"
+      "sha256": "7e6395aaf98bcf32a43afa13cc6b34dafd9f833a31c49c5f1fd007a2c0589f18"
     },
     "scripts/material_catalogue_cli.py": {
       "source": "scripts/material_catalogue_cli.py",
-      "sha256": "3a3ba2601e2354f256ff315331bc2d2dd14f52278d2111b2e64cf6dac51892b0"
+      "sha256": "39fec766ea8b08c2ffdbf7eac73d3f1eb032fa7f2c5f0ea3546af5974e82c754"
     },
     "scripts/material_catalogue_download.py": {
       "source": "scripts/material_catalogue_download.py",
-      "sha256": "0611978f9bfc2a6ea1cffec429fea453f74c76f16b526631fa3bbb48db80454e"
+      "sha256": "c62f995bb7ef3bf624078724c5aa07006d80051941e2c567e01445838fee6202"
     },
     "scripts/material_catalogue_store.py": {
       "source": "scripts/material_catalogue_store.py",
-      "sha256": "4e27da52a9d58af5c7b98c585bbd75fe9432c141ec4f16630ef07976f65a0e3e"
+      "sha256": "6d4ceedacf0194d63dc9dbdd6f5214a690926291397191286c194e2cfa8d519e"
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",

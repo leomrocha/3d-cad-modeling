@@ -90,8 +90,8 @@ def _check_selection(source_id: str, release: str | None, resource: Resource) ->
     _validate_id(resource.id)
     if resource.release is not None and resource.release != release:
         raise DownloadError(
-            f"Resource {source_id}/{resource.id} records release {resource.release!r}, "
-            f"requested release {release!r}"
+            f"The supplied resource {source_id}/{resource.id} at {resource.url} records release "
+            f"{resource.release!r}. Supply the publisher URL and file metadata for release {release!r}."
         )
 
 
@@ -421,7 +421,7 @@ def fetch_resource(*, source_id: str, release: str | None, resource: Resource,
 
 def register_original(*, source_id: str, release: str | None, resource: Resource,
                       destination: Path, file: Path) -> AcquisitionResult:
-    """Register a locally supplied original, including retry of a completed transfer."""
+    """Register a local original using the supplied resource's artifact metadata."""
     _check_selection(source_id, release, resource)
     try:
         destination = destination.resolve()

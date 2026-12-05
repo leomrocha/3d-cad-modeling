@@ -1,4 +1,4 @@
-"""Extract scalar library defaults from the pinned LBNL solid and soil records."""
+"""Extract scalar library defaults from LBNL solid and soil records."""
 
 from __future__ import annotations
 
@@ -9,14 +9,15 @@ from collections import Counter
 from pathlib import Path
 
 if "." in __package__:
-    from ..material_catalogue import MaterialRecord, PropertyValue, RecordIdentity, Source, SourceLocator, load_catalogue
+    from ..material_catalogue import MaterialRecord, PropertyValue, RecordIdentity, SourceLocator
     from ..material_catalogue_download import ArtifactManifest, DownloadError, resolve_original_path
 else:
-    from material_catalogue import MaterialRecord, PropertyValue, RecordIdentity, Source, SourceLocator, load_catalogue
+    from material_catalogue import MaterialRecord, PropertyValue, RecordIdentity, SourceLocator
     from material_catalogue_download import ArtifactManifest, DownloadError, resolve_original_path
 
 
 _SOURCE_ID = "002"
+_PUBLICATION = "LBNL Modelica Buildings Library material and soil records"
 _NAMESPACE = "Buildings.HeatTransfer.Data"
 _RECORD_FAMILIES = {"solids": ("Solids", "Material"), "soil": ("Soil", "ThermalProperties")}
 _FIELDS = {
@@ -36,12 +37,9 @@ class ModelicaExtractionError(ValueError):
     """The selected artifact or package cannot be read as a supported input."""
 
 
-def _read_artifact(destination: Path, manifest: ArtifactManifest, source: Source, resource_id: str) -> str:
-    resource = next((resource for resource in source.resources if resource.id == resource_id), None)
-    if resource is None or (
-        manifest.source_id, manifest.resource_id, manifest.release, manifest.publisher_url
-    ) != (_SOURCE_ID, resource_id, resource.release, resource.url):
-        raise ModelicaExtractionError(f"Expected pinned LBNL Modelica resource {_SOURCE_ID}/{resource_id}")
+def _read_artifact(destination: Path, manifest: ArtifactManifest, resource_id: str) -> str:
+    if (manifest.source_id, manifest.resource_id) != (_SOURCE_ID, resource_id):
+        raise ModelicaExtractionError(f"Expected LBNL Modelica resource {_SOURCE_ID}/{resource_id}")
 
     try:
         path = resolve_original_path(destination, manifest)
@@ -215,13 +213,14 @@ def extract_modelica(
     family = _RECORD_FAMILIES.get(material.resource_id)
     if family is None:
         raise ModelicaExtractionError(f"Unsupported material resource {material.resource_id!r}")
-    source = load_catalogue().get_source(_SOURCE_ID)
-    if source is None or source.release is None:
-        raise ModelicaExtractionError(f"Missing pinned LBNL Modelica source {_SOURCE_ID}")
+    release = material.release
+    if not isinstance(release, str) or not release.strip() or base_classes.release != release:
+        raise ModelicaExtractionError("Modelica material and BaseClasses files must share a publisher release")
+    publication_title = f"{_PUBLICATION}, version {release}"
     package, base = family
     destination = destination.resolve()
-    code, text = _package(_read_artifact(destination, material, source, material.resource_id), package)
-    base_code, _ = _package(_read_artifact(destination, base_classes, source, "base-classes"), "BaseClasses")
+    code, text = _package(_read_artifact(destination, material, material.resource_id), package)
+    base_code, _ = _package(_read_artifact(destination, base_classes, "base-classes"), "BaseClasses")
     _, generic = _record_body(code, "Generic")
     base_type = re.escape(f"{_NAMESPACE}.BaseClasses.{base}")
     if not re.search(rf"\bextends\s+{base_type}\s*[;(]", generic):
@@ -245,7 +244,7 @@ def extract_modelica(
             diagnostics.append(f"{material.original_filename}, {location}: duplicate record name")
             continue
         record = _extract_record(code, text, match, material, base_classes, package, base, units,
-                                 diagnostics, source.title, manifest_conflicts)
+                                 diagnostics, publication_title, manifest_conflicts)
         if record is not None:
             records.append(record)
     if not records:

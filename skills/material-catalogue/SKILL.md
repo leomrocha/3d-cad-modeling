@@ -25,7 +25,7 @@ description: Find material data sources for CAD materials by material, grade or 
 
 ## Register a local original
 
-1. Use the selected catalogue source ID and resource ID, the existing original file and the local catalogue directory selected during setup. Obtain the release from the resource entry. Report an absent release as `UNKNOWN`.
+1. Use the selected catalogue source ID and resource ID, the existing original file and the local catalogue directory selected during setup. Identify the publisher release and URL of that file. Report an absent release as `UNKNOWN`. Use the source directory's metadata for the artifact that entry describes.
 2. Call `register_original` from the [acquisition module](scripts/material_catalogue_download.py). Use this local operation for direct, publisher and manual routes. Only use files already present locally during skill execution. For a requested download, report the publisher route and the [standalone command](references/material-source-download.md).
 
    ```sh
@@ -46,11 +46,12 @@ description: Find material data sources for CAD materials by material, grade or 
    PY
    ```
 
-3. Report the source ID, resource ID, release, original filename, saved path, SHA-256, registration status and manifest path when returned. A `conflict` result preserves the conflicting bytes or release observation. For `unregistered`, correct the reported file or directory error and repeat registration with the returned saved path and the same destination.
+3. For an original from a different publisher URL or release, pass a `Resource` representing that artifact to the same `register_original` call. Supply its actual URL and release, and its own published filename, byte count and checksum when available. The [acquisition guide](references/material-source-download.md#register-a-file-from-another-publisher-release) shows the existing Python interface.
+4. Report the source ID, resource ID, release, publisher URL, original filename, saved path, SHA-256, registration status and manifest path when returned. A `conflict` result preserves the conflicting bytes or release observation. For `unregistered`, correct the reported file or directory error and repeat registration with the returned saved path and the same destination.
 
 ## Compile and review local records
 
-1. Use the same fixed catalogue directory used for acquisition or registration. For source `001`, use the SHA-256 of `brdf-am15g` or `brdf-spectral` and the registered `materials` CSV. For source `002`, use the SHA-256 of `solids` or `soil` and the registered `base-classes` file. Use `--resource ID` to resolve an ambiguous original and `--dependency SHA256` to select among registered dependency files for that release.
+1. Use the same fixed catalogue directory used for acquisition or registration. For source `001`, use the SHA-256 of `brdf-am15g` or `brdf-spectral` and the registered `materials` CSV. For source `002`, use the SHA-256 of `solids` or `soil` and the registered `base-classes` file. The two files must share the release recorded in their manifests and fit the reader's CSV or Modelica layout. Use `--resource ID` to resolve an ambiguous original and `--dependency SHA256` to select among registered dependency files for that release.
 2. Run the [local commands](scripts/material_catalogue_cli.py) with Python 3.12 from the installed skill directory. Set `CATALOGUE_DIRECTORY`, `SOURCE_ID` and `ORIGINAL_SHA256` from the selected local registration. Extraction stages a candidate JSON file and reports its SHA-256. Validation checks the candidate and reports errors and findings.
 
    ```sh

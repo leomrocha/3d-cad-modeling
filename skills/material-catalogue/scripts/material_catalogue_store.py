@@ -172,18 +172,14 @@ def _stage(
 def _verified_manifest(
     catalogue: Catalogue, destination: Path, source_id: str, resource_id: str, sha256: str,
 ) -> ArtifactManifest:
-    resource = catalogue.get_resource(source_id, resource_id)
-    if resource is None:
+    if catalogue.get_resource(source_id, resource_id) is None:
         raise StoreError(f"Unknown catalogue resource {source_id}/{resource_id}")
-    manifest = read_manifest(destination=destination, source_id=source_id, resource_id=resource_id, sha256=sha256)
-    if (manifest.release, manifest.publisher_url) != (resource.release, resource.url):
-        raise StoreError(f"Resource {source_id}/{resource_id} SHA-256 {sha256} does not match the catalogue release and URL")
-    return manifest
+    return read_manifest(destination=destination, source_id=source_id, resource_id=resource_id, sha256=sha256)
 
 
 def _resolve_original(
     catalogue: Catalogue, destination: Path, source_id: str, resources: tuple[str, ...],
-    sha256: str | None, *, selection_flag: str,
+    sha256: str | None, *, selection_flag: str, matching_release: str | None = None,
 ) -> ArtifactManifest:
     if sha256 is not None:
         _check_digest(sha256)
@@ -196,10 +192,17 @@ def _resolve_original(
             if not path.exists():
                 continue
             try:
-                matches.append(_verified_manifest(catalogue, destination, source_id, resource_id, path.stem))
+                manifest = _verified_manifest(catalogue, destination, source_id, resource_id, path.stem)
             except (DownloadError, StoreError) as exc:
                 rejected.append(f"{resource_id}/{path.stem}: {exc}")
+                continue
+            if matching_release is None or manifest.release == matching_release:
+                matches.append(manifest)
+            elif sha256 is not None:
+                rejected.append(f"{resource_id}/{path.stem}: release {manifest.release!r}, expected {matching_release!r}.")
     resources_label = ", ".join(f"{source_id}/{resource}" for resource in resources)
+    if matching_release is not None:
+        resources_label += f" at release {matching_release!r}"
     if rejected:
         selection = f" Select a verified manifest with {selection_flag}." if matches else ""
         raise StoreError(f"Cannot resolve {resources_label}. " + " ".join(rejected) + selection)
@@ -224,10 +227,12 @@ def extract_candidate(
             raise StoreError(f"Source {source_id} cannot extract resource {resource_id}. Supported resources: {', '.join(resources)}.")
         resources = (resource_id,)
     original = _resolve_original(catalogue, destination, source_id, resources, artifact_sha256, selection_flag="--resource")
-    dependency_resource = catalogue.get_resource(source_id, dependency)
-    if dependency_resource is None or dependency_resource.release != original.release:
-        raise StoreError(f"Resource {source_id}/{dependency} does not share release {original.release!r} with {original.resource_id}")
-    support = _resolve_original(catalogue, destination, source_id, (dependency,), dependency_sha256, selection_flag="--dependency")
+    if not _nonempty(original.release):
+        raise StoreError(f"Registered artifact {source_id}/{original.resource_id} requires a publisher release for extraction.")
+    support = _resolve_original(
+        catalogue, destination, source_id, (dependency,), dependency_sha256,
+        selection_flag="--dependency", matching_release=original.release,
+    )
     if source_id == "001":
         records, diagnostics = extract_hannover(destination=destination, materials=support, measurements=original)
     else:
@@ -519,8 +524,6 @@ def validate_candidate(catalogue: Catalogue, destination: Path, candidate: Candi
         resource = catalogue.get_resource(identity.source_id, identity.resource_id)
         if source is None or resource is None:
             errors.append(f"{prefix}: source or resource absent from the source directory.")
-        elif identity.release != (resource.release or source.release or "UNKNOWN"):
-            errors.append(f"{prefix}: release differs from the source directory.")
         if type(identity.revision) is not int or identity.revision < 1 or (not base and identity.revision != 1):
             errors.append(f"{prefix}: use revision 1 for a new record or the reviewed base revision for a correction.")
         if record.grade is not None and not _nonempty(record.grade):

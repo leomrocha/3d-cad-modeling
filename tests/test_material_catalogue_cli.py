@@ -34,6 +34,20 @@ class CatalogueCommandTests(unittest.TestCase):
             status = cli.main(list(args))
         return status, output.getvalue(), errors.getvalue()
 
+    def test_acquisition_cli_selects_listed_url_and_explains_alternate_release(self):
+        destination = self.directory / "catalogues"
+        resource = self.catalogue.get_resource("002", "soil")
+        for operation, extra in (("register", ("--file", "Soil.mo")), ("fetch", ())):
+            with self.subTest(operation=operation):
+                status, _, errors = self.run_cli(
+                    operation, "--source", "002", "--resource", "soil", "--release", "14.0.0",
+                    "--destination", str(destination), *extra,
+                )
+                self.assertEqual(status, 1)
+                self.assertIn(resource.url, errors)
+                self.assertIn("Release '14.0.0' requires its own publisher URL", errors)
+                self.assertFalse(destination.exists())
+
     def test_local_review_and_queries_distinguish_index_and_property_states(self):
         destination = self.directory / "catalogues"
         manual_file = self.directory / "manual.json"

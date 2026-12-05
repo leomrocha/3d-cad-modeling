@@ -15,14 +15,15 @@ from datetime import date
 from pathlib import Path
 
 if "." in __package__:
-    from ..material_catalogue import MaterialRecord, PropertyValue, RecordIdentity, Source, SourceLocator, load_catalogue
+    from ..material_catalogue import MaterialRecord, PropertyValue, RecordIdentity, SourceLocator, load_catalogue
     from ..material_catalogue_download import ArtifactManifest, DownloadError, resolve_original_path
 else:
-    from material_catalogue import MaterialRecord, PropertyValue, RecordIdentity, Source, SourceLocator, load_catalogue
+    from material_catalogue import MaterialRecord, PropertyValue, RecordIdentity, SourceLocator, load_catalogue
     from material_catalogue_download import ArtifactManifest, DownloadError, resolve_original_path
 
 
 _SOURCE_ID = "001"
+_PUBLICATION = "University of Hannover (LUH) urban-material bidirectional reflectance dataset"
 _ROOFING_TILE_RELEASE = "1.0"
 _ROOFING_TILE_SAMPLE = "roofing_tiles"
 _ANGLES = ("theta_in", "phi_in", "theta_out", "phi_out")
@@ -41,12 +42,9 @@ class HannoverExtractionError(ValueError):
     """A selected artifact or CSV header cannot be used for Hannover extraction."""
 
 
-def _read_artifact(destination: Path, manifest: ArtifactManifest, source: Source, resource_id: str) -> str:
-    resource = next((resource for resource in source.resources if resource.id == resource_id), None)
-    if resource is None or (
-        manifest.source_id, manifest.resource_id, manifest.release, manifest.publisher_url
-    ) != (_SOURCE_ID, resource_id, resource.release, resource.url):
-        raise HannoverExtractionError(f"Expected pinned Hannover resource {_SOURCE_ID}/{resource_id}")
+def _read_artifact(destination: Path, manifest: ArtifactManifest, resource_id: str) -> str:
+    if (manifest.source_id, manifest.resource_id) != (_SOURCE_ID, resource_id):
+        raise HannoverExtractionError(f"Expected Hannover resource {_SOURCE_ID}/{resource_id}")
 
     try:
         path = resolve_original_path(destination, manifest)
@@ -278,14 +276,15 @@ def extract_hannover(
     resource_id = measurements.resource_id
     if resource_id not in _PROPERTIES:
         raise HannoverExtractionError(f"Unsupported Hannover measurement resource {resource_id!r}")
-    source = load_catalogue().get_source(_SOURCE_ID)
-    if source is None or source.release is None:
-        raise HannoverExtractionError(f"Missing pinned Hannover source {_SOURCE_ID}")
+    release = measurements.release
+    if not isinstance(release, str) or not release.strip() or materials.release != release:
+        raise HannoverExtractionError("Hannover measurements and materials CSV must share a publisher release")
+    publication_title = f"{_PUBLICATION}, version {release}"
     destination = destination.resolve()
     conflicts = _manifest_conflicts(materials, measurements)
     diagnostics = [f"{label}: {finding}" for label, finding in conflicts.values()]
-    samples = _material_conditions(_read_artifact(destination, materials, source, "materials"), materials, diagnostics)
-    measurement_text = _read_artifact(destination, measurements, source, resource_id)
+    samples = _material_conditions(_read_artifact(destination, materials, "materials"), materials, diagnostics)
+    measurement_text = _read_artifact(destination, measurements, resource_id)
     filename = measurements.original_filename
     header, rows = _csv_rows(measurement_text, filename, diagnostics, measurement=True)
     columns, profile_conditions, column_locator = _measurement_columns(header, measurements)
@@ -312,7 +311,7 @@ def extract_hannover(
         properties = properties_by_material[name]
         angle_rows[name, angles].append(len(properties))
         properties.append(_measurement_value(
-            row, location, measurements, columns, profile_conditions, column_locator, source.title,
+            row, location, measurements, columns, profile_conditions, column_locator, publication_title,
             conditions, row_conflicts, diagnostics,
         ))
 
@@ -323,16 +322,18 @@ def extract_hannover(
         diagnostics.append(f"{filename}: no supported material measurements joined")
 
     roofing_tile_grade = None
-    if source.release == _ROOFING_TILE_RELEASE and _ROOFING_TILE_SAMPLE in samples:
+    if release == _ROOFING_TILE_RELEASE and _ROOFING_TILE_SAMPLE in samples:
         metadata, _ = samples[_ROOFING_TILE_SAMPLE]
         description = dict(metadata).get("Sample description", "")
         # The sample description identifies the measured product in parentheses.
-        grades = [grade for grade in source.grades if f"({grade})" in description]
-        if len(grades) == 1:
-            roofing_tile_grade = grades[0]
+        source = load_catalogue().get_source(_SOURCE_ID)
+        if source is not None:
+            grades = [grade for grade in source.grades if f"({grade})" in description]
+            if len(grades) == 1:
+                roofing_tile_grade = grades[0]
     records = tuple(
         MaterialRecord(
-            RecordIdentity(_SOURCE_ID, source.release, resource_id, name, 1),
+            RecordIdentity(_SOURCE_ID, release, resource_id, name, 1),
             name.replace("_", " "), tuple(properties),
             grade=roofing_tile_grade if name == _ROOFING_TILE_SAMPLE else None,
         )

@@ -162,10 +162,10 @@ end {package};
   record Example = {_MODELICA_NAMESPACE}.Solids.Generic (k=1.2, d=500, c=900);
 """)
         base_classes = self.base_manifest()
-        with self.assertRaisesRegex(ModelicaExtractionError, "Expected pinned LBNL Modelica resource"):
+        with self.assertRaisesRegex(ModelicaExtractionError, "must share a publisher release"):
             self.extract(material, replace(base_classes, release="14.0.0"))
-        with self.assertRaisesRegex(ModelicaExtractionError, "Expected pinned LBNL Modelica resource"):
-            self.extract(material, replace(base_classes, publisher_url="https://example.invalid/BaseClasses.mo"))
+        with self.assertRaisesRegex(ModelicaExtractionError, "Expected LBNL Modelica resource"):
+            self.extract(material, replace(base_classes, resource_id="soil"))
         source_file = Path(material.local_path)
         source_file.write_bytes(source_file.read_bytes().replace(b"1.2", b"2.4"))
         with self.assertRaisesRegex(ModelicaExtractionError, "SHA-256 or size differs"):
@@ -416,14 +416,14 @@ class HannoverAdapterTests(unittest.TestCase):
                                   "roofing_tiles,0,0,9,180,0.0412\n")
         with self.assertRaisesRegex(HannoverExtractionError, "duplicate wavelength values"):
             self.extract(spectral)
-        with self.assertRaisesRegex(HannoverExtractionError, "Expected pinned Hannover resource 001/brdf-spectral"):
+        with self.assertRaisesRegex(HannoverExtractionError, "must share a publisher release"):
             self.extract(replace(spectral, release="2.0"))
         with self.assertRaisesRegex(HannoverExtractionError, "SHA-256 or size differs"):
             self.extract(replace(spectral, sha256="1" * 64))
         with self.assertRaisesRegex(HannoverExtractionError, "SHA-256 or size differs"):
             self.extract(replace(spectral, size_bytes=spectral.size_bytes + 1))
-        with self.assertRaisesRegex(HannoverExtractionError, "Expected pinned Hannover resource"):
-            self.extract(replace(spectral, publisher_url=self.materials.publisher_url))
+        with self.assertRaisesRegex(HannoverExtractionError, "Expected Hannover resource 001/brdf-spectral"):
+            self.extract(replace(spectral, source_id="002"))
         records, diagnostics = self.extract(broadband)
         self.assertEqual(diagnostics, ())
         self.assertEqual(records[0].values[0].normalized_value, 0.0412)

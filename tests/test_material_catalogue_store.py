@@ -19,7 +19,7 @@ sys.path.insert(0, str(SKILL_SCRIPTS))
 
 import material_catalogue_store as store
 from material_catalogue import IndexState, MaterialRecord, PropertyValue, RecordIdentity, SourceLocator, load_catalogue
-from material_catalogue_download import AcquisitionStatus, register_original
+from material_catalogue_download import AcquisitionStatus, DownloadError, register_original
 
 
 class CatalogueStoreTests(unittest.TestCase):
@@ -115,6 +115,80 @@ end BaseClasses;
         result = store.validate_candidate(self.catalogue, self.destination, candidate)
         self.assertTrue(any("original sha-256" in error.lower() for error in result.errors))
         self.assertEqual(store.read_record_index(self.destination).records[0].values[0], value)
+
+    def test_alternate_releases_keep_provenance_across_source_directory_changes(self):
+        cases = (
+            ("001", "0.9", "brdf-am15g", self.register(
+                "001", "brdf-am15g", "measurements.csv",
+                "material_name,theta_in,phi_in,theta_out,phi_out,brdf\nexample,0,0,9,180,0.0412\n",
+            ), "materials", self.register(
+                "001", "materials", "materials.csv",
+                "material_name,category,description,measurement_date\nexample,roof,Ceramic sample,2024-08-03\n",
+            )),
+            ("002", "14.0.0", "soil", self.modelica(), "base-classes", self.base_classes()),
+        )
+        for source_id, release, resource_id, listed_artifact, dependency_id, listed_dependency in cases:
+            with self.subTest(source_id=source_id, release=release):
+                alternate = []
+                for resource_key, listed in ((resource_id, listed_artifact), (dependency_id, listed_dependency)):
+                    listed_resource = self.catalogue.get_resource(source_id, resource_key)
+                    original = self.root / f"{release}-{listed.path.name}"
+                    data = listed.path.read_bytes() + b"\n"
+                    original.write_bytes(data)
+                    artifact = replace(
+                        listed_resource, release=release, url=f"https://publisher.example/{release}/{listed.path.name}",
+                        filename=original.name, size_bytes=len(data), checksum_algorithm="sha256",
+                        checksum=hashlib.sha256(data).hexdigest(),
+                    )
+                    register = dict(source_id=source_id, release=release, destination=self.destination, file=original)
+                    with self.assertRaisesRegex(DownloadError, "checksum mismatch"):
+                        register_original(resource=replace(artifact, checksum="0" * 64), **register)
+                    registered = register_original(resource=artifact, **register)
+                    self.assertEqual(registered.status, AcquisitionStatus.REGISTERED)
+                    alternate.append(registered)
+                original, dependency = alternate
+                before = {
+                    item.manifest_path: item.manifest_path.read_bytes()
+                    for item in (listed_artifact, listed_dependency, original, dependency)
+                }
+                original_args = dict(source_id=source_id, artifact_sha256=original.sha256)
+                listed_args = dict(source_id=source_id, artifact_sha256=listed_artifact.sha256)
+                candidate = store.extract_candidate(self.catalogue, self.destination, **original_args)
+                listed_candidate = store.extract_candidate(self.catalogue, self.destination, **listed_args)
+                self.review(listed_candidate)
+                with self.assertRaisesRegex(store.StoreError, "expected " + repr(release)):
+                    store.extract_candidate(
+                        self.catalogue, self.destination, dependency_sha256=listed_dependency.sha256, **original_args,
+                    )
+                self.assertEqual([manifest.sha256 for manifest in candidate.manifests], [original.sha256, dependency.sha256])
+                self.assertEqual([manifest.release for manifest in candidate.manifests], [release, release])
+                self.assertEqual(candidate.manifests[0].checksum, original.sha256)
+                self.assertEqual(candidate.records[0].identity.release, release)
+                locator = candidate.records[0].values[0].source_locator
+                self.assertTrue(locator.url.startswith(f"https://publisher.example/{release}/"))
+                self.assertTrue(locator.publication_title.endswith(f"version {release}"))
+
+                source = self.catalogue.get_source(source_id)
+                changed_source = replace(
+                    source,
+                    title=source.title.replace(source.release, "future"),
+                    release="future",
+                    resources=tuple(replace(resource, release="future", url=f"https://publisher.example/future/{resource.id}")
+                                    for resource in source.resources),
+                )
+                updated = replace(
+                    self.catalogue,
+                    sources=tuple(changed_source if item.id == source_id else item for item in self.catalogue.sources),
+                )
+                for previous in (listed_candidate, candidate):
+                    self.assertEqual(store.validate_candidate(updated, self.destination, previous).errors, ())
+                reviewed, = store.review_candidate(updated, self.destination, candidate.sha256, "Checked alternate release")
+                self.assertEqual(reviewed.values[0].source_locator, locator)
+                self.assertEqual(store.extract_candidate(updated, self.destination, **listed_args), listed_candidate)
+                self.assertEqual(store.extract_candidate(updated, self.destination, **original_args), candidate)
+                index = store.read_record_index(self.destination, source_id=source_id, resource_id=resource_id)
+                self.assertEqual({record.identity.release for record in index.records}, {source.release, release})
+                self.assertEqual({path: path.read_bytes() for path in before}, before)
 
     def test_exact_extraction_replay_preserves_manual_review_and_accepts_changed_original(self):
         modelica = self.modelica()
