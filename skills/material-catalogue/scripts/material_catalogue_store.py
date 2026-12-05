@@ -106,6 +106,10 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
 
 
+def _review_evidence(manifests: tuple[ArtifactManifest, ...], diagnostics: tuple[str, ...]) -> str:
+    return _json({"manifests": [asdict(manifest) for manifest in manifests], "diagnostics": diagnostics})
+
+
 def _decode_record(data: dict) -> MaterialRecord:
     if not isinstance(data["values"], list):
         raise StoreError("Record values must use a JSON array")
@@ -228,8 +232,39 @@ def extract_candidate(
         records, diagnostics = extract_hannover(destination=destination, materials=support, measurements=original)
     else:
         records, diagnostics = extract_modelica(destination=destination, material=original, base_classes=support)
+    manifests = original, support
+    # Capture bases first. A review racing the replay lookup then either supplies
+    # an accepted match or makes a newly staged candidate stale.
     bases = _candidate_bases(destination, records)
-    return _stage(destination, records, diagnostics, (original, support), base_revisions=bases)
+    if any(bases):
+        reviewed = _reviewed_extraction(destination, records, diagnostics, manifests)
+        if reviewed is not None:
+            return reviewed
+    return _stage(destination, records, diagnostics, manifests, base_revisions=bases)
+
+
+def _reviewed_extraction(
+    destination: Path, records: tuple[MaterialRecord, ...], diagnostics: tuple[str, ...],
+    manifests: tuple[ArtifactManifest, ...],
+) -> Candidate | None:
+    """Find an accepted candidate with exactly the same extraction payload."""
+    key = _record_key(records[0].identity)
+    path = _private_path(destination, _INDEX)
+    try:
+        with closing(_open_readonly(path)) as connection:
+            rows = connection.execute(
+                "SELECT candidate_sha256 FROM records JOIN reviews ON candidate_sha256 = sha256"
+                " WHERE source_id = ? AND release = ? AND resource_id = ? AND record_id = ? AND evidence = ?"
+                " ORDER BY revision",
+                (*key, _review_evidence(manifests, diagnostics)),
+            )
+            for sha256, in rows:
+                candidate = read_candidate(destination, sha256)
+                if (candidate.records, candidate.diagnostics, candidate.manifests) == (records, diagnostics, manifests):
+                    return candidate
+    except sqlite3.Error as exc:
+        raise StoreError(f"Cannot check earlier extraction reviews: {exc}") from exc
+    return None
 
 
 def stage_manual_candidate(
@@ -685,10 +720,7 @@ def _append_reviews(connection: sqlite3.Connection, candidate: Candidate, reason
     reviewed = _select_records(connection, candidate_sha256=candidate.sha256)
     if reviewed:
         return reviewed
-    evidence = _json({
-        "manifests": [asdict(manifest) for manifest in candidate.manifests],
-        "diagnostics": candidate.diagnostics,
-    })
+    evidence = _review_evidence(candidate.manifests, candidate.diagnostics)
     new_records = []
     rows = []
     bases = candidate.base_revisions or (0,) * len(candidate.records)

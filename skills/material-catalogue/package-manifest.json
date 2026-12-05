@@ -52,7 +52,7 @@
     },
     "scripts/material_catalogue_store.py": {
       "source": "scripts/material_catalogue_store.py",
-      "sha256": "5522489be65f7ac3c5369aefecae10e90b8e8a51b277064e7d4f20552d4002c4"
+      "sha256": "4e27da52a9d58af5c7b98c585bbd75fe9432c141ec4f16630ef07976f65a0e3e"
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",

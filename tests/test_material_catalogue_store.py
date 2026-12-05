@@ -116,6 +116,53 @@ end BaseClasses;
         self.assertTrue(any("original sha-256" in error.lower() for error in result.errors))
         self.assertEqual(store.read_record_index(self.destination).records[0].values[0], value)
 
+    def test_exact_extraction_replay_preserves_manual_review_and_accepts_changed_original(self):
+        modelica = self.modelica()
+        base_classes = self.base_classes()
+        materials = self.register(
+            "001", "materials", "materials.csv",
+            "material_name,category,description,measurement_date\nexample,roof,Ceramic sample,2024-08-03\n",
+        )
+        readings = self.register(
+            "001", "brdf-am15g", "readings.csv",
+            "material_name,theta_in,phi_in,theta_out,phi_out,brdf\nexample,0,0,9,180,0.0412\n",
+        )
+        for source, resource, original, dependency, literal, manual, changed in (
+            ("002", "soil", modelica, base_classes, "3.1", "3.2", "3.4"),
+            ("001", "brdf-am15g", readings, materials, "0.0412", "0.055", "0.06"),
+        ):
+            with self.subTest(source=source):
+                def extract(artifact):
+                    return store.extract_candidate(
+                        self.catalogue, self.destination, source_id=source, resource_id=resource,
+                        artifact_sha256=artifact.sha256, dependency_sha256=dependency.sha256,
+                    )
+
+                candidate = extract(original)
+                first, = self.review(candidate)
+                self.assertEqual(first.values[0].original_value, literal)
+                value = replace(
+                    first.values[0], original_value=manual, normalized_value=float(manual),
+                    source_locator=SourceLocator("page 12, revised result", publication_title="Fixture report"),
+                    conditions=(), evidence_status="reported",
+                )
+                corrected, = self.review(self.stage(replace(first, values=(value, *first.values[1:]))))
+                self.assertEqual(corrected.identity.revision, 2)
+
+                replay = extract(original)
+                self.assertEqual(replay, candidate)
+                self.assertEqual(self.review(replay), (first,))
+                self.assertEqual(store.read_record_index(self.destination, source_id=source).records, (corrected,))
+
+                modified = self.register(
+                    source, resource, original.path.name, original.path.read_text().replace(literal, changed),
+                )
+                update = extract(modified)
+                self.assertNotEqual(update.sha256, candidate.sha256)
+                third, = self.review(update)
+                self.assertEqual((third.identity.revision, third.values[0].original_value), (3, changed))
+                self.assertEqual(extract(modified), update)
+
     def test_queries_leave_missing_folder_untouched_and_support_original_and_revised_values(self):
         self.assertEqual(store.read_record_index(None).state, IndexState.UNINDEXED)
         self.assertEqual(store.read_record_index(self.destination).state, IndexState.UNINDEXED)
