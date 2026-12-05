@@ -7,7 +7,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from format_translation.ifc_architecture import classify, classify_file, main, rename_object, search
+from format_translation.ifc_architecture import (
+    classify, classify_file, create_default_room_zones, main, rename_object, room_zone_memberships, search,
+)
 
 
 @unittest.skipUnless(importlib.util.find_spec("ifcopenshell"), "requires local IfcOpenShell")
@@ -17,6 +19,11 @@ class IFCArchitectureTests(unittest.TestCase):
         from ifcopenshell.api import run
 
         model = ifcopenshell.file(schema=schema)
+        if schema == "IFC2X3":
+            person = run("owner.add_person", model)
+            organisation = run("owner.add_organisation", model)
+            run("owner.add_person_and_organisation", model, person=person, organisation=organisation)
+            run("owner.add_application", model, application_developer=organisation)
         project = run("root.create_entity", model, ifc_class="IfcProject", name="Fixture building")
         metre = run("unit.add_si_unit", model, unit_type="LENGTHUNIT")
         run("unit.assign_unit", model, units=[metre])
@@ -31,6 +38,8 @@ class IFCArchitectureTests(unittest.TestCase):
             level = run("root.create_entity", model, ifc_class="IfcBuildingStorey", name="Floor")
             run("aggregate.assign_object", model, products=[level], relating_object=building)
             room = run("root.create_entity", model, ifc_class="IfcSpace", name=room_name)
+            if schema == "IFC2X3":
+                room.InteriorOrExteriorSpace = "INTERNAL"
             run("aggregate.assign_object", model, products=[room], relating_object=level)
             levels.append(level)
             rooms.append(room)
@@ -369,6 +378,114 @@ class IFCArchitectureTests(unittest.TestCase):
             self.assertEqual(target.Name, "Mur — façade")
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_default_room_zones_roundtrip_and_native_undo(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, levels, rooms = self.building(schema)
+                wall, _ = self.product(model, body, levels[0], name="Wall")
+                material = run("material.add_material", model, name="Reviewed concrete")
+                run("material.assign_material", model, products=[wall], type="IfcMaterial", material=material)
+                model.create_entity("IfcRelSpaceBoundary", GlobalId=ifcopenshell.guid.new(),
+                                    OwnerHistory=rooms[0].OwnerHistory, RelatingSpace=rooms[0],
+                                    RelatedBuildingElement=wall, PhysicalOrVirtualBoundary="PHYSICAL",
+                                    InternalOrExternalBoundary="INTERNAL")
+                authored = run("root.create_entity", model, ifc_class="IfcZone", name="Existing heating group",
+                               predefined_type="Thermal")
+                inner = run("root.create_entity", model, ifc_class="IfcZone", name="Existing room group")
+                run("group.assign_group", model, products=[inner], group=authored)
+                run("group.assign_group", model, products=[rooms[0]], group=inner)
+                other = run("group.add_group", model, name="Review group")
+                run("group.assign_group", model, products=[rooms[1]], group=other)
+                source = Path(directory) / "original.ifc"
+                model.write(str(source))
+                source_bytes = source.read_bytes()
+                opened = ifcopenshell.open(str(source))
+                original_entities = {item.id(): item.to_string() for item in opened}
+                room_ids = [room.GlobalId for room in rooms]
+
+                created = create_default_room_zones(opened, room_ids)
+                room, = created
+                zone = created[room]
+                zone_id = zone.GlobalId
+                self.assertEqual(room.GlobalId, room_ids[1])
+                self.assertEqual(zone.Name, rooms[1].Name)
+                self.assertEqual(zone.ObjectType, "Thermal zone")
+                self.assertEqual(room_zone_memberships(opened, room_ids)[room], (zone,))
+                self.assertEqual({group.GlobalId for group in room_zone_memberships(opened, room_ids)[
+                    opened.by_guid(room_ids[0])]}, {authored.GlobalId, inner.GlobalId})
+                self.assertEqual({key: opened.by_id(key).to_string() for key in original_entities}, original_entities)
+                self.assertEqual(create_default_room_zones(opened, room_ids), {})
+                self.assertEqual(len(opened.history), 1)
+                opened.undo()
+                self.assertEqual({item.id(): item.to_string() for item in opened}, original_entities)
+                opened.redo()
+                self.assertEqual(len(opened.by_type("IfcZone")), 3)
+                self.assertEqual(create_default_room_zones(opened, room_ids), {})
+
+                output = Path(directory) / "reviewed.ifc"
+                opened.write(str(output))
+                result = ifcopenshell.open(str(output))
+                logger = json_logger()
+                validate(result, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+                self.assertEqual(source.read_bytes(), source_bytes)
+                self.assertEqual(room_zone_memberships(result, room_ids)[result.by_guid(room_ids[1])],
+                                 (result.by_guid(zone_id),))
+                self.assertEqual({key: result.by_id(key).to_string() for key in original_entities}, original_entities)
+
+    def test_default_zones_respect_room_selection_and_explicit_thermal_groups(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+
+        model, body, _, levels, rooms = self.building()
+        wall, _ = self.product(model, body, levels[0])
+        unknown = run("root.create_entity", model, ifc_class="IfcZone", name="Authored zone")
+        run("group.assign_group", model, products=[rooms[0]], group=unknown)
+        before = model.to_string()
+        self.assertEqual(room_zone_memberships(model, ()), {})
+        self.assertEqual(create_default_room_zones(model, ()), {})
+        self.assertEqual(create_default_room_zones(model, [rooms[0].GlobalId],
+                                                   thermal_zone_ids=[unknown.GlobalId]), {})
+        with self.assertRaisesRegex(ValueError, "expected IfcSpace"):
+            create_default_room_zones(model, [rooms[1].GlobalId, wall.GlobalId])
+        self.assertEqual(model.to_string(), before)
+        self.assertFalse(model.history)
+        # A plain IfcZone with a name alone does not establish a thermal purpose.
+        model.begin_transaction()
+        transaction = model.transaction
+        created = create_default_room_zones(model, [rooms[0].GlobalId, rooms[0].GlobalId])
+        self.assertIs(model.transaction, transaction)
+        self.assertEqual(set(created), {rooms[0]})
+        memberships = room_zone_memberships(model, [room.GlobalId for room in rooms])
+        self.assertEqual(set(memberships[rooms[0]]), {unknown, created[rooms[0]]})
+        self.assertEqual(memberships[rooms[1]], ())
+        model.end_transaction()
+        model.undo()
+        self.assertEqual(model.to_string(), before)
+
+        empty = ifcopenshell.file()
+        self.assertEqual(create_default_room_zones(empty, ()), {})
+        self.assertFalse(empty.history)
+
+    def test_select_source_defined_rooms_and_create_defaults_in_one_batch(self):
+        from ifcopenshell.api import run
+
+        model, _, _, levels, rooms = self.building()
+        for room in rooms:
+            room.ObjectType = "Room"
+        # This source declares its rooms through ObjectType and also includes an area.
+        area = run("root.create_entity", model, ifc_class="IfcSpace", predefined_type="GFA", name="Floor area")
+        run("aggregate.assign_object", model, products=[area], relating_object=levels[0])
+        selected = search(model, query='IfcSpace, ObjectType="Room"')
+        zones = create_default_room_zones(model, (room.GlobalId for room in selected))
+        self.assertEqual(set(zones), set(rooms))
+        self.assertEqual(room_zone_memberships(model, [area.GlobalId]), {area: ()})
+        self.assertEqual(len(model.history), 1)
 
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:

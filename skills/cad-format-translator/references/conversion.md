@@ -96,6 +96,24 @@ model.undo()
 model.redo()
 ```
 
+## Create provisional thermal zones from IFC rooms
+
+1. Use [IFC object search](#find-objects-in-an-ifc-model) to select all rooms in one pass when the source provides a room classification or property. Pass the resulting GlobalIds to the zoning operation as a batch. For spaces whose purpose is ambiguous, review them with the user or use explicitly selected room IDs. An `IfcSpace` can also represent an area or an exterior space.
+2. In the session holding the open IfcOpenShell model, call `room_zone_memberships` to inspect native `IfcZone` membership for the selected rooms. The result includes zones reached through an enclosing zone group.
+3. Give `create_default_room_zones` the selected room IDs. It creates one provisional `IfcZone` for each selected room with no identified thermal zone and returns the new groups. It uses the room name when available and preserves existing memberships. A source `IfcZone` with `ObjectType` set to `Thermal` or `Thermal zone` is recognized as thermal. Pass `thermal_zone_ids` for other existing `IfcZone` groups the source or user identifies as thermal.
+4. Review the new groups before saving the IFC. Repeating the operation with the same rooms keeps the existing groups. Zone membership is a relationship between the room and the zone. Existing room boundaries and physical objects stay unchanged.
+5. Keep the same open model for undo and redo. The batch is one native undo step, or part of the existing transaction when the caller owns it. IFC2X3 uses the model's valid IfcOpenShell authoring user and application context. Save separately when requested.
+
+Example for a source that identifies rooms as `ObjectType="Room"`:
+
+```python
+from ifc_architecture import create_default_room_zones, room_zone_memberships, search
+
+selected_room_ids = [room.GlobalId for room in search(model, query='IfcSpace, ObjectType="Room"')]
+existing = room_zone_memberships(model, selected_room_ids)
+created = create_default_room_zones(model, selected_room_ids, thermal_zone_ids=known_thermal_zone_ids)
+```
+
 ## Blender native files (.blend)
 
 1. **Determine scale before writing.** Inspect the active scene, selected mesh, world transform, scene unit system and Unit Scale. For a metric or imperial scene, Unit Scale gives metres per Blender unit (BU). The displayed length label alone does not determine scale. STL coordinates have no embedded unit. If the job and file leave a scale unknown or disagree, pause and ask: “Which physical length does one source unit represent, and which unit should the destination use? Alternatively, which feature should match which dimension on your reference model?” For a new Blender scene, also obtain its intended metric or imperial system and physical length per BU.

@@ -245,6 +245,71 @@ def rename_object(model, global_id, name):
     return product
 
 
+def _ifc_objects_by_id(model, global_ids, ifc_class):
+    objects = {}
+    for global_id in global_ids:
+        try:
+            entity = model.by_guid(global_id)
+        except RuntimeError as error:
+            raise ValueError(f"No {ifc_class} with GlobalId {global_id!r}") from error
+        if not entity.is_a(ifc_class):
+            raise ValueError(f"GlobalId {global_id!r} belongs to {entity.is_a()}, expected {ifc_class}")
+        objects[global_id] = entity
+    return objects.values()
+
+
+def room_zone_memberships(model, room_ids):
+    """Return existing IFC zones for explicitly identified rooms, including outer zones."""
+    from ifcopenshell.util.system import get_element_zones
+
+    memberships = {}
+    for room in _ifc_objects_by_id(model, room_ids, "IfcSpace"):
+        pending = get_element_zones(room)
+        zones = set()
+        while pending:
+            zone = pending.pop()
+            if zone not in zones:
+                zones.add(zone)
+                pending.extend(get_element_zones(zone))
+        memberships[room] = tuple(sorted(zones, key=_identity))
+    return memberships
+
+
+def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
+    """Create one provisional IFC thermal zone for each selected room lacking one."""
+    from ifcopenshell.api.group import assign_group
+    from ifcopenshell.api.root import create_entity
+
+    identified_zones = set(_ifc_objects_by_id(model, thermal_zone_ids, "IfcZone"))
+    rooms = [
+        room for room, zones in room_zone_memberships(model, room_ids).items()
+        if not any(zone in identified_zones or (zone.ObjectType or "").strip().casefold()
+                   in {"thermal", "thermal zone"} for zone in zones)
+    ]
+    if not rooms:
+        return {}
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    created = {}
+    try:
+        for room in rooms:
+            name = room.Name or room.LongName or f"Space {_identity(room)}"
+            zone = create_entity(model, ifc_class="IfcZone", name=name, predefined_type="Thermal zone")
+            assign_group(model, products=[room], group=zone)
+            created[room] = zone
+    except Exception:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return created
+
+
 def _search_main(argv):
     parser = argparse.ArgumentParser(prog="ifc_architecture.py search", description=search.__doc__)
     parser.add_argument("source", type=Path)
