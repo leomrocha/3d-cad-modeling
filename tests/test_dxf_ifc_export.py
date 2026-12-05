@@ -134,17 +134,34 @@ class DXFIFCExport(unittest.TestCase):
         from ifcopenshell.util.unit import calculate_unit_scale
         from ifcopenshell.util.placement import get_local_placement
 
-        for binary, schema in ((False, "IFC4"), (True, "IFC4X3_ADD2")):
-            with self.subTest(binary=binary, schema=schema):
+        cases = (
+            (False, "IFC4", False),
+            (True, "IFC4X3_ADD2", False),
+            (True, "IFC4X3_ADD2", True),
+        )
+        for binary, schema, move_layer in cases:
+            with self.subTest(binary=binary, schema=schema, move_layer=move_layer):
                 def translate(body):
                     body.transform.matrix *= Matrix44.translate(20, 35, -4)
 
-                source, handle, _ = self.drawing(binary, change_body=None if binary else translate)
-                source_hash = hashlib.sha256(source.read_bytes()).digest()
-                drawing = readfile(source)
-                expected_reference = dxf_material_assignment.inspect(source, handle)
+                assigned, handle, sibling = self.drawing(binary, change_body=None if binary else translate)
+                drawing = readfile(assigned)
+                expected_reference = dxf_material_assignment.inspect(assigned, handle)
                 body, = load_dxf(drawing.entitydb[handle])
                 expected_faces, = flat_polygon_faces_from_body(body)
+                source = assigned
+                if move_layer:
+                    source = self.directory / "moved.dxf"
+                    self.assertEqual(drawing.entitydb[handle].dxf.layer, "Display only")
+                    sibling_layer = drawing.entitydb[sibling].dxf.layer
+                    drawing.entitydb[handle].dxf.layer = sibling_layer
+                    drawing.saveas(source, fmt="bin")
+                    moved = readfile(source)
+                    self.assertEqual(moved.entitydb[handle].dxf.layer, sibling_layer)
+                    self.assertEqual(moved.entitydb[sibling].dxf.layer, sibling_layer)
+                    self.assertEqual(dxf_material_assignment.inspect(source, handle), expected_reference)
+                    self.assertIsNone(dxf_material_assignment.inspect(source, sibling))
+                source_hash = hashlib.sha256(source.read_bytes()).digest()
                 output = self.run_export(source, handle, schema)
                 model, product, material = self.reopened(output, handle)
                 self.assertEqual(model.schema_identifier, schema)
