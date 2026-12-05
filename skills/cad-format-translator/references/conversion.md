@@ -114,6 +114,13 @@ existing = room_zone_memberships(model, selected_room_ids)
 created = create_default_room_zones(model, selected_room_ids, thermal_zone_ids=known_thermal_zone_ids)
 ```
 
+## Group and split IFC room zones
+
+1. In the open IFC model, identify the selected rooms by GlobalId. Read each room's `HasAssignments` for direct `IfcRelAssignsToGroup` relationships whose `RelatingGroup` is an `IfcZone`. Use the relationship's GlobalId to distinguish memberships when a zone has several relationships.
+2. Call `regroup_rooms(model, memberships, destination_zone_id=...)` with the selected `(room_id, source_relationship_id)` pairs. Each pair identifies the membership to remove. Specify `None` for the source relationship to add a room while keeping all of its current memberships.
+3. Give the destination zone's GlobalId to group rooms in an existing zone. Omit the destination to define a new zone, including when splitting selected rooms away from their current zone. Pass `name` only when supplying a name for the new zone. The operation returns the destination zone.
+4. Review the resulting room memberships. Existing zone objects remain in the model. An empty membership relationship is removed where the IFC schema allows the zone to remain empty. IFC2X3 requires a membership relationship for each zone, so a move that would empty a zone leaves the model unchanged. Keep the same open model for native undo and redo. Save separately when requested.
+
 ## Blender native files (.blend)
 
 1. **Determine scale before writing.** Inspect the active scene, selected mesh, world transform, scene unit system and Unit Scale. For a metric or imperial scene, Unit Scale gives metres per Blender unit (BU). The displayed length label alone does not determine scale. STL coordinates have no embedded unit. If the job and file leave a scale unknown or disagree, pause and ask: “Which physical length does one source unit represent, and which unit should the destination use? Alternatively, which feature should match which dimension on your reference model?” For a new Blender scene, also obtain its intended metric or imperial system and physical length per BU.

@@ -207,6 +207,19 @@ def search(model, *, query=None, storey=None, layer=None):
     return sorted(products, key=_identity)
 
 
+def _validate_ifc_name(name, label):
+    if name is None:
+        return
+    if not isinstance(name, str):
+        raise TypeError(f"Provide the {label} name as text or None to clear it")
+    if "\x00" in name:
+        raise ValueError(f"The {label} name contains a NUL character")
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError(f"The {label} name cannot be encoded as UTF-8") from error
+
+
 def rename_object(model, global_id, name):
     """Set one IFC product name using the open model's transaction history."""
     if not isinstance(global_id, str):
@@ -217,20 +230,11 @@ def rename_object(model, global_id, name):
         raise ValueError(f"No IFC product with GlobalId {global_id!r}") from error
     if not product.is_a("IfcProduct"):
         raise ValueError(f"GlobalId {global_id!r} belongs to {product.is_a()}, expected an IFC product")
-    if name is not None and not isinstance(name, str):
-        raise TypeError("Provide the IFC product name as text or None to clear it")
+    _validate_ifc_name(name, "IFC product")
     if product.Name == name:
         return product
     if not model.history_size:
         raise ValueError("The open IFC model has undo history disabled")
-    if name is not None:
-        if "\x00" in name:
-            raise ValueError("The IFC product name contains a NUL character")
-        try:
-            name.encode("utf-8")
-        except UnicodeEncodeError as error:
-            raise ValueError("The IFC product name cannot be encoded as UTF-8") from error
-
     if model.transaction is not None:
         product.Name = name
         return product
@@ -308,6 +312,93 @@ def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
     if owns_transaction:
         model.end_transaction()
     return created
+
+
+def regroup_rooms(model, memberships, *, destination_zone_id=None, name=None):
+    """Move selected room memberships into an existing or newly defined IFC zone."""
+    from ifcopenshell import schema_by_name
+    from ifcopenshell.api.group import assign_group
+    from ifcopenshell.api.owner import create_owner_history, update_owner_history
+    from ifcopenshell.api.root import create_entity
+    from ifcopenshell.guid import new
+
+    destination = None
+    if destination_zone_id is not None:
+        destination, = _ifc_objects_by_id(model, (destination_zone_id,), "IfcZone")
+        if name is not None:
+            raise ValueError("A zone name applies only when defining a new destination zone")
+    else:
+        _validate_ifc_name(name, "IFC zone")
+
+    destination_relations = destination.IsGroupedBy if destination is not None else ()
+    destination_members = {member for relation in destination_relations for member in relation.RelatedObjects}
+    additions = {}
+    removals = {}
+    for room_id, relation_id in memberships:
+        room, = _ifc_objects_by_id(model, (room_id,), "IfcSpace")
+        if relation_id is not None:
+            relation, = _ifc_objects_by_id(model, (relation_id,), "IfcRelAssignsToGroup")
+            if not relation.RelatingGroup.is_a("IfcZone") or room not in relation.RelatedObjects:
+                raise ValueError(f"Room {room_id!r} is not a member of zone relationship {relation_id!r}")
+            if relation.RelatingGroup != destination:
+                removals.setdefault(relation, set()).add(room)
+        if room not in destination_members:
+            additions[room] = None
+
+    if not additions and not removals:
+        return destination
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+    remaining_members = {
+        relation: [member for member in relation.RelatedObjects if member not in rooms]
+        for relation, rooms in removals.items()
+    }
+    empty_relations = {relation for relation, members in remaining_members.items() if not members}
+    if empty_relations:
+        zone_schema = schema_by_name(model.schema_identifier).declaration_by_name("IfcZone")
+        inverse = next(attr for attr in zone_schema.all_inverse_attributes() if attr.name() == "IsGroupedBy")
+        if inverse.bound1() != 0:
+            for zone in {relation.RelatingGroup for relation in empty_relations}:
+                # The IFC2X3 inverse is a single required relationship, not a set.
+                minimum = max(1, inverse.bound1())
+                if sum(rel not in empty_relations for rel in zone.IsGroupedBy) < minimum:
+                    raise ValueError(f"{model.schema} requires a membership relationship for zone {zone.GlobalId}")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        if destination is None:
+            destination = create_entity(model, ifc_class="IfcZone", name=name, predefined_type="Thermal zone")
+        if additions:
+            if not destination_relations or destination_relations[0].is_a() == "IfcRelAssignsToGroup":
+                assign_group(model, products=list(additions), group=destination)
+            else:
+                # Adding a room must not inherit a factor from a specialized relationship.
+                plain_relation = next(
+                    (rel for rel in destination_relations if rel.is_a() == "IfcRelAssignsToGroup"), None
+                )
+                if plain_relation is None:
+                    model.create_entity(
+                        "IfcRelAssignsToGroup", GlobalId=new(), OwnerHistory=create_owner_history(model),
+                        RelatedObjects=list(additions), RelatingGroup=destination,
+                    )
+                else:
+                    plain_relation.RelatedObjects = [*plain_relation.RelatedObjects, *additions]
+                    update_owner_history(model, element=plain_relation)
+        for relation, remaining in remaining_members.items():
+            if remaining:
+                relation.RelatedObjects = remaining
+                update_owner_history(model, element=relation)
+            else:
+                model.remove(relation)
+    except Exception:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return destination
 
 
 def _search_main(argv):

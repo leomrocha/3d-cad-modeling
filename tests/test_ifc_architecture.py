@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from format_translation.ifc_architecture import (
-    classify, classify_file, create_default_room_zones, main, rename_object, room_zone_memberships, search,
+    classify, classify_file, create_default_room_zones, main, regroup_rooms, rename_object,
+    room_zone_memberships, search,
 )
 
 
@@ -517,6 +518,138 @@ class IFCArchitectureTests(unittest.TestCase):
         room.Name = None
         room.LongName = "Authored label only"
         self.assertEqual(create_default_room_zones(model, [room.GlobalId])[room].Name, room.LongName)
+
+    def test_group_and_split_rooms_in_open_model(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, levels, (first, second) = self.building(schema)
+                wall, _ = self.product(model, body, levels[0], name="Boundary wall")
+                material = run("material.add_material", model, name="Wall material")
+                run("material.assign_material", model, products=[wall], type="IfcMaterial", material=material)
+                model.create_entity("IfcRelSpaceBoundary", GlobalId=ifcopenshell.guid.new(),
+                                    OwnerHistory=first.OwnerHistory, RelatingSpace=first,
+                                    RelatedBuildingElement=wall, PhysicalOrVirtualBoundary="PHYSICAL",
+                                    InternalOrExternalBoundary="INTERNAL")
+                zones = create_default_room_zones(model, [first.GlobalId, second.GlobalId])
+                origin, destination = zones[first], zones[second]
+                origin_rel, = origin.IsGroupedBy
+                third = run("root.create_entity", model, ifc_class="IfcSpace", name="Another room")
+                if schema == "IFC2X3":
+                    third.InteriorOrExteriorSpace = "INTERNAL"
+                run("aggregate.assign_object", model, products=[third], relating_object=levels[0])
+                run("group.assign_group", model, products=[third], group=origin)
+                origin_id = origin.GlobalId
+                origin_rel_id = origin_rel.GlobalId
+                room_id = first.GlobalId
+                history_ids = {rel.OwnerHistory.id() for rel in (origin_rel, *destination.IsGroupedBy)
+                               if rel.OwnerHistory}
+                unrelated = {item.id(): item.to_string() for item in model
+                             if not item.is_a("IfcRelAssignsToGroup") and item.id() not in history_ids}
+
+                self.assertEqual(regroup_rooms(model, [(room_id, origin_rel_id)],
+                                               destination_zone_id=destination.GlobalId), destination)
+                self.assertEqual(origin_rel.RelatedObjects, (third,))
+                self.assertEqual(set(destination.IsGroupedBy[0].RelatedObjects), {first, second})
+                self.assertEqual({key: model.by_id(key).to_string() for key in unrelated}, unrelated)
+                model.undo()
+                self.assertEqual(set(model.by_guid(origin_rel_id).RelatedObjects), {first, third})
+                model.redo()
+                self.assertEqual(model.by_guid(origin_rel_id).RelatedObjects, (third,))
+                self.assertEqual(set(destination.IsGroupedBy[0].RelatedObjects), {first, second})
+                split = regroup_rooms(model, [(room_id, destination.IsGroupedBy[0].GlobalId)],
+                                      name="Selected room zone")
+                split_id = split.GlobalId
+                self.assertEqual(split.Name, "Selected room zone")
+                self.assertEqual(destination.IsGroupedBy[0].RelatedObjects, (second,))
+                self.assertEqual(room_zone_memberships(model, [room_id])[first], (split,))
+
+                move_last = [(third.GlobalId, origin_rel_id)]
+                if schema == "IFC2X3":
+                    before = model.to_string()
+                    with self.assertRaisesRegex(ValueError, "IFC2X3 requires a membership relationship"):
+                        regroup_rooms(model, move_last, destination_zone_id=split_id)
+                    self.assertEqual(model.to_string(), before)
+                else:
+                    regroup_rooms(model, move_last, destination_zone_id=split_id)
+                    self.assertEqual(origin.IsGroupedBy, ())
+
+                path = Path(directory) / "regrouped.ifc"
+                model.write(str(path))
+                reopened = ifcopenshell.open(str(path))
+                self.assertEqual(bool(reopened.by_guid(origin_id).IsGroupedBy), schema == "IFC2X3")
+                actual = room_zone_memberships(reopened, [room_id])[reopened.by_guid(room_id)]
+                self.assertEqual(actual, (reopened.by_guid(split_id),))
+                self.assertEqual({key: reopened.by_id(key).to_string() for key in unrelated}, unrelated)
+                logger = json_logger()
+                validate(reopened, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+
+    def test_regroup_preserves_other_memberships_and_validates_entire_selection(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        model, _, _, _, (first, second) = self.building()
+        origin = run("root.create_entity", model, ifc_class="IfcZone", name="Original")
+        destination = run("root.create_entity", model, ifc_class="IfcZone", name="Destination")
+        alongside = run("root.create_entity", model, ifc_class="IfcZone", name="Nested zone")
+        original_relation = run("group.assign_group", model, products=[alongside], group=origin)
+        chosen = model.create_entity(
+            "IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(),
+            RelatedObjects=[first, second], RelatingGroup=origin,
+        )
+        separate_group = run("group.add_group", model, name="Unrelated group")
+        separate = run("group.assign_group", model, products=[first], group=separate_group)
+        existing = model.create_entity(
+            "IfcRelAssignsToGroupByFactor", GlobalId=ifcopenshell.guid.new(),
+            RelatedObjects=[second], RelatingGroup=destination, Factor=0.5,
+        )
+        before = model.to_string()
+        with self.assertRaisesRegex(ValueError, "is not a member of zone relationship"):
+            regroup_rooms(model, [(first.GlobalId, chosen.GlobalId), (second.GlobalId, separate.GlobalId)],
+                          destination_zone_id=destination.GlobalId)
+        self.assertEqual(model.to_string(), before)
+        self.assertFalse(model.history)
+
+        model.begin_transaction()
+        transaction = model.transaction
+        self.assertEqual(regroup_rooms(model, [(first.GlobalId, chosen.GlobalId)],
+                                       destination_zone_id=destination.GlobalId), destination)
+        self.assertIs(model.transaction, transaction)
+        self.assertEqual(original_relation.RelatedObjects, (alongside,))
+        self.assertEqual(chosen.RelatedObjects, (second,))
+        self.assertEqual(separate.RelatedObjects, (first,))
+        self.assertEqual(existing.RelatedObjects, (second,))
+        self.assertEqual(existing.Factor, 0.5)
+        self.assertEqual([rel.RelatedObjects for rel in destination.IsGroupedBy
+                          if rel.is_a() == "IfcRelAssignsToGroup"], [(first,)])
+        model.end_transaction()
+        logger = json_logger()
+        validate(model, logger, express_rules=True)
+        self.assertEqual(logger.statements, [])
+        model.undo()
+        self.assertEqual(model.to_string(), before)
+
+    def test_regroup_noop_and_adding_without_removal(self):
+        from ifcopenshell.api import run
+
+        model, _, _, _, (first, second) = self.building()
+        group = run("root.create_entity", model, ifc_class="IfcZone", name="Original")
+        membership = run("group.assign_group", model, products=[first], group=group)
+        before = model.to_string()
+        self.assertIsNone(regroup_rooms(model, []))
+        self.assertEqual(regroup_rooms(model, [(first.GlobalId, membership.GlobalId)],
+                                       destination_zone_id=group.GlobalId), group)
+        self.assertEqual(model.to_string(), before)
+        self.assertFalse(model.history)
+        created = regroup_rooms(model, [(first.GlobalId, None), (second.GlobalId, None)])
+        self.assertIsNone(created.Name)
+        self.assertEqual(set(created.IsGroupedBy[0].RelatedObjects), {first, second})
+        self.assertEqual(membership.RelatedObjects, (first,))
 
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:
