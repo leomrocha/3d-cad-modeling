@@ -13,8 +13,8 @@ Implements the DXF branch of **Inspect source entities, units and drawing contex
 
 1. Use `--search` with the source DXF and `--space LAYOUT`. Search reads the entities placed directly in that layout and returns results on standard output. Use the existing inspection command when you need paths through nested blocks.
 2. Combine `--handle HANDLE`, `--type TYPE`, `--layer LAYER`, `--block NAME` and repeated `--attribute FIELD VALUE` options. All supplied filters apply to the same entity. `--block` matches an `INSERT` block reference name.
-3. Use stored ezdxf field names and values for `--attribute`. Pass text as written, numbers in their stored form, and vectors as compact JSON arrays. The fields `color` and `true_color` match the stored colour values. The displayed colour can depend on the layer or containing block.
-4. Use the returned `space` with each `source_handle` to refer to a match in the source DXF. Each match includes its entity `type`, `source_layer`, block name for an `INSERT`, and any attribute values matched by the query. A query with zero matches returns an empty `entities` list.
+3. Use stored ezdxf field names for `--attribute`. Pass text as written, numbers as JSON numbers, and vectors as JSON arrays. Numeric values `90` and `90.0` match the same stored number. The fields `color` and `true_color` match the stored colour values. The displayed colour can depend on the layer or containing block.
+4. Use the returned `space` and `lookup_handle` to repeat an exact lookup in the same DXF with ezdxf. ezdxf assigns lookup handles to entities that lack a stored DXF handle. `source_handle` appears when ezdxf retains the original handle tag. Each match includes its entity `type`, `source_layer`, block name for an `INSERT`, and any attribute values matched by the query. A query with zero matches returns an empty `entities` list.
 
 ```sh
 "$SELECTED_PYTHON" "$SKILL_ROOT/scripts/dxf_inspect.py" --search \

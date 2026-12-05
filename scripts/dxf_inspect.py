@@ -109,17 +109,35 @@ def inspect(path,space='Model',layers=None,max_entities=10000,max_depth=32,max_b
                        'geometry_mapping':'Original coordinates and block transforms retained; source entity OCS conversion belongs to the selected geometry adapter.'}}
 
 
-def _match_attributes(entity, attributes):
+def _equal_attribute(value, candidate):
+    if type(value) in (int, float):
+        return type(candidate) in (int, float) and value == candidate
+    if isinstance(value, list):
+        return (isinstance(candidate, list) and len(value) == len(candidate)
+                and all(_equal_attribute(a, b) for a, b in zip(value, candidate)))
+    return type(value) is type(candidate) and value == candidate
+
+
+def _match_attributes(entity, attributes, graphic_fields, source_handle):
     if not attributes:
         return {}
     stored = entity.dxf.all_existing_dxf_attribs()
+    stored.update(graphic_fields)
+    if source_handle is None:
+        stored.pop('handle', None)
+    else:
+        stored['handle'] = source_handle
     matches = {}
     for name, expected in attributes:
         if name not in stored:
             return None
         value = serial(stored[name])
-        text = value if isinstance(value, str) else json.dumps(value, separators=(',', ':'))
-        if text != expected:
+        if not isinstance(value, str):
+            try:
+                expected = json.loads(expected)
+            except ValueError:
+                return None
+        if not _equal_attribute(value, expected):
             return None
         matches[name] = value
     return matches
@@ -127,6 +145,8 @@ def _match_attributes(entity, attributes):
 
 def search(path, space, handle=None, entity_type=None, layer=None, block=None, attributes=()):
     """Find top-level DXF entities in one layout by their stored properties."""
+    from ezdxf.entities import DXFTagStorage, is_graphic_entity
+
     if not space:
         raise ValueError('A drawing layout name is required')
     doc = _read_dxf(path)
@@ -135,18 +155,25 @@ def search(path, space, handle=None, entity_type=None, layer=None, block=None, a
         candidates = layout
     else:
         entity = doc.entitydb.get(handle.upper())
-        # Structural records can share the layout owner without being layout entities.
-        candidates = [entity] if (
-            entity is not None and entity.is_alive and entity in layout
-            and entity.dxftype() not in {'BLOCK', 'ENDBLK', 'SEQEND'}
-        ) else []
+        candidates = [entity] if entity is not None and entity.is_alive and entity in layout else []
 
     matches = []
     for entity in candidates:
         kind = entity.dxftype()
+        # Structural records can share the layout owner without being layout entities.
+        if kind in {'BLOCK', 'ENDBLK', 'SEQEND'} or not is_graphic_entity(entity):
+            continue
         if entity_type is not None and kind != entity_type.upper():
             continue
-        source_layer = entity.dxf.get('layer', '0')
+        if isinstance(entity, DXFTagStorage):
+            graphic_fields = entity.graphic_properties()
+            source_layer = graphic_fields.get('layer', '0')
+            source_handle = entity.base_class.get_first_value(5, None)
+        else:
+            graphic_fields = {}
+            source_layer = entity.dxf.get('layer', '0')
+            # ezdxf can assign a handle during load and discards the original tags here.
+            source_handle = None
         if layer is not None and doc.layers.key(source_layer) != doc.layers.key(layer):
             continue
         block_name = entity.dxf.name if kind == 'INSERT' else None
@@ -154,10 +181,12 @@ def search(path, space, handle=None, entity_type=None, layer=None, block=None, a
             block_name is None or doc.blocks.key(block_name) != doc.blocks.key(block)
         ):
             continue
-        source_attributes = _match_attributes(entity, attributes)
+        source_attributes = _match_attributes(entity, attributes, graphic_fields, source_handle)
         if source_attributes is None:
             continue
-        match = {'source_handle': entity.dxf.handle, 'type': kind, 'source_layer': source_layer}
+        match = {'lookup_handle': entity.dxf.handle, 'type': kind, 'source_layer': source_layer}
+        if source_handle is not None:
+            match['source_handle'] = source_handle
         if block_name is not None:
             match['block_name'] = block_name
         if source_attributes:

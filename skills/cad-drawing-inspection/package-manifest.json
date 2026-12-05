@@ -12,7 +12,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "90b78dbcc4e502a4b625a4ff2d280746979bdd5c2c74c7e62bda1feca05d509d"
+      "sha256": "08d53cf9d79bf99a5d8019714da4ef3853a1886d750e70eb6bebcf4389f2a82c"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
@@ -48,7 +48,7 @@
     },
     "scripts/dxf_inspect.py": {
       "source": "scripts/dxf_inspect.py",
-      "sha256": "e83379532daaea96a0f776530e97cb7bc467346759db3dec65f1a9e97ac3abca"
+      "sha256": "f6edfd238741fa279bc7e3e94c8bf8d03566b75e2efe8bffa4bf667234eaf4d1"
     },
     "scripts/image_observations.py": {
       "source": "scripts/image_observations.py",

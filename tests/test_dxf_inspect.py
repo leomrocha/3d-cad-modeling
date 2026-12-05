@@ -91,7 +91,7 @@ class LayoutSearchTests(unittest.TestCase):
             result = search(self.path, 'model', entity_type='insert', layer='exterior',
                             block='window', attributes=[('color', '1'), ('rotation', '90.0')])
         self.assertEqual(result, {'state': 'SEARCHED', 'space': 'Model', 'entities': [{
-            'source_handle': self.target.dxf.handle,
+            'lookup_handle': self.target.dxf.handle,
             'type': 'INSERT',
             'source_layer': 'Exterior',
             'block_name': 'Window',
@@ -113,7 +113,7 @@ class LayoutSearchTests(unittest.TestCase):
         ):
             match, = search(self.path, 'Model', handle=self.target.dxf.handle.lower(),
                             block='window')['entities']
-            self.assertEqual(match['source_handle'], self.target.dxf.handle)
+            self.assertEqual(match['lookup_handle'], self.target.dxf.handle)
             self.assertEqual(search(self.path, 'Model', handle=self.target.dxf.handle,
                                     layer='Interior')['entities'], [])
             for handle in nested_handles:
@@ -128,7 +128,7 @@ class LayoutSearchTests(unittest.TestCase):
         self.assertEqual(status, 0)
         result = json.loads(output.getvalue())
         self.assertEqual(result['space'], 'Layout1')
-        self.assertEqual([row['source_handle'] for row in result['entities']],
+        self.assertEqual([row['lookup_handle'] for row in result['entities']],
                          [self.other_layout.dxf.handle])
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
         with self.assertRaisesRegex(ValueError, 'layout name is required'):
@@ -149,6 +149,62 @@ class LayoutSearchTests(unittest.TestCase):
         paths = {tuple(row['occurrence_path']) for row in rows if row['type'] == 'LINE'}
         self.assertIn(('Model', self.target.dxf.handle, self.nested.dxf.handle), paths)
         self.assertEqual(len(paths), 3)
+
+    def test_custom_graphic_search_uses_native_graphic_properties(self):
+        self.doc.layers.new('Façade')
+        self.target.dxf.layer = 'Façade'
+        plain = self.model.add_polyline2d([(0, 0), (1, 1)])
+        self.doc.saveas(self.path)
+        source = self.path.read_text(encoding='utf-8')
+        entity_marker = '\n  0\nINSERT\n'
+        start = source.index(entity_marker, source.index('\n  2\nENTITIES\n'))
+        end = source.index('\n  0\n', start + len(entity_marker))
+        graphic = source[start:end].replace(entity_marker, '\n  0\nCUSTOM_WALL\n', 1)
+        graphic = graphic.replace('AcDbBlockReference', 'CustomWall')
+        self.path.write_text(source[:start] + graphic + source[end:], encoding='utf-8')
+
+        custom = {'lookup_handle': self.target.dxf.handle, 'source_handle': self.target.dxf.handle,
+                  'type': 'CUSTOM_WALL', 'source_layer': 'Façade', 'source_attributes': {'color': 1}}
+        self.assertEqual(search(self.path, 'Model', layer='Façade',
+                                attributes=[('color', '1')])['entities'], [custom])
+        self.assertEqual(search(self.path, 'Model', handle=self.target.dxf.handle,
+                                attributes=[('color', '1')])['entities'], [custom])
+        self.assertEqual(search(self.path, 'Layout1', handle=self.target.dxf.handle)['entities'], [])
+        self.assertEqual([row['lookup_handle'] for row in search(self.path, 'Model', layer='0')['entities']],
+                         [plain.dxf.handle])
+
+        parsed = ezdxf.readfile(self.path)
+        record = parsed.objects.add_xrecord(owner=parsed.modelspace().layout_key)
+        with patch('ezdxf.readfile', return_value=parsed):
+            self.assertEqual(search(self.path, 'Model', handle=record.dxf.handle)['entities'], [])
+
+    def test_r12_handle_free_entity_has_a_lookup_handle_only(self):
+        doc = ezdxf.new('R12')
+        doc.modelspace().add_line((0, 0), (1, 1))
+        doc.header['$HANDLING'] = 0
+        doc.saveas(self.path)
+        line_tags = self.path.read_text().split('\n  0\nLINE\n', 1)[1].split('\n  0\n', 1)[0].splitlines()
+        self.assertNotIn('  5', line_tags[::2])
+        lookup_handle = ezdxf.readfile(self.path).modelspace().query('LINE').first.dxf.handle
+        expected = [{'lookup_handle': lookup_handle, 'type': 'LINE', 'source_layer': '0'}]
+        self.assertEqual(search(self.path, 'Model', entity_type='LINE')['entities'], expected)
+        self.assertEqual(search(self.path, 'Model', handle=lookup_handle)['entities'], expected)
+        self.assertEqual(search(self.path, 'Model', attributes=[('handle', lookup_handle)])['entities'], [])
+
+    def test_attribute_numeric_equality_preserves_text_and_boolean_types(self):
+        text = self.model.add_text('90')
+        self.doc.saveas(self.path)
+        output = StringIO()
+        with redirect_stdout(output):
+            status = main(['--search', str(self.path), '--space', 'Model', '--attribute', 'rotation', '90'])
+        self.assertEqual(status, 0)
+        match, = json.loads(output.getvalue())['entities']
+        self.assertEqual(match['lookup_handle'], self.target.dxf.handle)
+        self.assertEqual(match['source_attributes'], {'rotation': 90.0})
+        self.assertEqual(search(self.path, 'Model', attributes=[('color', 'true')])['entities'], [])
+        self.assertEqual(search(self.path, 'Model', attributes=[('text', '90.0')])['entities'], [])
+        text_match, = search(self.path, 'Model', attributes=[('text', '90')])['entities']
+        self.assertEqual(text_match['lookup_handle'], text.dxf.handle)
 
 
 if __name__=='__main__':unittest.main()
