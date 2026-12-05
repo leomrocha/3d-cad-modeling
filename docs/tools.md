@@ -181,6 +181,7 @@ The file, index and DXF command-line helpers can be run from a terminal. Constru
 2. [Conversion command](../format_translation/convert.py) generates verified STL, STEP or translated Python with optional local runtimes.
 3. [SCAD source translator](../format_translation/scad_source.py) translates supported source constructs to editable CadQuery Python and reports unsupported source locations.
 4. [Blender mesh exchange](../format_translation/blend_exchange.py) reads and writes native Blender scenes and STL meshes with explicit units or a measured reference.
+5. [DXF solid to IFC](../format_translation/ifc_dxf.py) exports a selected planar ACIS solid and its reviewed catalogue material directly to IFC. [Export procedure](../skills/cad-format-translator/references/conversion.md#export-an-assigned-dxf-solid-to-ifc).
 
 [Native feature comparisons](../scripts/feature_checks.py) include `axial_datum_chain` for independently checked distances between consecutive axial datums and `feature_vertices(name, observed, expected, tolerance)`. Supply corners from one reopened solid and distinct source corners in the same millimetre frame. The result records each nearest vertex and its distance. Missing corners, a shared nearest vertex and out-of-tolerance matches fail the check.
 

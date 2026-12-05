@@ -8,7 +8,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "81e2d90220a2c7e731406985ec6af0de1c071ad923eba682257a9a03c57eb021"
+      "sha256": "ca29f5bd80e7addbbaf183d297bc2682e1a55c1829beaff7d7c2b98659f51b38"
     },
     "fixtures/inventory.json": {
       "source": "fixtures/inventory.json",
@@ -20,7 +20,7 @@
     },
     "references/conversion.md": {
       "source": "references/conversion.md",
-      "sha256": "e8806b5835a21f9c1063c08501f34571884d92f332391139432f2acce19b72c1"
+      "sha256": "80b1d6b201de5721ad3855fc732763cbdce0f6d29980b744bcd1af85c07c0cff"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
@@ -57,6 +57,10 @@
     "scripts/convert.py": {
       "source": "scripts/convert.py",
       "sha256": "6180426f6fc4453cb685c0198fd06307e2d39abf6b344d38b917cfde0fdb41f1"
+    },
+    "scripts/ifc_dxf.py": {
+      "source": "scripts/ifc_dxf.py",
+      "sha256": "d51a71621849916fbc20e5c23fa490d40927d4cfc36455a3b95c9e15b7a63b79"
     },
     "scripts/opencv_probe.py": {
       "source": "scripts/opencv_probe.py",

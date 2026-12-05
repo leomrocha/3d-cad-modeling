@@ -36,6 +36,21 @@ python3 "$SKILL_ROOT/scripts/convert.py" step-stl plate.step exchange.stl
 4. **STEP solid → STL.** CadQuery imports and triangulates the input. Read back ASCII STL as closed triangles and compare signed volume to the input using a 1% screening threshold. STL units follow the documented millimetre convention. Assemblies with touching surfaces and non-closed outputs need a different qualified route. Functional tolerances must come from the job.
 5. **IFC and other formats.** Use capability discovery. IFC authoring requires semantic inputs even when an existing solid supplies shape. Inspect project, classification, placement and geometry after reopening. [IfcOpenShell geometry creation](https://docs.ifcopenshell.org/ifcopenshell-python/geometry_creation.html).
 
+## Export an assigned DXF solid to IFC
+
+1. Use the CAD application's direct IFC exporter when available. For a DXF file with a reviewed catalogue assignment on a modelspace `3DSOLID`, the [standalone export command](../scripts/ifc_dxf.py) reads the selected solid and writes a new IFC file directly. Choose a local Python with ezdxf and IfcOpenShell. Provide the installed `cad-ocs-engineering` and `material-catalogue` scripts directories through `PYTHONPATH`.
+2. Select the object's handle, local catalogue directory and required IFC schema. Use the drawing's units. If the DXF has no usable length unit, supply the known `--metres-per-unit` value. The command carries world coordinates and the original handle into an IFC proxy because the DXF solid has no IFC class or spatial containment. The DXF display layer supplies no construction layer sequence.
+3. Use a new output path. The current reader can export planar ACIS solids with a single boundary per face and one closed shell per component from SAT or SAB. If the reader cannot recover every face, the export stops with an error and the path to its temporary log. The command leaves the source unchanged.
+4. The IFC associates the exact reviewed catalogue record with the object. Supported reviewed scalar conductivity, specific heat capacity and density use typed IFC properties. The catalogue metadata carries the original values, units and sources. Where reviewed values differ, the export keeps their evidence without choosing one value.
+
+```sh
+PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
+  python3 "$SKILL_ROOT/scripts/ifc_dxf.py" assigned.dxf solid.ifc \
+  --handle 32 --catalogue-directory "$CATALOGUE_DIRECTORY" --schema IFC4X3_ADD2
+```
+
+5. Use the temporary log for the result or exporter error. If the user requests independent verification, reopen the IFC with the selected reader and compare the handle, world-space geometry, length unit, material identity and supported properties with the source. Keep that comparison separate from export.
+
 ## Blender native files (.blend)
 
 1. **Determine scale before writing.** Inspect the active scene, selected mesh, world transform, scene unit system and Unit Scale. For a metric or imperial scene, Unit Scale gives metres per Blender unit (BU). The displayed length label alone does not determine scale. STL coordinates have no embedded unit. If the job and file leave a scale unknown or disagree, pause and ask: “Which physical length does one source unit represent, and which unit should the destination use? Alternatively, which feature should match which dimension on your reference model?” For a new Blender scene, also obtain its intended metric or imperial system and physical length per BU.
