@@ -428,7 +428,7 @@
     },
     "scripts/dxf_inspect.py": {
       "source": "scripts/dxf_inspect.py",
-      "sha256": "edbf6a836d9c62fd59d23c60453ac5514030af695fd1e8ce8c548658b24f494e"
+      "sha256": "e83379532daaea96a0f776530e97cb7bc467346759db3dec65f1a9e97ac3abca"
     },
     "scripts/dxf_material_assignment.py": {
       "source": "scripts/dxf_material_assignment.py",

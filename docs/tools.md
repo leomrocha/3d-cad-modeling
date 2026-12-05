@@ -60,7 +60,7 @@ The [skill catalogue](../skills/README.md) separates these installed skills from
 
 ## Drawings and construction
 
-1. [dxf_inspect.py](../scripts/dxf_inspect.py) — lists DXF entities, units, layouts, layers and nested block transforms.
+1. [dxf_inspect.py](../scripts/dxf_inspect.py) — lists DXF entities, units, layouts, layers and nested block transforms. [Search one DXF layout](../skills/cad-drawing-inspection/SKILL.md#search-one-dxf-layout) to find entities by their stored properties and return their handles.
 2. [calibrated_trace.py](../scripts/calibrated_trace.py) — converts image points to measured 2D coordinates using reference dimensions, scale and stated uncertainties.
 3. [profile_reference.py](../scripts/profile_reference.py) — checks a supplied polygon, extrudes it as reference geometry and inspects the result.
 4. [rounded_tube.py](../scripts/rounded_tube.py) — builds and checks a rounded hollow section from supplied dimensions.

@@ -72,6 +72,7 @@ Choose a modeling operation using the [operation selection procedure](../docs/mo
 ## DXF inspection
 
 1. [Inspect a DXF drawing before selecting a profile](cad-drawing-inspection/SKILL.md) records source entities, units, spaces, layers and nested block transforms.
+2. [Search one DXF layout](cad-drawing-inspection/SKILL.md#search-one-dxf-layout) finds entities by their stored properties and returns their handles.
 
 ## Circular opening inspection
 

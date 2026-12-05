@@ -9,6 +9,18 @@ Use the [operation selection procedure](references/modeling-operation-selection.
 
 Implements the DXF branch of **Inspect source entities, units and drawing contexts (CAD-08-A01)**. Read the existing inspection for the same source hash, space, layer selection and options before executing another inspection.
 
+## Search one DXF layout
+
+1. Use `--search` with the source DXF and `--space LAYOUT`. Search reads the entities placed directly in that layout and returns results on standard output. Use the existing inspection command when you need paths through nested blocks.
+2. Combine `--handle HANDLE`, `--type TYPE`, `--layer LAYER`, `--block NAME` and repeated `--attribute FIELD VALUE` options. All supplied filters apply to the same entity. `--block` matches an `INSERT` block reference name.
+3. Use stored ezdxf field names and values for `--attribute`. Pass text as written, numbers in their stored form, and vectors as compact JSON arrays. The fields `color` and `true_color` match the stored colour values. The displayed colour can depend on the layer or containing block.
+4. Use the returned `space` with each `source_handle` to refer to a match in the source DXF. Each match includes its entity `type`, `source_layer`, block name for an `INSERT`, and any attribute values matched by the query. A query with zero matches returns an empty `entities` list.
+
+```sh
+"$SELECTED_PYTHON" "$SKILL_ROOT/scripts/dxf_inspect.py" --search \
+  "$SOURCE_ROOT/source.dxf" --space Model --type INSERT --layer Exterior --block Window
+```
+
 ## Hand-drawn concept sketch
 
 Read the source page and description visually. For each relevant mark record a stable observation ID, its bounding region in original page pixels, what it shows and its target. Use the image hash, pixel size and page to locate it again. Group observations into parts, connections, relative positions, motion and distinct design alternatives. Keep both readings of an ambiguous crossing. A drawn alignment, angle or equal spacing starts as an interpretation.

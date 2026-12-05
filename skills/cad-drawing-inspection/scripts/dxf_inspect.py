@@ -24,6 +24,12 @@ def serial(value):
     return str(value)
 
 
+def _read_dxf(path):
+    import ezdxf
+
+    return ezdxf.readfile(path, errors='strict')
+
+
 def inspect(path,space='Model',layers=None,max_entities=10000,max_depth=32,max_bytes=67108864):
     import ezdxf
     from ezdxf.math import Matrix44
@@ -31,7 +37,7 @@ def inspect(path,space='Model',layers=None,max_entities=10000,max_depth=32,max_b
     if max_entities<1 or max_depth<1 or max_bytes<1:raise ValueError('Positive inspection bounds required')
     path=Path(path).resolve()
     if path.stat().st_size>max_bytes:raise ValueError('DXF exceeds explicit byte limit')
-    source=observe_file(path);doc=ezdxf.readfile(path,errors='strict')
+    source=observe_file(path);doc=_read_dxf(path)
     names=doc.layouts.names()
     if space not in names:raise ValueError('Unknown drawing space: '+space)
     selected=set(layers or []);available={l.dxf.name for l in doc.layers}
@@ -103,8 +109,93 @@ def inspect(path,space='Model',layers=None,max_entities=10000,max_depth=32,max_b
                        'geometry_mapping':'Original coordinates and block transforms retained; source entity OCS conversion belongs to the selected geometry adapter.'}}
 
 
+def _match_attributes(entity, attributes):
+    if not attributes:
+        return {}
+    stored = entity.dxf.all_existing_dxf_attribs()
+    matches = {}
+    for name, expected in attributes:
+        if name not in stored:
+            return None
+        value = serial(stored[name])
+        text = value if isinstance(value, str) else json.dumps(value, separators=(',', ':'))
+        if text != expected:
+            return None
+        matches[name] = value
+    return matches
+
+
+def search(path, space, handle=None, entity_type=None, layer=None, block=None, attributes=()):
+    """Find top-level DXF entities in one layout by their stored properties."""
+    if not space:
+        raise ValueError('A drawing layout name is required')
+    doc = _read_dxf(path)
+    layout = doc.layouts.get(space)
+    if handle is None:
+        candidates = layout
+    else:
+        entity = doc.entitydb.get(handle.upper())
+        # Structural records can share the layout owner without being layout entities.
+        candidates = [entity] if (
+            entity is not None and entity.is_alive and entity in layout
+            and entity.dxftype() not in {'BLOCK', 'ENDBLK', 'SEQEND'}
+        ) else []
+
+    matches = []
+    for entity in candidates:
+        kind = entity.dxftype()
+        if entity_type is not None and kind != entity_type.upper():
+            continue
+        source_layer = entity.dxf.get('layer', '0')
+        if layer is not None and doc.layers.key(source_layer) != doc.layers.key(layer):
+            continue
+        block_name = entity.dxf.name if kind == 'INSERT' else None
+        if block is not None and (
+            block_name is None or doc.blocks.key(block_name) != doc.blocks.key(block)
+        ):
+            continue
+        source_attributes = _match_attributes(entity, attributes)
+        if source_attributes is None:
+            continue
+        match = {'source_handle': entity.dxf.handle, 'type': kind, 'source_layer': source_layer}
+        if block_name is not None:
+            match['block_name'] = block_name
+        if source_attributes:
+            match['source_attributes'] = source_attributes
+        matches.append(match)
+    return {'state': 'SEARCHED', 'space': layout.name, 'entities': matches}
+
+
+def _search_main(argv):
+    parser = argparse.ArgumentParser(description='Find DXF entities in one drawing layout.')
+    parser.add_argument('source', type=Path)
+    parser.add_argument('--space', required=True, metavar='LAYOUT')
+    parser.add_argument('--handle')
+    parser.add_argument('--type', dest='entity_type')
+    parser.add_argument('--layer')
+    parser.add_argument('--block')
+    parser.add_argument('--attribute', action='append', nargs=2, default=[], metavar=('FIELD', 'VALUE'))
+    args = parser.parse_args(argv)
+    try:
+        from ezdxf import DXFError
+    except ImportError as error:
+        print(json.dumps({'state': 'FAILED', 'error': str(error)}))
+        return 2
+    try:
+        result = search(args.source, args.space, args.handle, args.entity_type,
+                        args.layer, args.block, args.attribute)
+    except (OSError, ValueError, KeyError, DXFError) as error:
+        print(json.dumps({'state': 'FAILED', 'error': str(error)}))
+        return 2
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == '--search':
+        return _search_main(argv[1:])
+    p=argparse.ArgumentParser(description=__doc__, epilog='Use --search --help for layout search.')
     p.add_argument('source',type=Path);p.add_argument('--space',default='Model');p.add_argument('--layer',action='append')
     p.add_argument('--max-entities',type=int,default=10000);p.add_argument('--max-depth',type=int,default=32)
     p.add_argument('--max-bytes',type=int,default=67108864);p.add_argument('--output',type=Path,required=True)

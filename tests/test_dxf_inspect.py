@@ -1,9 +1,12 @@
 """Independent geometry controls for the new DXF inspection branch."""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import sys,tempfile,unittest
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from dxf_inspect import inspect,main
+from dxf_inspect import inspect,main,search
 try:
     import ezdxf
     from ezdxf.math import Matrix44
@@ -54,6 +57,98 @@ class DrawingTests(unittest.TestCase):
         doc=ezdxf.new();b=doc.blocks.new('p');b.add_line((0,0),(1,0))
         doc.modelspace().add_blockref('p',(0,0),dxfattribs={'row_count':200,'column_count':200,'row_spacing':1,'column_spacing':1})
         with self.assertRaisesRegex(ValueError,'array exceeds'):inspect(self.save(doc),max_entities=10)
+
+
+@unittest.skipUnless(ezdxf, 'Requires native ezdxf')
+class LayoutSearchTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.path = Path(scratch.name) / 'drawing.dxf'
+        self.doc = ezdxf.new()
+        self.model = self.doc.modelspace()
+        self.sheet = self.doc.layouts.get('Layout1')
+        self.doc.layers.new('Exterior')
+        self.doc.layers.new('Interior')
+        window = self.doc.blocks.new('Window')
+        self.nested = window.add_line((0, 0), (1, 1))
+        self.doc.blocks.new('Screen')
+        self.target = self.model.add_blockref(
+            'Window', (0, 0), dxfattribs={'layer': 'Exterior', 'color': 1, 'rotation': 90}
+        )
+        self.linked_attribute = self.target.add_attrib('IDENTIFIER', 'Window 1')
+        self.model.add_blockref('Screen', (1, 1), dxfattribs={'layer': 'Exterior', 'color': 1})
+        self.model.add_blockref('Window', (2, 2), dxfattribs={'layer': 'Interior', 'color': 1})
+        self.model.add_blockref('Window', (3, 3), dxfattribs={'layer': 'Exterior'})
+        self.other_layout = self.sheet.add_blockref(
+            'Window', (4, 4), dxfattribs={'layer': 'Exterior', 'color': 1}
+        )
+        self.doc.saveas(self.path)
+
+    def test_combines_native_filters_without_inventory_or_source_writes(self):
+        original = self.path.read_bytes()
+        with patch('dxf_inspect.observe_file', side_effect=AssertionError('unexpected inventory hash')):
+            result = search(self.path, 'model', entity_type='insert', layer='exterior',
+                            block='window', attributes=[('color', '1'), ('rotation', '90.0')])
+        self.assertEqual(result, {'state': 'SEARCHED', 'space': 'Model', 'entities': [{
+            'source_handle': self.target.dxf.handle,
+            'type': 'INSERT',
+            'source_layer': 'Exterior',
+            'block_name': 'Window',
+            'source_attributes': {'color': 1, 'rotation': 90.0},
+        }]})
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(search(self.path, 'Model', block='Window',
+                                attributes=[('color', '256')])['entities'], [])
+        self.assertEqual(search(self.path, 'Layout1', entity_type='LINE')['entities'], [])
+
+    def test_handle_preserves_layout_membership_without_iterating_the_layout(self):
+        parsed = ezdxf.readfile(self.path)
+        nested_handles = [self.other_layout.dxf.handle, self.nested.dxf.handle,
+                          self.linked_attribute.dxf.handle, self.target.seqend.dxf.handle,
+                          self.model.block_record.block.dxf.handle,
+                          self.model.block_record.endblk.dxf.handle, 'FFFF']
+        with patch('ezdxf.readfile', return_value=parsed), patch.object(
+            type(self.model), '__iter__', side_effect=AssertionError('unexpected layout iteration')
+        ):
+            match, = search(self.path, 'Model', handle=self.target.dxf.handle.lower(),
+                            block='window')['entities']
+            self.assertEqual(match['source_handle'], self.target.dxf.handle)
+            self.assertEqual(search(self.path, 'Model', handle=self.target.dxf.handle,
+                                    layer='Interior')['entities'], [])
+            for handle in nested_handles:
+                with self.subTest(handle=handle):
+                    self.assertEqual(search(self.path, 'Model', handle=handle)['entities'], [])
+
+    def test_search_cli_uses_stdout_and_requires_a_layout(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            status = main(['--search', str(self.path), '--space', 'Layout1', '--attribute',
+                           'insert', '[4.0,4.0,0.0]'])
+        self.assertEqual(status, 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['space'], 'Layout1')
+        self.assertEqual([row['source_handle'] for row in result['entities']],
+                         [self.other_layout.dxf.handle])
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        with self.assertRaisesRegex(ValueError, 'layout name is required'):
+            search(self.path, '')
+        output = StringIO()
+        with redirect_stdout(output):
+            status = main(['--search', str(self.path), '--space', 'missing'])
+        self.assertEqual(status, 2)
+        self.assertEqual(json.loads(output.getvalue())['state'], 'FAILED')
+
+    def test_inventory_cli_preserves_nested_occurrences(self):
+        inventory = self.path.with_suffix('.json')
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main([str(self.path), '--output', str(inventory)]), 0)
+        self.assertEqual(json.loads(output.getvalue())['state'], 'INVENTORIED')
+        rows = json.loads(inventory.read_text())['entities']
+        paths = {tuple(row['occurrence_path']) for row in rows if row['type'] == 'LINE'}
+        self.assertIn(('Model', self.target.dxf.handle, self.nested.dxf.handle), paths)
+        self.assertEqual(len(paths), 3)
 
 
 if __name__=='__main__':unittest.main()
