@@ -354,7 +354,13 @@ def regroup_rooms(model, memberships, *, destination_zone_id=None, name=None):
         for relation, rooms in removals.items()
     }
     empty_relations = {relation for relation, members in remaining_members.items() if not members}
-    if empty_relations:
+    compatible = next((
+        rel for rel in destination_relations
+        if rel.is_a() == "IfcRelAssignsToGroup"
+        and getattr(rel, "RelatedObjectsType", None) in (None, "NOTDEFINED", "PRODUCT")
+    ), None)
+    mixed_membership = None
+    if empty_relations or (additions and destination_relations and compatible is None):
         zone_schema = schema_by_name(model.schema_identifier).declaration_by_name("IfcZone")
         inverse = next(attr for attr in zone_schema.all_inverse_attributes() if attr.name() == "IsGroupedBy")
         if inverse.bound1() != 0:
@@ -363,6 +369,9 @@ def regroup_rooms(model, memberships, *, destination_zone_id=None, name=None):
                 minimum = max(1, inverse.bound1())
                 if sum(rel not in empty_relations for rel in zone.IsGroupedBy) < minimum:
                     raise ValueError(f"{model.schema} requires a membership relationship for zone {zone.GlobalId}")
+        if additions and destination_relations and compatible is None and (inverse.bound1(), inverse.bound2()) == (-1, -1):
+            # The required single relationship can hold both rooms and nested zones.
+            mixed_membership, = destination_relations
 
     owns_transaction = model.transaction is None
     if owns_transaction:
@@ -370,22 +379,24 @@ def regroup_rooms(model, memberships, *, destination_zone_id=None, name=None):
     try:
         if destination is None:
             destination = create_entity(model, ifc_class="IfcZone", name=name, predefined_type="Thermal zone")
+            if name == "":
+                destination.Name = name
         if additions:
-            if not destination_relations or destination_relations[0].is_a() == "IfcRelAssignsToGroup":
+            if not destination_relations or compatible == destination_relations[0]:
                 assign_group(model, products=list(additions), group=destination)
             else:
-                # Adding a room must not inherit a factor from a specialized relationship.
-                plain_relation = next(
-                    (rel for rel in destination_relations if rel.is_a() == "IfcRelAssignsToGroup"), None
-                )
-                if plain_relation is None:
+                # Preserve group-only and factored relationships where another relationship is allowed.
+                recipient = compatible or mixed_membership
+                if recipient is None:
                     model.create_entity(
                         "IfcRelAssignsToGroup", GlobalId=new(), OwnerHistory=create_owner_history(model),
                         RelatedObjects=list(additions), RelatingGroup=destination,
                     )
                 else:
-                    plain_relation.RelatedObjects = [*plain_relation.RelatedObjects, *additions]
-                    update_owner_history(model, element=plain_relation)
+                    if mixed_membership is not None:
+                        recipient.RelatedObjectsType = "NOTDEFINED"
+                    recipient.RelatedObjects = [*recipient.RelatedObjects, *additions]
+                    update_owner_history(model, element=recipient)
         for relation, remaining in remaining_members.items():
             if remaining:
                 relation.RelatedObjects = remaining

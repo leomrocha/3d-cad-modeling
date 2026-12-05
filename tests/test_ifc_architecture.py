@@ -635,6 +635,7 @@ class IFCArchitectureTests(unittest.TestCase):
         self.assertEqual(model.to_string(), before)
 
     def test_regroup_noop_and_adding_without_removal(self):
+        import ifcopenshell
         from ifcopenshell.api import run
 
         model, _, _, _, (first, second) = self.building()
@@ -650,6 +651,60 @@ class IFCArchitectureTests(unittest.TestCase):
         self.assertIsNone(created.Name)
         self.assertEqual(set(created.IsGroupedBy[0].RelatedObjects), {first, second})
         self.assertEqual(membership.RelatedObjects, (first,))
+
+        explicitly_unnamed = regroup_rooms(model, [(first.GlobalId, None)], name="")
+        reopened = ifcopenshell.file.from_string(model.to_string())
+        self.assertEqual(reopened.by_guid(explicitly_unnamed.GlobalId).Name, "")
+
+    def test_regroup_adds_room_to_zone_with_group_only_membership(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, _, _, _, (first, second) = self.building(schema)
+                outer = run("root.create_entity", model, ifc_class="IfcZone", name="Outer zone")
+                inner = run("root.create_entity", model, ifc_class="IfcZone", name="Nested zone")
+                run("group.assign_group", model, products=[second], group=inner)
+                relationship = run("group.assign_group", model, products=[inner], group=outer)
+                relationship.Name = "Existing membership"
+                relationship.Description = "Authored relation description"
+                if schema != "IFC4X3_ADD2":
+                    relationship.RelatedObjectsType = "GROUP"
+                before = model.to_string()
+                before_relation = relationship.to_string()
+                self.assertEqual(regroup_rooms(model, [(first.GlobalId, None)],
+                                               destination_zone_id=outer.GlobalId), outer)
+                if schema == "IFC2X3":
+                    self.assertEqual(outer.IsGroupedBy, (relationship,))
+                    self.assertEqual(set(relationship.RelatedObjects), {first, inner})
+                    self.assertEqual(relationship.RelatedObjectsType, "NOTDEFINED")
+                    self.assertEqual(relationship.Name, "Existing membership")
+                    self.assertEqual(relationship.Description, "Authored relation description")
+                elif schema == "IFC4":
+                    self.assertEqual(relationship.to_string(), before_relation)
+                    added_relation, = set(outer.IsGroupedBy) - {relationship}
+                    self.assertEqual(added_relation.RelatedObjects, (first,))
+                    # A second direct addition uses the existing compatible relationship.
+                    regroup_rooms(model, [(second.GlobalId, None)], destination_zone_id=outer.GlobalId)
+                    self.assertEqual(len(outer.IsGroupedBy), 2)
+                    self.assertEqual(set(added_relation.RelatedObjects), {first, second})
+                    model.undo()
+                else:
+                    self.assertEqual(outer.IsGroupedBy, (relationship,))
+                    self.assertEqual(set(relationship.RelatedObjects), {first, inner})
+
+                self.assertEqual(inner.IsGroupedBy[0].RelatedObjects, (second,))
+                model.undo()
+                self.assertEqual(model.to_string(), before)
+                model.redo()
+                result = ifcopenshell.file.from_string(model.to_string())
+                logger = json_logger()
+                validate(result, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+                self.assertEqual(room_zone_memberships(result, [first.GlobalId])[result.by_guid(first.GlobalId)],
+                                 (result.by_guid(outer.GlobalId),))
 
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:
