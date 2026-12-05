@@ -67,7 +67,7 @@ def classify(model):
     model.begin_transaction()
     try:
         unresolved = _classify(model)
-    except Exception:
+    except BaseException:
         model.discard_transaction()
         raise
     if model.transaction.operations:

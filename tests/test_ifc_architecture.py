@@ -196,6 +196,31 @@ class IFCArchitectureTests(unittest.TestCase):
         self.assertIsNone(model.transaction)
         self.assertFalse(model.history)
 
+    def test_interrupted_classification_preserves_transaction_ownership_and_redo(self):
+        for caller_owns_transaction in (False, True):
+            with self.subTest(caller_owns_transaction=caller_owns_transaction):
+                model, body, building, levels, _ = self.building()
+                wall, _ = self.product(model, body, levels[0])
+                rename_object(model, building.GlobalId, "Revised building")
+                model.undo()
+                before = model.to_string()
+                if caller_owns_transaction:
+                    model.begin_transaction()
+                transaction = model.transaction
+
+                with patch("ifcopenshell.api.layer.assign_layer", side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        classify(model)
+
+                self.assertIs(model.transaction, transaction)
+                if caller_owns_transaction:
+                    self.assertEqual(wall.Name, f"Wall {wall.GlobalId}")
+                    model.discard_transaction()
+                self.assertEqual(model.to_string(), before)
+                self.assertFalse(model.history)
+                model.redo()
+                self.assertEqual(building.Name, "Revised building")
+
     def test_open_classification_respects_disabled_history(self):
         model, body, _, levels, _ = self.building()
         wall, representation = self.product(model, body, levels[0])
