@@ -279,6 +279,36 @@ def room_zone_memberships(model, room_ids):
     return memberships
 
 
+def related_room_features(model, *, room_ids=(), zone_ids=()):
+    """Return each selected room's explicit (feature, relationship) pairs."""
+    rooms = set(_ifc_objects_by_id(model, room_ids, "IfcSpace"))
+    pending = list(_ifc_objects_by_id(model, zone_ids, "IfcZone"))
+    visited = set()
+    while pending:
+        zone = pending.pop()
+        if zone in visited:
+            continue
+        visited.add(zone)
+        for relation in zone.IsGroupedBy:
+            for member in relation.RelatedObjects:
+                if member.is_a("IfcSpace"):
+                    rooms.add(member)
+                elif member.is_a("IfcZone"):
+                    pending.append(member)
+
+    results = {}
+    for room in sorted(rooms, key=_identity):
+        features = [
+            (boundary.RelatedBuildingElement, boundary)
+            for boundary in room.BoundedBy if boundary.RelatedBuildingElement is not None
+        ]
+        for attribute in ("ContainsElements", "ReferencesElements"):
+            for relation in getattr(room, attribute, ()):
+                features.extend((item, relation) for item in relation.RelatedElements if item.is_a("IfcProduct"))
+        results[room] = tuple(sorted(features, key=lambda pair: (_identity(pair[0]), _identity(pair[1]))))
+    return results
+
+
 def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
     """Create one provisional IFC thermal zone for each selected room lacking one."""
     from ifcopenshell.api.group import assign_group
@@ -428,11 +458,32 @@ def _search_main(argv):
         print(f"{_identity(product)}\t{product.is_a()}\t{product.Name or ''!r}")
 
 
+def _related_main(argv):
+    parser = argparse.ArgumentParser(prog="ifc_architecture.py related", description=related_room_features.__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--room", action="append", default=[], help="exact room GlobalId")
+    parser.add_argument("--zone", action="append", default=[], help="exact zone GlobalId")
+    options = parser.parse_args(argv)
+    if not (options.room or options.zone):
+        parser.error("Provide an IFC room or zone GlobalId")
+    try:
+        model = _read_model(options.source)
+        matches = related_room_features(model, room_ids=options.room, zone_ids=options.zone)
+    except (OSError, ValueError, RuntimeError, ImportError) as error:
+        parser.exit(2, f"{error}\n")
+    for room, features in matches.items():
+        for feature, relation in features:
+            print(f"{_identity(room)}\t{_identity(feature)}\t{feature.is_a()}\t{feature.Name or ''!r}"
+                  f"\t{relation.is_a()}\t{_identity(relation)}")
+
+
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
     if argv and argv[0] == "search":
         return _search_main(argv[1:])
+    if argv and argv[0] == "related":
+        return _related_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)

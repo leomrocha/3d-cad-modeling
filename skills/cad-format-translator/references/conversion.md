@@ -121,6 +121,16 @@ created = create_default_room_zones(model, selected_room_ids, thermal_zone_ids=k
 3. Give the destination zone's GlobalId to group rooms in an existing zone. Omit the destination to define a new zone, including when splitting selected rooms away from their current zone. Pass `name` only when supplying a name for the new zone. The operation returns the destination zone.
 4. Review the resulting room memberships. Existing zone objects remain in the model. An empty membership relationship is removed where the IFC schema allows the zone to remain empty. IFC2X3 requires a membership relationship for each zone, so a move that would empty a zone leaves the model unchanged. Keep the same open model for native undo and redo. Save separately when requested.
 
+## Find features related to IFC rooms or zones
+
+1. Select the rooms or `IfcZone` groups by GlobalId. Pass `--room` or `--zone` to `related` mode. Repeat either option for multiple selections. Zone selections include rooms in nested zone memberships.
+2. Read each result as source room, related feature, feature class, feature name, relationship class and relationship GlobalId. The command reads native room boundaries, containment and spatial references. A shared boundary feature appears under each room that has a boundary relationship to it.
+3. Use the feature GlobalIds with [IFC object search](#find-objects-in-an-ifc-model) to select the required objects. The relationships describe how the source room relates to a feature. The command leaves the IFC model and its zone assignments unchanged.
+
+```sh
+python3 "$SKILL_ROOT/scripts/ifc_architecture.py" related building.ifc --zone "$IFC_ZONE_ID"
+```
+
 ## Blender native files (.blend)
 
 1. **Determine scale before writing.** Inspect the active scene, selected mesh, world transform, scene unit system and Unit Scale. For a metric or imperial scene, Unit Scale gives metres per Blender unit (BU). The displayed length label alone does not determine scale. STL coordinates have no embedded unit. If the job and file leave a scale unknown or disagree, pause and ask: “Which physical length does one source unit represent, and which unit should the destination use? Alternatively, which feature should match which dimension on your reference model?” For a new Blender scene, also obtain its intended metric or imperial system and physical length per BU.

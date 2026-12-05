@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from format_translation.ifc_architecture import (
-    classify, classify_file, create_default_room_zones, main, regroup_rooms, rename_object,
+    classify, classify_file, create_default_room_zones, main, regroup_rooms, related_room_features, rename_object,
     room_zone_memberships, search,
 )
 
@@ -705,6 +705,73 @@ class IFCArchitectureTests(unittest.TestCase):
                 self.assertEqual(logger.statements, [])
                 self.assertEqual(room_zone_memberships(result, [first.GlobalId])[result.by_guid(first.GlobalId)],
                                  (result.by_guid(outer.GlobalId),))
+
+    def test_related_zone_features_keep_room_and_relationship_identity(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, levels, (first, second) = self.building(schema)
+                wall, _ = self.product(model, body, levels[0], name="Shared wall")
+                furnishing, _ = self.product(model, body, first, "IfcFurnishingElement", "Room fixture")
+                column, _ = self.product(model, body, levels[1], "IfcColumn", "Referenced column")
+                unrelated, _ = self.product(model, body, levels[0], name="Unrelated wall")
+                reference = run("spatial.reference_structure", model, products=[column], relating_structure=first)
+                boundaries = [model.create_entity(
+                    "IfcRelSpaceBoundary", GlobalId=ifcopenshell.guid.new(), OwnerHistory=room.OwnerHistory,
+                    RelatingSpace=room, RelatedBuildingElement=wall, PhysicalOrVirtualBoundary="PHYSICAL",
+                    InternalOrExternalBoundary="INTERNAL",
+                ) for room in (first, second)]
+                outer = run("root.create_entity", model, ifc_class="IfcZone", name="Selected zone")
+                inner = run("root.create_entity", model, ifc_class="IfcZone", name="Nested zone")
+                run("group.assign_group", model, products=[first, inner], group=outer)
+                run("group.assign_group", model, products=[second], group=inner)
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+                source = Path(directory) / "original.ifc"
+                model.write(str(source))
+                original = source.read_bytes()
+                reopened = ifcopenshell.open(str(source))
+                snapshot = reopened.to_string()
+                selected = related_room_features(reopened, room_ids=[first.GlobalId], zone_ids=[outer.GlobalId])
+                rows = {(room.GlobalId, feature.GlobalId, relation.is_a(), relation.GlobalId)
+                        for room, features in selected.items() for feature, relation in features}
+                self.assertEqual(rows, {
+                    (first.GlobalId, wall.GlobalId, "IfcRelSpaceBoundary", boundaries[0].GlobalId),
+                    (second.GlobalId, wall.GlobalId, "IfcRelSpaceBoundary", boundaries[1].GlobalId),
+                    (first.GlobalId, furnishing.GlobalId, "IfcRelContainedInSpatialStructure",
+                     furnishing.ContainedInStructure[0].GlobalId),
+                    (first.GlobalId, column.GlobalId, "IfcRelReferencedInSpatialStructure", reference.GlobalId),
+                })
+                self.assertEqual(len(selected), 2)
+                self.assertEqual(reopened.to_string(), snapshot)
+                self.assertFalse(reopened.history)
+                output = StringIO()
+                with redirect_stdout(output):
+                    main(["related", str(source), "--zone", outer.GlobalId])
+                printed = [line.split("\t") for line in output.getvalue().splitlines()]
+                self.assertEqual(len(printed), len(rows))
+                self.assertEqual({(room, feature, relation_type, relation_id)
+                                  for room, feature, _, _, relation_type, relation_id in printed}, rows)
+                self.assertNotIn(unrelated.GlobalId, output.getvalue())
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(list(source.parent.iterdir()), [source])
+
+    def test_related_rooms_without_features_and_cyclic_zone_memberships(self):
+        from ifcopenshell.api import run
+
+        model, _, _, _, (room, _) = self.building()
+        outer = run("root.create_entity", model, ifc_class="IfcZone", name="Outer zone")
+        inner = run("root.create_entity", model, ifc_class="IfcZone", name="Nested zone")
+        run("group.assign_group", model, products=[inner, room], group=outer)
+        run("group.assign_group", model, products=[outer], group=inner)
+        before = model.to_string()
+        self.assertEqual(related_room_features(model, zone_ids=[outer.GlobalId]), {room: ()})
+        self.assertEqual(related_room_features(model, room_ids=[room.GlobalId]), {room: ()})
+        self.assertEqual(model.to_string(), before)
 
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:
