@@ -96,6 +96,13 @@ model.undo()
 model.redo()
 ```
 
+## Move an IFC object between presentation layers
+
+1. In the open IFC model, identify the object by GlobalId and the source and destination presentation layers by their STEP entity IDs. Layer names can repeat.
+2. Call `move_object_layer(model, selected_global_id, source_layer_id, destination_layer_id)`. It moves the object's own representations that are directly assigned to the selected source layer. The object keeps its storey, generated floor layer, geometry, material and other layer memberships. Shared representations and item-level memberships stay intact.
+3. If the move would leave the source layer empty, the operation leaves the model unchanged. IFC requires a presentation layer to contain at least one assigned item. The same applies if the destination layer's schema accepts individual representation items only.
+4. Keep the same open model for native undo and redo. Save separately when requested.
+
 ## Create provisional thermal zones from IFC rooms
 
 1. Use [IFC object search](#find-objects-in-an-ifc-model) to select all rooms in one pass when the source provides a room classification or property. Pass the resulting GlobalIds to the zoning operation as a batch. For spaces whose purpose is ambiguous, review them with the user or use explicitly selected room IDs. An `IfcSpace` can also represent an area or an exterior space.

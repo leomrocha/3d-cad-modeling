@@ -8,8 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from format_translation.ifc_architecture import (
-    classify, classify_file, create_default_room_zones, main, regroup_rooms, related_room_features, rename_object,
-    room_zone_memberships, search,
+    classify, classify_file, create_default_room_zones, main, move_object_layer, regroup_rooms, related_room_features,
+    rename_object, room_zone_memberships, search,
 )
 
 
@@ -379,6 +379,135 @@ class IFCArchitectureTests(unittest.TestCase):
             self.assertEqual(target.Name, "Mur — façade")
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_move_layer_preserves_shared_types_and_survives_undo_and_save(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        model, body, _, levels, _ = self.building()
+        wall_type = run("root.create_entity", model, ifc_class="IfcWallType", name="Mapped wall type")
+        shared = run("geometry.add_wall_representation", model, context=body,
+                     length=3.0, height=2.0, thickness=0.15)
+        run("geometry.assign_representation", model, product=wall_type, representation=shared)
+        walls = []
+        for level in levels:
+            wall = run("root.create_entity", model, ifc_class="IfcWall")
+            run("spatial.assign_container", model, products=[wall], relating_structure=level)
+            run("type.assign_type", model, related_objects=[wall], relating_type=wall_type)
+            run("geometry.edit_object_placement", model, product=wall)
+            walls.append(wall)
+        wall, sibling = walls
+        first, = wall.Representation.Representations
+        second, = sibling.Representation.Representations
+        source = run("layer.add_layer", model, name="Review")
+        destination = run("layer.add_layer", model, name="Review")
+        other = run("layer.add_layer", model, name="Alternative")
+        run("layer.assign_layer", model, items=[first, second], layer=source)
+        run("layer.assign_layer", model, items=[second], layer=destination)
+        run("layer.assign_layer", model, items=[shared], layer=other)
+        material = run("material.add_material", model, name="Reviewed material")
+        run("material.assign_material", model, products=[wall], type="IfcMaterial", material=material)
+        classify(model)
+        before = {item.id(): item.to_string() for item in model}
+
+        self.assertEqual(move_object_layer(model, wall.GlobalId, source.id(), destination.id()), (first,))
+        self.assertEqual({item.id() for item in model if item.to_string() != before[item.id()]},
+                         {source.id(), destination.id()})
+        self.assertEqual(source.AssignedItems, (second,))
+        self.assertEqual(search(model, layer="Review", storey=levels[0].GlobalId), [wall])
+        self.assertEqual(set(destination.AssignedItems), {first, second})
+        self.assertEqual(other.AssignedItems, (shared,))
+        self.assertEqual(len(model.history), 1)
+        model.undo()
+        self.assertEqual({item.id(): item.to_string() for item in model}, before)
+        model.redo()
+        self.assertEqual(set(destination.AssignedItems), {first, second})
+        model.undo()
+        move_object_layer(model, wall.GlobalId, source.id(), other.id())
+        self.assertFalse(model.future)
+        classify(model)
+        self.assertEqual(set(other.AssignedItems), {first, shared})
+        self.assertEqual(destination.AssignedItems, (second,))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "layer-edit.ifc"
+            model.write(str(path))
+            reopened = ifcopenshell.open(str(path))
+            self.assertEqual(set(reopened.by_id(other.id()).AssignedItems),
+                             {reopened.by_id(first.id()), reopened.by_id(shared.id())})
+            logger = json_logger()
+            validate(reopened, logger, express_rules=True)
+            self.assertEqual(logger.statements, [])
+
+    def test_move_layer_rejects_last_item_or_mismatched_selection_without_edit(self):
+        from ifcopenshell.api import run
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, levels, _ = self.building(schema)
+                wall, first = self.product(model, body, levels[0])
+                sibling, second = self.product(model, body, levels[0])
+                source = run("layer.add_layer", model, name="Source")
+                destination = run("layer.add_layer", model, name="Destination")
+                run("layer.assign_layer", model, items=[first], layer=source)
+                run("layer.assign_layer", model, items=[second], layer=destination)
+                before = model.to_string()
+                with self.assertRaisesRegex(ValueError, "at least one assigned item"):
+                    move_object_layer(model, wall.GlobalId, source.id(), destination.id())
+                with self.assertRaisesRegex(ValueError, "no occurrence-owned"):
+                    move_object_layer(model, sibling.GlobalId, source.id(), destination.id())
+                self.assertEqual(move_object_layer(model, wall.GlobalId, source.id(), source.id()), ())
+                self.assertEqual(model.to_string(), before)
+                self.assertFalse(model.history)
+
+    def test_move_layer_preserves_caller_transaction_and_rejects_unsupported_style(self):
+        from ifcopenshell.api import run
+
+        model, body, _, _, _ = self.building()
+        wall, first = self.product(model, body)
+        _, second = self.product(model, body)
+        source = run("layer.add_layer", model, name="Source")
+        destination = run("layer.add_layer", model, name="Destination")
+        styled = model.create_entity("IfcPresentationLayerWithStyle", Name="Styled",
+                                     AssignedItems=[second.Items[0]], LayerOn=True, LayerFrozen=False,
+                                     LayerBlocked=False, LayerStyles=[])
+        run("layer.assign_layer", model, items=[first, second], layer=source)
+        run("layer.assign_layer", model, items=[first], layer=destination)
+        model.begin_transaction()
+        transaction = model.transaction
+        before = model.to_string()
+        with self.assertRaisesRegex(ValueError, "accepts representation items"):
+            move_object_layer(model, wall.GlobalId, source.id(), styled.id())
+        self.assertEqual(model.to_string(), before)
+        move_object_layer(model, wall.GlobalId, source.id(), destination.id())
+        self.assertIs(model.transaction, transaction)
+        self.assertEqual(destination.AssignedItems, (first,))
+        model.end_transaction()
+        model.undo()
+        self.assertEqual(model.to_string(), before)
+        model.redo()
+        self.assertEqual(source.AssignedItems, (second,))
+
+    def test_move_layer_uses_schema_support_for_styled_destination(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        model, body, _, levels, _ = self.building("IFC2X3")
+        wall, first = self.product(model, body, levels[0])
+        _, second = self.product(model, body, levels[0])
+        source = run("layer.add_layer", model, name="Source")
+        styled = model.create_entity("IfcPresentationLayerWithStyle", Name="Styled",
+                                     AssignedItems=[second.Items[0]], LayerOn=True, LayerFrozen=False,
+                                     LayerBlocked=False, LayerStyles=[])
+        run("layer.assign_layer", model, items=[first, second], layer=source)
+        before = model.to_string()
+        move_object_layer(model, wall.GlobalId, source.id(), styled.id())
+        self.assertEqual(set(styled.AssignedItems), {first, second.Items[0]})
+        logger = json_logger()
+        validate(model, logger, express_rules=True)
+        self.assertEqual(logger.statements, [])
+        model.undo()
+        self.assertEqual(model.to_string(), before)
 
     def test_default_room_zones_roundtrip_and_native_undo(self):
         import ifcopenshell

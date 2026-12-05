@@ -264,6 +264,57 @@ def _ifc_objects_by_id(model, global_ids, ifc_class):
     return objects.values()
 
 
+def move_object_layer(model, global_id, source_layer_id, destination_layer_id):
+    """Move one product's directly assigned occurrence representations between authored layers."""
+    from ifcopenshell.api.layer import assign_layer, unassign_layer
+
+    product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
+    layers = []
+    for layer_id in (source_layer_id, destination_layer_id):
+        if type(layer_id) is not int or layer_id <= 0:
+            raise ValueError("Provide the native STEP ID of each presentation layer")
+        try:
+            layer = model.by_id(layer_id)
+        except RuntimeError as error:
+            raise ValueError(f"No presentation layer with STEP ID #{layer_id}") from error
+        if not layer.is_a("IfcPresentationLayerAssignment"):
+            raise ValueError(f"STEP ID #{layer_id} belongs to {layer.is_a()}, expected a presentation layer")
+        if (layer.Identifier or "").startswith(_STOREY_LAYER_PREFIX):
+            raise ValueError(f"Presentation layer #{layer_id} is generated from a storey")
+        layers.append(layer)
+    source, destination = layers
+    if source == destination:
+        return ()
+
+    source_items = set(source.AssignedItems)
+    moving = tuple(item for item, owned in _individual_representations(model, product)
+                   if owned and item in source_items)
+    if not moving:
+        raise ValueError(f"IFC product {global_id} has no occurrence-owned representation "
+                         f"directly assigned to layer #{source_layer_id}")
+    if not source_items.difference(moving):
+        raise ValueError(f"Presentation layer #{source_layer_id} requires at least one assigned item")
+    if destination.is_a("IfcPresentationLayerWithStyle") and model.schema != "IFC2X3":
+        raise ValueError(f"Styled presentation layer #{destination_layer_id} accepts representation items, "
+                         "not representation wrappers")
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        assign_layer(model, items=list(moving), layer=destination)
+        unassign_layer(model, items=list(moving), layer=source)
+    except Exception:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return moving
+
+
 def room_zone_memberships(model, room_ids):
     """Return existing IFC zones for explicitly identified rooms, including outer zones."""
     from ifcopenshell.util.system import get_element_zones
