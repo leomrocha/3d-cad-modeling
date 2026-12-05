@@ -496,6 +496,53 @@ class IFCArchitectureTests(unittest.TestCase):
                 model.redo()
                 check_name("Heating zone — west")
 
+    def test_interrupted_rename_restores_owned_edit_and_preserves_caller_history(self):
+        from ifcopenshell import entity_instance
+
+        for caller_owns_transaction in (False, True):
+            with self.subTest(caller_owns_transaction=caller_owns_transaction):
+                model, _, building, _, (room, _) = self.building()
+                zone = create_default_room_zones(model, [room.GlobalId])[room]
+                rename_object(model, zone.GlobalId, "Previous redo name")
+                model.undo()
+                before = model.to_string()
+                history = list(model.history)
+                future = list(model.future)
+                interrupted_name = "Interrupted name"
+                set_attribute = entity_instance.__setattr__
+
+                def interrupt_name_assignment(entity, key, value):
+                    set_attribute(entity, key, value)
+                    if entity == zone and key == "Name" and value == interrupted_name:
+                        raise KeyboardInterrupt
+
+                if caller_owns_transaction:
+                    model.begin_transaction()
+                    building.Name = "Caller edit"
+                transaction = model.transaction
+                with patch.object(entity_instance, "__setattr__", interrupt_name_assignment):
+                    with self.assertRaises(KeyboardInterrupt):
+                        rename_object(model, zone.GlobalId, interrupted_name)
+
+                self.assertIs(model.transaction, transaction)
+                if caller_owns_transaction:
+                    self.assertEqual(building.Name, "Caller edit")
+                    self.assertEqual(zone.Name, interrupted_name)
+                    model.discard_transaction()
+                self.assertEqual(model.to_string(), before)
+                self.assertEqual(model.history, history)
+                self.assertEqual(model.future, future)
+                model.redo()
+                self.assertEqual(zone.Name, "Previous redo name")
+                model.undo()
+                rename_object(model, zone.GlobalId, "Retried rename")
+                self.assertEqual(zone.Name, "Retried rename")
+                self.assertEqual(len(model.history), len(history) + 1)
+                model.undo()
+                self.assertEqual(model.to_string(), before)
+                model.redo()
+                self.assertEqual(zone.Name, "Retried rename")
+
     def test_rename_leaves_model_and_redo_intact_when_history_is_disabled(self):
         model, body, _, _, _ = self.building()
         wall, _ = self.product(model, body, name="Original")

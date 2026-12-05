@@ -267,7 +267,7 @@ def rename_object(model, global_id, name):
     model.begin_transaction()
     try:
         obj.Name = name
-    except Exception:
+    except BaseException:
         model.discard_transaction()
         raise
     model.end_transaction()
