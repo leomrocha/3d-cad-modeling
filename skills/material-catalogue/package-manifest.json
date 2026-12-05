@@ -48,11 +48,11 @@
     },
     "scripts/material_catalogue_download.py": {
       "source": "scripts/material_catalogue_download.py",
-      "sha256": "c62f995bb7ef3bf624078724c5aa07006d80051941e2c567e01445838fee6202"
+      "sha256": "8328ad02657d1d3ce2d5bb4fc7c8fcf9d23bc2d212d225c3b764b493bd33344a"
     },
     "scripts/material_catalogue_store.py": {
       "source": "scripts/material_catalogue_store.py",
-      "sha256": "6d4ceedacf0194d63dc9dbdd6f5214a690926291397191286c194e2cfa8d519e"
+      "sha256": "31454ad66ad5c93465b4a79b1a395f5f5377452a4bd4603a79144c5a114c29eb"
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",

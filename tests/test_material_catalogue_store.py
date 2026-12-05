@@ -59,10 +59,13 @@ class CatalogueStoreTests(unittest.TestCase):
     def review(self, candidate, reason="Checked publication values"):
         return store.review_candidate(self.catalogue, self.destination, candidate.sha256, reason)
 
-    def register(self, source_id, resource_id, name, data):
+    def register(self, source_id, resource_id, name, data, *, publisher_checksum=False):
         file = self.root / name
         file.write_text(data, encoding="utf-8")
         resource = self.catalogue.get_resource(source_id, resource_id)
+        if publisher_checksum:
+            digest = hashlib.sha256(file.read_bytes()).hexdigest()
+            resource = replace(resource, size_bytes=file.stat().st_size, checksum_algorithm="sha256", checksum=digest)
         result = register_original(
             source_id=source_id, resource=resource, release=resource.release,
             destination=self.destination, file=file,
@@ -82,7 +85,7 @@ package Soil
 end Soil;
 """)
 
-    def base_classes(self, name="BaseClasses.mo", comment=""):
+    def base_classes(self, name="BaseClasses.mo", comment="", *, publisher_checksum=False):
         return self.register("002", "base-classes", name, """within Buildings.HeatTransfer.Data;
 package BaseClasses
   record ThermalProperties
@@ -91,7 +94,7 @@ package BaseClasses
     parameter Modelica.Units.SI.SpecificHeatCapacity c;
   end ThermalProperties;
 end BaseClasses;
-""" + comment)
+""" + comment, publisher_checksum=publisher_checksum)
 
     def test_extract_requires_local_dependency_and_preserves_ambiguity_and_verified_provenance(self):
         artifact = self.modelica()
@@ -189,6 +192,85 @@ end BaseClasses;
                 index = store.read_record_index(self.destination, source_id=source_id, resource_id=resource_id)
                 self.assertEqual({record.identity.release for record in index.records}, {source.release, release})
                 self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+    def test_shared_dependency_bytes_resolve_each_observed_release(self):
+        readings = self.register(
+            "001", "brdf-am15g", "measurements.csv",
+            "material_name,theta_in,phi_in,theta_out,phi_out,brdf\nexample,0,0,9,180,0.0412\n",
+        )
+        materials = self.register(
+            "001", "materials", "materials.csv",
+            "material_name,category,description,measurement_date\nexample,roof,Ceramic sample,2024-08-03\n",
+            publisher_checksum=True,
+        )
+        for source_id, release, resource_id, original, dependency_id, dependency in (
+            ("001", "0.9", "brdf-am15g", readings, "materials", materials),
+            ("002", "14.0.0", "soil", self.modelica(), "base-classes", self.base_classes(publisher_checksum=True)),
+        ):
+            with self.subTest(source_id=source_id, release=release):
+                artifact = self.root / f"{release}-{original.path.name}"
+                artifact.write_bytes(original.path.read_bytes() + b"\n")
+                files = (
+                    (resource_id, artifact),
+                    (dependency_id, dependency.path),
+                )
+                registered = []
+                original_dependency = dependency.path.read_bytes()
+                original_manifest = dependency.manifest_path.read_bytes()
+                current = store.extract_candidate(
+                    self.catalogue, self.destination, source_id=source_id, artifact_sha256=original.sha256,
+                )
+                self.review(current)
+                for resource_key, file in files:
+                    resource = replace(
+                        self.catalogue.get_resource(source_id, resource_key),
+                        release=release, url=f"https://publisher.example/{release}/{file.name}",
+                        size_bytes=file.stat().st_size, checksum_algorithm=None, checksum=None,
+                    )
+                    registered.append(register_original(
+                        source_id=source_id, release=release, resource=resource, file=file, destination=self.destination,
+                    ))
+                alternate, shared = registered
+                self.assertEqual(shared.status, AcquisitionStatus.CONFLICT)
+                self.assertEqual(shared.manifest_path, dependency.manifest_path)
+                self.assertEqual(shared.sha256, dependency.sha256)
+                selection = dict(source_id=source_id, artifact_sha256=alternate.sha256)
+                candidate = store.extract_candidate(self.catalogue, self.destination, **selection)
+                self.assertEqual(candidate, store.extract_candidate(
+                    self.catalogue, self.destination, dependency_sha256=dependency.sha256, **selection,
+                ))
+                _, evidence = candidate.manifests
+                self.assertEqual(evidence.release, release)
+                self.assertEqual(evidence.publisher_url, f"https://publisher.example/{release}/{dependency.path.name}")
+                self.assertEqual(evidence.acquisition, "release-observation")
+                self.assertIsNone(evidence.checksum_algorithm)
+                self.assertIsNone(evidence.checksum)
+                self.assertEqual(current.manifests[1].checksum, dependency.sha256)
+                self.assertEqual(evidence.local_path, current.manifests[1].local_path)
+                self.assertEqual(store.validate_candidate(self.catalogue, self.destination, candidate).errors, ())
+                accepted, = self.review(candidate)
+                correction = self.stage(accepted)
+                self.assertEqual(correction.manifests, candidate.manifests)
+                corrected, = self.review(correction)
+                self.assertEqual(corrected.identity.revision, 2)
+                self.assertEqual(store.extract_candidate(self.catalogue, self.destination, **selection), candidate)
+                malformed = self.stage(replace(accepted, identity=replace(accepted.identity, release=[])))
+                invalid = store.validate_candidate(self.catalogue, self.destination, malformed)
+                self.assertTrue(any("record identity" in error for error in invalid.errors))
+
+                release_key = hashlib.sha256(release.encode()).hexdigest()
+                marker = self.destination / ".catalogue" / "releases" / source_id / dependency_id / f"{release_key}.json"
+                observed = marker.read_bytes()
+                marker.write_text(json.dumps({**json.loads(observed), "sha256": "0" * 64}), encoding="utf-8")
+                with self.assertRaisesRegex(store.StoreError, "expected " + repr(release)):
+                    store.extract_candidate(
+                        self.catalogue, self.destination, dependency_sha256=dependency.sha256, **selection,
+                    )
+                result = store.validate_candidate(self.catalogue, self.destination, candidate)
+                self.assertTrue(any("Manifest metadata changed" in error for error in result.errors))
+                marker.write_bytes(observed)
+                self.assertEqual(dependency.path.read_bytes(), original_dependency)
+                self.assertEqual(dependency.manifest_path.read_bytes(), original_manifest)
 
     def test_exact_extraction_replay_preserves_manual_review_and_accepts_changed_original(self):
         modelica = self.modelica()

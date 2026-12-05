@@ -246,24 +246,57 @@ def _save_file(temp: Path, destination: Path, name: str, sha256: str) -> tuple[P
             return candidate, message
 
 
+def _release_path(destination: Path, manifest: ArtifactManifest, release: str) -> Path:
+    key = hashlib.sha256(release.encode("utf-8")).hexdigest()
+    return _record_path(destination, "releases", manifest.source_id, manifest.resource_id, key)
+
+
+def _read_release(marker: Path, release: str) -> dict:
+    try:
+        if not marker.is_file():
+            raise DownloadError(f"Invalid catalogue release record: {marker}")
+        record = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise DownloadError(f"Cannot read catalogue release record {marker}: {exc}") from exc
+    if not isinstance(record, dict) or record.get("release") != release:
+        raise DownloadError(f"Invalid catalogue release record: {marker}")
+    sha256 = record.get("sha256")
+    if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
+        raise DownloadError(f"Invalid catalogue release record: {marker}")
+    return record
+
+
+def resolve_release_observation(
+    destination: Path, manifest: ArtifactManifest, release: str,
+) -> ArtifactManifest | None:
+    """Resolve release evidence for the original already verified against its manifest."""
+    marker = _release_path(destination.resolve(), manifest, release)
+    if not marker.exists():
+        return None
+    observation = _read_release(marker, release)
+    if observation["sha256"] != manifest.sha256:
+        return None
+    url, observed_at = observation.get("publisher_url"), observation.get("observed_at")
+    if not all(isinstance(value, str) and value.strip() for value in (url, observed_at)):
+        raise DownloadError(f"Invalid publisher provenance in catalogue release record: {marker}")
+    return replace(
+        manifest, release=release, publisher_url=url, acquired_at=observed_at,
+        acquisition="release-observation", checksum_algorithm=None, checksum=None,
+        response_url=None, response_headers=None, conflict=None,
+    )
+
+
 def _record_release(destination: Path, manifest: ArtifactManifest) -> str | None:
     if manifest.release is None:
         return None
-    key = hashlib.sha256(manifest.release.encode("utf-8")).hexdigest()
-    marker = _record_path(destination, "releases", manifest.source_id, manifest.resource_id, key)
+    marker = _release_path(destination, manifest, manifest.release)
     claim = {
         "release": manifest.release, "sha256": manifest.sha256,
         "observed_at": manifest.acquired_at, "publisher_url": manifest.publisher_url,
     }
     if _atomic_json(marker, claim):
         return None
-    if not marker.is_file():
-        raise DownloadError(f"Invalid catalogue release record: {marker}")
-    previous = json.loads(marker.read_text(encoding="utf-8"))
-    if not isinstance(previous, dict) or previous.get("release") != manifest.release:
-        raise DownloadError(f"Invalid catalogue release record: {marker}")
-    if not _SHA256.fullmatch(previous.get("sha256", "")):
-        raise DownloadError(f"Invalid catalogue release record: {marker}")
+    previous = _read_release(marker, manifest.release)
     if previous["sha256"] != manifest.sha256:
         return (
             f"Release {manifest.release!r} already has SHA-256 {previous['sha256']}. "

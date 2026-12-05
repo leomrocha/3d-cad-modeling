@@ -19,12 +19,12 @@ if __package__:
     from .material_catalogue import Catalogue, IndexState, MaterialRecord, PropertyValue, RecordIdentity, RecordIndex, SourceLocator, load_catalogue
     from .material_catalogue_adapters.hannover import extract_hannover
     from .material_catalogue_adapters.modelica import extract_modelica
-    from .material_catalogue_download import ArtifactManifest, DownloadError, read_manifest
+    from .material_catalogue_download import ArtifactManifest, DownloadError, read_manifest, resolve_release_observation
 else:
     from material_catalogue import Catalogue, IndexState, MaterialRecord, PropertyValue, RecordIdentity, RecordIndex, SourceLocator, load_catalogue
     from material_catalogue_adapters.hannover import extract_hannover
     from material_catalogue_adapters.modelica import extract_modelica
-    from material_catalogue_download import ArtifactManifest, DownloadError, read_manifest
+    from material_catalogue_download import ArtifactManifest, DownloadError, read_manifest, resolve_release_observation
 
 
 _VERSION = 1
@@ -72,7 +72,7 @@ class RevisionConflict(StoreError):
 
 
 type _EvidenceRef = tuple[str, str, str | None, str | None, str]
-type _ManifestKey = tuple[str, str, str]
+type _ManifestKey = tuple[str, str, str, str | None]
 
 
 @dataclass(frozen=True)
@@ -171,10 +171,14 @@ def _stage(
 
 def _verified_manifest(
     catalogue: Catalogue, destination: Path, source_id: str, resource_id: str, sha256: str,
+    *, dependency_release: str | None = None,
 ) -> ArtifactManifest:
     if catalogue.get_resource(source_id, resource_id) is None:
         raise StoreError(f"Unknown catalogue resource {source_id}/{resource_id}")
-    return read_manifest(destination=destination, source_id=source_id, resource_id=resource_id, sha256=sha256)
+    manifest = read_manifest(destination=destination, source_id=source_id, resource_id=resource_id, sha256=sha256)
+    if _nonempty(dependency_release) and manifest.release != dependency_release:
+        return resolve_release_observation(destination, manifest, dependency_release) or manifest
+    return manifest
 
 
 def _resolve_original(
@@ -192,7 +196,9 @@ def _resolve_original(
             if not path.exists():
                 continue
             try:
-                manifest = _verified_manifest(catalogue, destination, source_id, resource_id, path.stem)
+                manifest = _verified_manifest(
+                    catalogue, destination, source_id, resource_id, path.stem, dependency_release=matching_release,
+                )
             except (DownloadError, StoreError) as exc:
                 rejected.append(f"{resource_id}/{path.stem}: {exc}")
                 continue
@@ -288,7 +294,7 @@ def stage_manual_candidate(
     manifests = {}
     for record in records:
         identity = record.identity
-        if not _nonempty(identity.resource_id):
+        if not _nonempty(identity.resource_id) or not _nonempty(identity.release):
             continue
         for value in record.values:
             try:
@@ -297,10 +303,14 @@ def stage_manual_candidate(
                 # Validation reports malformed locators beside their observations.
                 continue
             for resource_id, digest, _, _, _ in references:
-                key = identity.source_id, resource_id, digest
+                key = identity.source_id, resource_id, digest, identity.release
                 if key not in manifests:
                     try:
-                        manifests[key] = _verified_manifest(catalogue, destination, *key)
+                        dependency_release = identity.release if resource_id != identity.resource_id else None
+                        manifests[key] = _verified_manifest(
+                            catalogue, destination, identity.source_id, resource_id, digest,
+                            dependency_release=dependency_release,
+                        )
                     except (DownloadError, StoreError):
                         # Validation reports missing evidence beside its observation.
                         manifests[key] = None
@@ -412,7 +422,7 @@ def _carried_dependencies(
                     if (manifest.source_id, manifest.resource_id, manifest.release) == (
                         identity.source_id, dependency, identity.release,
                     ):
-                        manifests.setdefault((identity.source_id, dependency, manifest.sha256), manifest)
+                        manifests.setdefault((identity.source_id, dependency, manifest.sha256, manifest.release), manifest)
     except (sqlite3.Error, OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise StoreError(f"Cannot read dependency evidence for {'/'.join(_record_key(identity))}: {exc}") from exc
     required = {}
@@ -428,7 +438,10 @@ def _carried_dependencies(
             prior = None
         if prior:
             required[index] = prior
-    keys = {(identity.source_id, resource, digest) for refs in required.values() for resource, digest, _, _, _ in refs}
+    keys = {
+        (identity.source_id, resource, digest, identity.release)
+        for refs in required.values() for resource, digest, _, _, _ in refs
+    }
     return {key: manifest for key, manifest in manifests.items() if key in keys}, required
 
 
@@ -482,10 +495,10 @@ def _validate_evidence(
         if any(ref not in references for ref in required):
             yield "carried observation requires its reviewed adapter dependency locator."
         for resource, digest, filename, url, _ in dict.fromkeys((*references, *required)):
-            manifest = manifests.get((identity.source_id, resource, digest))
+            manifest = manifests.get((identity.source_id, resource, digest, identity.release))
             if manifest is None:
                 yield f"no verified staged original for {resource}/{digest}."
-            elif (manifest.release, manifest.original_filename) != (identity.release, filename) or (
+            elif manifest.original_filename != filename or (
                 resource == identity.resource_id and manifest.publisher_url != url
             ):
                 yield f"property provenance differs from the {resource}/{digest} manifest."
@@ -501,11 +514,16 @@ def validate_candidate(catalogue: Catalogue, destination: Path, candidate: Candi
     manifests = {}
     for manifest in candidate.manifests:
         try:
-            current = _verified_manifest(catalogue, destination, manifest.source_id, manifest.resource_id, manifest.sha256)
+            _, dependency = _ADAPTERS.get(manifest.source_id, ((), ""))
+            dependency_release = manifest.release if manifest.resource_id == dependency else None
+            current = _verified_manifest(
+                catalogue, destination, manifest.source_id, manifest.resource_id, manifest.sha256,
+                dependency_release=dependency_release,
+            )
             if current != manifest:
                 errors.append(f"Manifest metadata changed for {manifest.resource_id}/{manifest.sha256}.")
             else:
-                manifests[(current.source_id, current.resource_id, current.sha256)] = current
+                manifests[(current.source_id, current.resource_id, current.sha256, current.release)] = current
         except (DownloadError, StoreError) as exc:
             errors.append(str(exc))
     seen = set()
