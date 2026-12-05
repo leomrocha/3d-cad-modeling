@@ -40,10 +40,13 @@ class DXFIFCExport(unittest.TestCase):
             "source_id": "002", "release": "15.0.0", "resource_id": "soil",
             "source_record_id": "Soil.Concrete", "revision": 1,
         }
+        self.review_fixture("+\t2250")
+
+    def review_fixture(self, density):
         source = self.directory / "manual.json"
         rows = [
             ("thermal_conductivity", "Thermal conductivity", "1.25", "W/(m.K)", None, None),
-            ("density", "Mass density", "+\t2250", "kg/m3", None, None),
+            ("density", "Mass density", density, "kg/m3", None, None),
             ("specific_heat_capacity", "Specific heat capacity", "0.91", "kJ/(kg.K)", 910, "J/(kg.K)"),
         ]
         values = []
@@ -225,6 +228,23 @@ class DXFIFCExport(unittest.TestCase):
         self.assertFalse((self.directory / "result.ifc").exists())
         self.assertEqual(malformed.read_bytes(), before)
 
+    def test_truncated_sab_reports_failure_in_export_log(self):
+        import ezdxf
+
+        source, handle, _ = self.drawing(binary=True)
+        drawing = ezdxf.readfile(source)
+        solid = drawing.entitydb[handle]
+        solid.sab = solid.sab[:16]
+        truncated = self.directory / "truncated-sab.dxf"
+        drawing.saveas(truncated)
+        before = truncated.read_bytes()
+        with self.assertRaisesRegex(ExportError, "Cannot read ACIS body") as failure:
+            self.run_export(truncated, handle)
+        log = Path(str(failure.exception).split("Export log: ")[1])
+        self.assertIn("Export failed: Cannot read ACIS body", log.read_text())
+        self.assertFalse((self.directory / "result.ifc").exists())
+        self.assertEqual(truncated.read_bytes(), before)
+
     def test_collapsed_native_transform_reports_failure_in_export_log(self):
         from ezdxf.math import Matrix44
 
@@ -245,6 +265,53 @@ class DXFIFCExport(unittest.TestCase):
         self.assertIn("Export failed: The ACIS body transform collapses the solid", log.read_text())
         self.assertFalse((self.directory / "result.ifc").exists())
         self.assertEqual(source.read_bytes(), before)
+
+    def test_exactly_dependent_transform_with_float_residual_reports_error(self):
+        import ezdxf
+
+        source, handle, _ = self.drawing()
+        drawing = ezdxf.readfile(source)
+        solid = drawing.entitydb[handle]
+        # The third row is exactly the sum of the first two in the source record.
+        transform = (
+            "transform $-1 -1 "
+            "0.115690894424915313720703125 3.2627662904560565948486328125 0.181585438549518585205078125 "
+            "0.151833526790142059326171875 3.147460512816905975341796875 3.5425509102642536163330078125 "
+            "0.267524421215057373046875 6.4102268032729625701904296875 3.7241363488137722015380859375 "
+            "0 0 0 1 no_rotate no_reflect no_shear #"
+        )
+        solid.sat = [transform if row.startswith("transform ") else row for row in solid.sat]
+        collapsed = self.directory / "collapsed.dxf"
+        drawing.saveas(collapsed)
+        with self.assertRaisesRegex(ExportError, "ACIS body transform collapses the solid") as failure:
+            self.run_export(collapsed, handle)
+        log = Path(str(failure.exception).split("Export log: ")[1])
+        self.assertIn("Export failed: The ACIS body transform collapses the solid", log.read_text())
+        self.assertFalse((self.directory / "result.ifc").exists())
+
+    def test_small_nonzero_transform_retains_thickness(self):
+        from ezdxf.math import Matrix44
+
+        def thin(body):
+            body.transform.matrix *= Matrix44.scale(1, 1, 1e-12)
+
+        source, handle, _ = self.drawing(change_body=thin)
+        model, _, _ = self.reopened(self.run_export(source, handle), handle)
+        brep, = model.by_type("IfcFacetedBrep")
+        heights = [point.Coordinates[2] for face in brep.Outer.CfsFaces
+                   for bound in face.Bounds for point in bound.Bound.Polygon]
+        self.assertAlmostEqual((max(heights) - min(heights)) / 2e-12, 1.0)
+
+    def test_grouped_reviewed_density_still_exports_typed_property(self):
+        self.catalogue = self.directory / "grouped-catalogue"
+        self.review_fixture("2 250")
+        source, handle, _ = self.drawing()
+        model, _, material = self.reopened(self.run_export(source, handle), handle)
+        density = self.material_properties(model, material, "Pset_MaterialCommon")["MassDensity"]
+        self.assertTrue(density.is_a("IfcMassDensityMeasure"))
+        self.assertEqual(density.wrappedValue, 2250.0)
+        provenance = self.material_properties(model, material, "CADToolsMaterialCatalogue")
+        self.assertIn("2 250 kg/m3", provenance["SourceEvidence2"].wrappedValue)
 
     def test_requires_source_units_and_preserves_existing_destination(self):
         from ifcopenshell.util.unit import calculate_unit_scale

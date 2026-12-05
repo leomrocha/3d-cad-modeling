@@ -2,9 +2,11 @@
 
 import argparse
 from collections import Counter
+from fractions import Fraction
 import math
 import os
 from pathlib import Path
+import struct
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
@@ -38,19 +40,28 @@ class ExportError(ValueError):
     """The selected DXF solid could not be exported."""
 
 
+def _linear_determinant(matrix):
+    """Use exact arithmetic on the reader's three linear rows."""
+    coefficients = [value for row in list(matrix.rows())[:3] for value in row[:3]]
+    if not all(map(math.isfinite, coefficients)):
+        raise ExportError("The ACIS body transform contains non-finite coefficients")
+    a, b, c, d, e, f, g, h, i = map(Fraction, coefficients)
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+
+
 def _bodies(entity):
     from ezdxf.acis.dxf import load_dxf
     from ezdxf.acis.mesh import flat_polygon_faces_from_body
 
     try:
         bodies = load_dxf(entity)
-    except IndexError as error:
-        # A truncated SAT record can exhaust ezdxf's indexed fields.
+    except (IndexError, struct.error) as error:
+        # The reader uses indexed fields in SAT and binary unpacking in SAB.
         raise ExportError(f"Cannot read ACIS body: {error}") from error
     if not bodies:
         raise ExportError("The selected DXF solid has no readable ACIS body")
     for body in bodies:
-        determinant = 1 if body.transform.is_none else body.transform.matrix.determinant()
+        determinant = 1 if body.transform.is_none else _linear_determinant(body.transform.matrix)
         if determinant == 0:
             raise ExportError("The ACIS body transform collapses the solid")
         lumps = body.lumps()
@@ -178,7 +189,10 @@ def _catalogue_material(model, reference, record, log):
         if value.normalized_value is None:
             literal = scalar.strip()
             if not _SCALAR.fullmatch(literal):
-                continue
+                # Preserve the importer's existing support for space-grouped digits.
+                literal = literal.replace(" ", "")
+                if not _SCALAR.fullmatch(literal):
+                    continue
             scalar = literal.replace(" ", "").replace("\t", "")
         try:
             number = float(scalar) * factors[unit]
