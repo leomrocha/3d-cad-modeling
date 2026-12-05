@@ -529,13 +529,78 @@ end BaseClasses;
         store.recover_record_index(self.destination)
         self.assertEqual(store.read_record_index(self.destination, source_id="002").records, (first,))
 
+    def test_selected_lookup_staging_and_review_use_record_keys_with_an_established_backup(self):
+        unrelated, = self.review(self.manual())
+        first, = self.review(self.manual(source_id="001", material="Roof", record_id="Tile"))
+        with closing(sqlite3.connect(self.primary)) as connection, connection:
+            connection.execute("UPDATE records SET payload = '{}' WHERE source_id = '002'")
+        statements = []
+        connect = sqlite3.connect
+
+        def trace(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        selectors = dict(source_id="001", release="1.0", resource_id="dataset", record_id="Tile")
+        with (
+            patch.object(sqlite3, "connect", side_effect=trace),
+            patch.object(store, "_record_from_row", wraps=store._record_from_row) as decode,
+        ):
+            exact = store.read_record_index(self.destination, revision=1, **selectors)
+            self.assertEqual(exact.records, (first,))
+            self.assertEqual(exact.indexed_source_ids, {"001"})
+            missing = store.read_record_index(self.destination, revision=9, **selectors)
+            self.assertEqual(missing.records, ())
+            self.assertEqual(missing.indexed_source_ids, {"001"})
+            update = self.manual("3.2", source_id="001", material="Roof", record_id="Tile")
+            self.assertEqual(update.base_revisions, (1,))
+            self.assertEqual(decode.call_count, 1)
+            reviewed, = self.review(update)
+            self.assertEqual(reviewed.identity.revision, 2)
+            self.assertEqual(decode.call_count, 1)
+            self.assertEqual(self.review(update), (reviewed,))
+            self.assertEqual([call.args[:5] for call in decode.call_args_list], [
+                ("001", "1.0", "dataset", "Tile", 1),
+                ("001", "1.0", "dataset", "Tile", 2),
+                ("001", "1.0", "dataset", "Tile", 2),
+            ])
+
+        self.assertFalse(any(
+            keyword in sql.lower() for sql in statements
+            for keyword in ("quick_check", "foreign_key_check", "select distinct")
+        ))
+        for sql in (sql for sql in statements if sql.lstrip().startswith("SELECT")):
+            if ".reviews" in sql:
+                self.assertIn(f"WHERE sha256 = '{update.sha256}'", sql)
+            else:
+                self.assertIn("source_id = '001'", sql)
+                if sql != "SELECT 1 FROM records WHERE source_id = '001' LIMIT 1":
+                    self.assertIn("record_id = 'Tile'", sql)
+
+        damaged = store.read_record_index(self.destination, source_id="002", record_id="Soil.Concrete", revision=1)
+        self.assertEqual(damaged.records, ())
+        self.assertIn("SHA-256 differs", damaged.diagnostics[0])
+        self.assertEqual(store.recover_record_index(self.destination), self.primary)
+        self.assertEqual(store.read_record_index(self.destination).records, (reviewed, unrelated))
+        self.assertEqual(store.read_record_index(self.destination, revision=1, **selectors).records, (first,))
+
+    def test_review_with_a_missing_backup_preserves_previous_reviews_in_both_copies(self):
+        first, = self.review(self.manual())
+        self.backup.unlink()
+        second, = self.review(self.manual("3.2"))
+        self.primary.unlink()
+        self.assertEqual(store.recover_record_index(self.destination), self.primary)
+        self.assertEqual(store.read_record_index(self.destination).records, (second,))
+        self.assertEqual(store.read_record_index(self.destination, revision=1).records, (first,))
+
     def test_recovery_keeps_the_newest_valid_review_history(self):
         first, = self.review(self.manual())
         old_index = self.primary.read_bytes()
         second, = self.review(self.manual("3.2"))
         self.primary.write_bytes(old_index)
         candidate = self.manual("3.3")
-        with self.assertRaisesRegex(store.StoreError, "different review histories"):
+        with self.assertRaisesRegex(store.StoreError, "differ for the latest reviewed revision"):
             self.review(candidate)
         self.assertEqual(store.recover_record_index(self.destination), self.primary)
         self.assertEqual(store.read_record_index(self.destination).records, (second,))
@@ -555,7 +620,7 @@ end BaseClasses;
         with closing(sqlite3.connect(self.primary)) as connection, connection:
             connection.execute("DELETE FROM records WHERE record_id = 'Soil.Concrete' AND revision = 2")
         update = self.manual("3.3")
-        with self.assertRaisesRegex(store.StoreError, "record membership"):
+        with self.assertRaisesRegex(store.StoreError, "differ for the latest reviewed revision"):
             self.review(update)
         self.assertEqual(store.recover_record_index(self.destination), self.primary)
         self.assertEqual(store.read_record_index(self.destination).records, reviewed)

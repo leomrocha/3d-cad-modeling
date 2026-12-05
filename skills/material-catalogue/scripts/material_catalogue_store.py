@@ -358,10 +358,23 @@ def _record_key(identity: RecordIdentity) -> tuple[str, str, str, str]:
 def _candidate_bases(
     destination: Path, records: tuple[MaterialRecord, ...], *, manual: bool = False,
 ) -> tuple[int, ...]:
-    latest = {_record_key(record.identity): record.identity.revision for record in read_record_index(destination).records}
+    keys = [_record_key(record.identity) for record in records]
+    latest = {}
+    if keys:
+        try:
+            path = _private_path(destination, _INDEX)
+            with closing(_open_readonly(path)) as connection:
+                connection.execute("BEGIN")
+                _check_schema_version(connection)
+                for key in dict.fromkeys(key for key in keys if all(map(_nonempty, key))):
+                    tip = _latest_revision(connection, key)
+                    if tip is not None:
+                        latest[key] = tip[0]
+        except (sqlite3.Error, OSError, StoreError, RuntimeError):
+            # As for an unavailable index, staging can still retain the candidate.
+            latest.clear()
     bases = []
-    for record in records:
-        key = _record_key(record.identity)
+    for record, key in zip(records, keys, strict=True):
         revision = latest.get(key, 0) if all(map(_nonempty, key)) else 0
         if revision and manual and type(record.identity.revision) is int and record.identity.revision > 0:
             revision = record.identity.revision
@@ -604,11 +617,15 @@ def _write_lock(destination: Path) -> Iterator[None]:
         yield
 
 
-def _check_database(connection: sqlite3.Connection, schema: str = "main") -> None:
+def _check_schema_version(connection: sqlite3.Connection, schema: str = "main") -> None:
     version, = connection.execute(f"PRAGMA {schema}.user_version").fetchone()
     if version != _VERSION:
         raise StoreError(f"Unsupported local index schema version {version}")
-    if connection.execute(f"PRAGMA {schema}.quick_check").fetchall() != [("ok",)]:
+
+
+def _check_database(connection: sqlite3.Connection) -> None:
+    _check_schema_version(connection)
+    if connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
         raise StoreError("SQLite integrity check failed")
 
 
@@ -664,6 +681,7 @@ def _select_records(
     connection: sqlite3.Connection, *, source_id: str | None = None, resource_id: str | None = None,
     release: str | None = None, record_id: str | None = None, revision: int | None = None,
     candidate_sha256: str | None = None, diagnostics: list[str] | None = None,
+    source_ids: set[str] | None = None, schema: str = "main",
 ) -> tuple[MaterialRecord, ...]:
     filters = []
     values = []
@@ -675,9 +693,9 @@ def _select_records(
             filters.append(f"current.{field} = ?")
             values.append(value)
     if revision is None and candidate_sha256 is None:
-        filters.append("""
+        filters.append(f"""
             NOT EXISTS (
-                SELECT 1 FROM records AS newer
+                SELECT 1 FROM {schema}.records AS newer
                 WHERE newer.source_id = current.source_id AND newer.release = current.release
                     AND newer.resource_id = current.resource_id AND newer.record_id = current.record_id
                     AND newer.revision > current.revision
@@ -686,12 +704,14 @@ def _select_records(
     where = " WHERE " + " AND ".join(filters) if filters else ""
     rows = connection.execute(
         "SELECT source_id, release, resource_id, record_id, revision, CAST(payload AS BLOB),"
-        " CAST(payload_sha256 AS BLOB) FROM records AS current"
+        f" CAST(payload_sha256 AS BLOB) FROM {schema}.records AS current"
         + where + " ORDER BY source_id, release, resource_id, record_id, revision",
         values,
     )
     records = []
     for row in rows:
+        if source_ids is not None:
+            source_ids.add(row[0])
         try:
             records.append(_record_from_row(*row))
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -710,7 +730,7 @@ def read_record_index(
     destination: Path | None, *, source_id: str | None = None, resource_id: str | None = None,
     release: str | None = None, record_id: str | None = None, revision: int | None = None,
 ) -> RecordIndex:
-    """Read latest revisions, or an exact revision, without creating or changing files."""
+    """Read selected revisions and source status without creating or changing files."""
     if destination is None:
         return RecordIndex(IndexState.UNINDEXED)
     try:
@@ -725,32 +745,63 @@ def read_record_index(
             return RecordIndex(IndexState.UNAVAILABLE)
         with closing(_open_readonly(path)) as connection:
             connection.execute("BEGIN")
-            _check_database(connection)
+            _check_schema_version(connection)
             diagnostics = []
+            source_ids = set()
             records = _select_records(
                 connection, source_id=source_id, resource_id=resource_id, release=release,
-                record_id=record_id, revision=revision, diagnostics=diagnostics,
+                record_id=record_id, revision=revision, diagnostics=diagnostics, source_ids=source_ids,
             )
-            source_ids = frozenset(source for source, in connection.execute("SELECT DISTINCT source_id FROM records"))
-        return RecordIndex(IndexState.AVAILABLE, records, source_ids, tuple(diagnostics))
+            if source_id is not None and not source_ids and connection.execute(
+                "SELECT 1 FROM records WHERE source_id = ? LIMIT 1", (source_id,),
+            ).fetchone():
+                source_ids.add(source_id)
+        return RecordIndex(IndexState.AVAILABLE, records, frozenset(source_ids), tuple(diagnostics))
     except (sqlite3.Error, OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
         return RecordIndex(IndexState.UNAVAILABLE)
 
 
+def _latest_revision(
+    connection: sqlite3.Connection, key: tuple[str, str, str, str], schema: str = "main",
+) -> tuple[int, str, str] | None:
+    return connection.execute(
+        f"SELECT revision, candidate_sha256, payload_sha256 FROM {schema}.records"
+        " WHERE source_id = ? AND release = ? AND resource_id = ? AND record_id = ?"
+        " ORDER BY revision DESC LIMIT 1",
+        key,
+    ).fetchone()
+
+
 def _append_reviews(connection: sqlite3.Connection, candidate: Candidate, reason: str) -> tuple[MaterialRecord, ...]:
-    reviewed = _select_records(connection, candidate_sha256=candidate.sha256)
-    if reviewed:
-        return reviewed
-    evidence = _review_evidence(candidate.manifests, candidate.diagnostics)
+    existing = connection.execute("SELECT * FROM main.reviews WHERE sha256 = ?", (candidate.sha256,)).fetchone()
+    replica = connection.execute("SELECT * FROM recovery.reviews WHERE sha256 = ?", (candidate.sha256,)).fetchone()
+    if existing != replica:
+        raise StoreError("Primary and recovery indexes differ for this candidate review. Run recover-index.")
     new_records = []
     rows = []
     bases = candidate.base_revisions or (0,) * len(candidate.records)
     for record, base in zip(candidate.records, bases, strict=True):
         key = _record_key(record.identity)
-        previous, = connection.execute(
-            "SELECT MAX(revision) FROM records WHERE source_id = ? AND release = ? AND resource_id = ? AND record_id = ?",
-            key,
-        ).fetchone()
+        if existing is not None:
+            selectors = dict(
+                source_id=key[0], release=key[1], resource_id=key[2], record_id=key[3],
+                revision=base + 1, candidate_sha256=candidate.sha256,
+            )
+            reviewed = _select_records(connection, **selectors)
+            if not reviewed or reviewed != _select_records(connection, schema="recovery", **selectors):
+                raise StoreError(
+                    f"Primary or recovery index has incomplete or changed reviewed records for {'/'.join(key)}. "
+                    "Run recover-index."
+                )
+            new_records.extend(reviewed)
+            continue
+        latest = _latest_revision(connection, key)
+        if latest != _latest_revision(connection, key, "recovery"):
+            raise StoreError(
+                f"Primary and recovery indexes differ for the latest reviewed revision of {'/'.join(key)}. "
+                "Run recover-index."
+            )
+        previous = latest[0] if latest is not None else None
         if (previous or 0) != base:
             raise RevisionConflict(
                 f"Revision conflict for {'/'.join(key)}: candidate based on revision {base}, "
@@ -762,6 +813,9 @@ def _append_reviews(connection: sqlite3.Connection, candidate: Candidate, reason
         digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
         rows.append((*key, identity.revision, previous, candidate.sha256, payload, digest))
         new_records.append(reviewed_record)
+    if existing is not None:
+        return tuple(sorted(new_records, key=lambda record: _record_key(record.identity)))
+    evidence = _review_evidence(candidate.manifests, candidate.diagnostics)
     membership = _membership_sha256([(*row[:6], row[-1]) for row in rows])
     review_row = (candidate.sha256, datetime.now(timezone.utc).isoformat(), reason, evidence, membership)
     for schema in ("main", "recovery"):
@@ -796,11 +850,6 @@ def _index_history(connection: sqlite3.Connection, schema: str = "main") -> froz
     return reviews
 
 
-def _check_recovery_reviews(connection: sqlite3.Connection) -> None:
-    if _index_history(connection, "main") != _index_history(connection, "recovery"):
-        raise StoreError("Primary and recovery indexes contain different review histories")
-
-
 def review_candidate(catalogue: Catalogue, destination: Path, sha256: str, reason: str) -> tuple[MaterialRecord, ...]:
     if not _nonempty(reason):
         raise StoreError("Review requires a reason")
@@ -832,10 +881,9 @@ def review_candidate(catalogue: Catalogue, destination: Path, sha256: str, reaso
                 connection.execute("BEGIN IMMEDIATE")
                 for schema in ("main", "recovery"):
                     if primary_established:
-                        _check_database(connection, schema)
+                        _check_schema_version(connection, schema)
                     else:
                         _initialize(connection, schema)
-                _check_recovery_reviews(connection)
                 return _append_reviews(connection, candidate, reason)
         except RevisionConflict:
             raise
