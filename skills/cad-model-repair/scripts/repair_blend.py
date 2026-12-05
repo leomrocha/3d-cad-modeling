@@ -1,10 +1,31 @@
-"""Apply evidence-backed Blender mesh naming and collection assignments to a derivative."""
+"""Apply Blender mesh navigation or catalogue material assignments to a derivative."""
+import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+
+MATERIAL_PROPERTY = "CADTOOLS_MATERIAL_V1"
+IDENTITY_FIELDS = ("source_id", "release", "resource_id", "source_record_id", "revision")
+
+
+def _open_blend(bpy, source):
+    if bpy.ops.wm.open_mainfile(filepath=str(source), load_ui=False, use_scripts=False) != {"FINISHED"}:
+        raise ValueError(f"Blender could not open {source}")
+
+
+@contextmanager
+def _staged_blend(bpy, target):
+    # Keep relative asset references valid when the staged file receives its final name.
+    bpy.context.preferences.filepaths.save_version = 0
+    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".blend") as temporary:
+        staged = temporary.name
+        if bpy.ops.wm.save_as_mainfile(filepath=staged) != {"FINISHED"}:
+            raise ValueError(f"Blender could not save {target}")
+        yield staged
 
 
 def fingerprint(obj):
@@ -68,7 +89,7 @@ def repair(source, mapping, target):
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     if config["source_sha256"] != digest:
         raise ValueError("mapping belongs to another source revision")
-    bpy.ops.wm.open_mainfile(filepath=str(source), load_ui=False, use_scripts=False)
+    _open_blend(bpy, source)
     resource_paths = set(bpy.utils.blend_paths(absolute=True, packed=False))
     if any(not Path(p).exists() for p in resource_paths):
         raise ValueError("resolve missing external resources before repair")
@@ -119,12 +140,8 @@ def repair(source, mapping, target):
         if obj.name not in layer.objects:
             layer.objects.link(obj)
         before[row["label"]][2].add(row["layer"])
-    # Keep relative asset references valid when the staged file receives its final name.
-    bpy.context.preferences.filepaths.save_version = 0
-    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".blend") as temporary:
-        staged = temporary.name
-        bpy.ops.wm.save_as_mainfile(filepath=staged)
-        bpy.ops.wm.open_mainfile(filepath=staged, load_ui=False, use_scripts=False)
+    with _staged_blend(bpy, target) as staged:
+        _open_blend(bpy, staged)
         after = {o.name: (fingerprint(o), o.parent.name if o.parent else None,
                           {c.name for c in o.users_collection}) for o in bpy.data.objects}
         if set(bpy.utils.blend_paths(absolute=True, packed=False)) != resource_paths:
@@ -141,5 +158,125 @@ def repair(source, mapping, target):
         os.link(staged, target)
 
 
+def _material_object(bpy, source, name, navigation_id):
+    if source.suffix.lower() != ".blend":
+        raise ValueError("Provide a native .blend input")
+    _open_blend(bpy, source)
+    obj = bpy.context.scene.objects.get(name)
+    if obj is None or obj.type != "MESH" or obj.library or obj.override_library:
+        raise ValueError(f"Expected a local mesh named {name!r} in the active scene")
+    if navigation_id is not None and (not navigation_id.strip() or obj.get("navigation_id") != navigation_id):
+        raise ValueError(f"Navigation ID does not match mesh {name!r}")
+    return obj
+
+
+def _validate_catalogue_fields(values, text_fields):
+    if any(not isinstance(values[key], str) or not values[key].strip() for key in text_fields):
+        raise ValueError("Provide nonempty catalogue identity fields")
+    if type(values["revision"]) is not int or values["revision"] < 1:
+        raise ValueError("Provide a positive reviewed catalogue revision")
+
+
+def _material_reference(catalogue_directory, identity):
+    from material_catalogue import IndexState, RecordIdentity, load_catalogue
+    from material_catalogue_store import read_record_index
+
+    _validate_catalogue_fields(identity, IDENTITY_FIELDS[:-1])
+    selected = RecordIdentity(**identity)
+    catalogue = load_catalogue()
+    source = catalogue.get_source(selected.source_id)
+    if source is None or catalogue.get_resource(selected.source_id, selected.resource_id) is None:
+        raise ValueError("Unknown catalogue source or resource")
+    index = read_record_index(
+        catalogue_directory, source_id=selected.source_id, release=selected.release,
+        resource_id=selected.resource_id, record_id=selected.source_record_id, revision=selected.revision,
+    )
+    if index.state != IndexState.AVAILABLE:
+        raise ValueError(f"Local catalogue index is {index.state}")
+    if index.diagnostics:
+        raise ValueError(index.diagnostics[0])
+    if len(index.records) != 1 or index.records[0].identity != selected:
+        raise ValueError("Expected one exact reviewed catalogue record")
+    return {"catalogue_name": source.title, **identity}
+
+
+def assign_material(source, target, name, *, catalogue_directory,
+                    source_id, release, resource_id, source_record_id, revision, navigation_id=None):
+    """Save an exact reviewed catalogue reference on one Blender Object."""
+    import bpy
+
+    source, target = Path(source), Path(target)
+    if target.suffix.lower() != ".blend" or not target.parent.is_dir():
+        raise ValueError("Provide a .blend output path in an existing directory")
+    if source.resolve() == target.resolve() or target.exists() or target.is_symlink():
+        raise ValueError("Provide a new, distinct .blend output path")
+    obj = _material_object(bpy, source, name, navigation_id)
+    identity = dict(source_id=source_id, release=release, resource_id=resource_id,
+                    source_record_id=source_record_id, revision=revision)
+    reference = _material_reference(catalogue_directory, identity)
+    obj[MATERIAL_PROPERTY] = reference
+    with _staged_blend(bpy, target) as staged:
+        os.link(staged, target)
+    return reference
+
+
+def inspect_material(source, name, *, navigation_id=None):
+    """Read the stored reference from one Object in a saved .blend file."""
+    import bpy
+    from idprop.types import IDPropertyGroup
+
+    obj = _material_object(bpy, Path(source), name, navigation_id)
+    reference = obj.get(MATERIAL_PROPERTY)
+    if reference is None:
+        return None
+    text_fields = ("catalogue_name", *IDENTITY_FIELDS[:-1])
+    if not isinstance(reference, IDPropertyGroup) or set(reference.keys()) != {*text_fields, "revision"}:
+        raise ValueError(f"Invalid catalogue reference on mesh {name!r}")
+    _validate_catalogue_fields(reference, text_fields)
+    return reference.to_dict()
+
+
+def _material_cli(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    assign = commands.add_parser("assign-material")
+    inspect = commands.add_parser("inspect-material")
+    for command in (assign, inspect):
+        command.add_argument("source", type=Path)
+        if command is assign:
+            command.add_argument("target", type=Path)
+        command.add_argument("--object", dest="name", required=True)
+        command.add_argument("--navigation-id")
+    assign.add_argument("--catalogue-scripts", type=Path, required=True)
+    assign.add_argument("--catalogue-directory", type=Path, required=True)
+    for flag, field in zip(("--source-id", "--release", "--resource-id", "--entry-id", "--revision"),
+                           IDENTITY_FIELDS):
+        assign.add_argument(flag, dest=field, type=int if field == "revision" else str, required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "assign-material":
+            scripts = args.catalogue_scripts.absolute()
+            if not all((scripts / module).is_file()
+                       for module in ("material_catalogue.py", "material_catalogue_store.py")):
+                raise ValueError("Provide the installed material-catalogue scripts directory")
+            sys.path.insert(0, str(scripts))
+            reference = assign_material(
+                args.source.absolute(), args.target.absolute(), args.name, navigation_id=args.navigation_id,
+                catalogue_directory=args.catalogue_directory,
+                **{field: getattr(args, field) for field in IDENTITY_FIELDS},
+            )
+        else:
+            reference = inspect_material(args.source.absolute(), args.name, navigation_id=args.navigation_id)
+    except (OSError, RuntimeError, ValueError) as error:
+        parser.exit(2, f"{error}\n")
+    print(json.dumps({"object": args.name, "assignment": reference}))
+
+
 if __name__ == "__main__":
-    repair(*(Path(v).absolute() for v in sys.argv[sys.argv.index("--") + 1:]))
+    arguments = sys.argv[sys.argv.index("--") + 1:]
+    if arguments and arguments[0] in ("assign-material", "inspect-material"):
+        # Blender's embedded Python can write caches into the installed catalogue package.
+        sys.dont_write_bytecode = True
+        _material_cli(arguments)
+    else:
+        repair(*(Path(value).absolute() for value in arguments))

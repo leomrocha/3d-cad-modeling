@@ -1,6 +1,6 @@
 ---
 name: cad-model-repair
-description: Repair model labels, layers and assembly navigation. Correct a source-linked hole diameter or image outline, save a separate revision and remeasure dependent and independent features after reopening.
+description: Repair model labels, layers and assembly navigation. Assign reviewed catalogue materials to Blender mesh objects. Correct a source-linked hole diameter or image outline, save a separate revision and remeasure dependent and independent features after reopening.
 ---
 
 # Repair an existing CAD model
@@ -25,6 +25,23 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python "$
 This operation checks mesh connectivity, local vertex positions, object transforms and parent relationships across save/reopen. After reopening, the helper selects each mapped object by its persisted identity. It isolates each requested collection by temporarily hiding nonmembers in the active view layer, verifies the visible set, then restores selection and visibility. This works for objects that also belong to another collection. Keep separate evidence for modifiers, physical materials and other required properties. Use self-contained native inputs for this helper.
 
 For a native drawing repair, compare retained solid properties and feature history as well as occurrence handles and poses. Reapply the mapping to the repaired copy and reopen the second derivative. Compare the resulting entity properties. If several occurrences share a definition, resolve their locations in the parent frame before assigning names.
+
+## Assign a reviewed material to a Blender mesh object
+
+Use the local material catalogue to select the source ID, resource ID, release, entry ID and reviewed revision. Supply the installed material-catalogue scripts directory, the local reviewed catalogue directory, the source `.blend` file, a new output `.blend` path and one local mesh object's exact name in the active scene. Use `--navigation-id` to also match the object's stored navigation ID when available.
+
+```sh
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 \
+  --python "$SKILL_ROOT/scripts/repair_blend.py" -- assign-material "$SOURCE" "$OUTPUT" \
+  --object "$OBJECT" --catalogue-scripts "$CATALOGUE_SKILL_ROOT/scripts" \
+  --catalogue-directory "$CATALOGUE_DIRECTORY" --source-id "$SOURCE_ID" \
+  --resource-id "$RESOURCE_ID" --release "$RELEASE" --entry-id "$ENTRY_ID" --revision "$REVISION"
+
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 \
+  --python "$SKILL_ROOT/scripts/repair_blend.py" -- inspect-material "$OUTPUT" --object "$OBJECT"
+```
+
+The assignment opens the source once and saves one native derivative. It stores the catalogue name, source ID, release, resource ID, entry ID and integer revision as the `CADTOOLS_MATERIAL_V1` custom property on the Blender Object. The property belongs to that object independently of its mesh, appearance slots and collections. To replace a reference, use the assigned file as the source and supply the new reviewed identity and a new output path. The inspect operation opens the chosen file and reports the stored reference or `null` for an unassigned object.
 
 ## Source-linked correction
 
