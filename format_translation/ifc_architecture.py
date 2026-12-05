@@ -297,7 +297,7 @@ def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
     created = {}
     try:
         for room in rooms:
-            name = room.Name or room.LongName or f"Space {_identity(room)}"
+            name = room.Name or room.LongName
             zone = create_entity(model, ifc_class="IfcZone", name=name, predefined_type="Thermal zone")
             assign_group(model, products=[room], group=zone)
             created[room] = zone

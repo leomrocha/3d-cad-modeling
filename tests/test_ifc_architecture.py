@@ -487,6 +487,37 @@ class IFCArchitectureTests(unittest.TestCase):
         self.assertEqual(room_zone_memberships(model, [area.GlobalId]), {area: ()})
         self.assertEqual(len(model.history), 1)
 
+    def test_default_zones_keep_authored_names_and_leave_missing_names_unset(self):
+        import ifcopenshell
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, _, _, _, rooms = self.building(schema)
+                unnamed, named = rooms
+                unnamed.Name = None
+                named.LongName = "Authored long label"
+                room_ids = [room.GlobalId for room in rooms]
+                zones = create_default_room_zones(model, room_ids)
+                self.assertIsNone(zones[unnamed].Name)
+                self.assertEqual(zones[named].Name, named.Name)
+                path = Path(directory) / "room-zones.ifc"
+                model.write(str(path))
+                reopened = ifcopenshell.open(str(path))
+                memberships = room_zone_memberships(reopened, room_ids)
+                self.assertIsNone(memberships[reopened.by_guid(unnamed.GlobalId)][0].Name)
+                self.assertEqual(memberships[reopened.by_guid(named.GlobalId)][0].Name, named.Name)
+                self.assertIsNone(reopened.by_guid(unnamed.GlobalId).Name)
+                self.assertEqual(reopened.by_guid(named.GlobalId).LongName, named.LongName)
+                logger = json_logger()
+                validate(reopened, logger)
+                self.assertEqual(logger.statements, [])
+
+        model, _, _, _, (room, _) = self.building()
+        room.Name = None
+        room.LongName = "Authored label only"
+        self.assertEqual(create_default_room_zones(model, [room.GlobalId])[room].Name, room.LongName)
+
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:
             source = Path(directory) / "source.ifc"
