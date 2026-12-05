@@ -241,32 +241,37 @@ def _validate_ifc_name(name, label):
 
 
 def rename_object(model, global_id, name):
-    """Set one IFC product name using the open model's transaction history."""
+    """Set an IFC product or room zone name using native undo and redo."""
     if not isinstance(global_id, str):
-        raise TypeError("Provide the IFC product GlobalId as text")
+        raise TypeError("Provide the IFC product or room zone GlobalId as text")
     try:
-        product = model.by_guid(global_id)
+        obj = model.by_guid(global_id)
     except RuntimeError as error:
-        raise ValueError(f"No IFC product with GlobalId {global_id!r}") from error
-    if not product.is_a("IfcProduct"):
-        raise ValueError(f"GlobalId {global_id!r} belongs to {product.is_a()}, expected an IFC product")
-    _validate_ifc_name(name, "IFC product")
-    if product.Name == name:
-        return product
+        raise ValueError(f"No IFC product or room zone with GlobalId {global_id!r}") from error
+    if obj.is_a("IfcZone"):
+        label = "IFC room zone"
+    elif obj.is_a("IfcProduct"):
+        label = "IFC product"
+    else:
+        raise ValueError(f"GlobalId {global_id!r} belongs to {obj.is_a()}, "
+                         "expected an IFC product or room zone")
+    _validate_ifc_name(name, label)
+    if obj.Name == name:
+        return obj
     if not model.history_size:
         raise ValueError("The open IFC model has undo history disabled")
     if model.transaction is not None:
-        product.Name = name
-        return product
+        obj.Name = name
+        return obj
 
     model.begin_transaction()
     try:
-        product.Name = name
+        obj.Name = name
     except Exception:
         model.discard_transaction()
         raise
     model.end_transaction()
-    return product
+    return obj
 
 
 def _ifc_objects_by_id(model, global_ids, ifc_class):

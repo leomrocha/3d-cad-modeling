@@ -448,6 +448,54 @@ class IFCArchitectureTests(unittest.TestCase):
         model.undo()
         self.assertEqual(wall.Name, "Original")
 
+    def test_rename_room_zone_changes_only_name_and_records_native_history(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                source, _, _, _, rooms = self.building(schema)
+                room_ids = [room.GlobalId for room in rooms]
+                zones = create_default_room_zones(source, room_ids)
+                selected, sibling = (zones[room] for room in rooms)
+                sibling.Name = selected.Name
+                if hasattr(selected, "LongName"):
+                    selected.LongName = "Independent zone description"
+                group = run("root.create_entity", source, ifc_class="IfcGroup", name=selected.Name)
+                project, = source.by_type("IfcProject")
+                model = ifcopenshell.file.from_string(source.to_string())
+                zone = model.by_guid(selected.GlobalId)
+                membership = room_zone_memberships(model, room_ids)
+                before = model.to_string().splitlines()
+                before_line = zone.to_string() + ";"
+                original_attributes = zone.get_info()
+                original_name = original_attributes["Name"]
+
+                for unrelated in (group, project):
+                    with self.assertRaisesRegex(ValueError, "expected an IFC product or room zone"):
+                        rename_object(model, unrelated.GlobalId, "Unrelated")
+                self.assertEqual(model.history, [])
+                self.assertEqual(model.to_string().splitlines(), before)
+
+                def check_name(name):
+                    self.assertEqual(zone.get_info(), {**original_attributes, "Name": name})
+                    self.assertEqual(room_zone_memberships(model, room_ids), membership)
+                    expected = [zone.to_string() + ";" if line == before_line else line for line in before]
+                    self.assertEqual(model.to_string().splitlines(), expected)
+
+                self.assertEqual(rename_object(model, zone.GlobalId, "Heating zone — east"), zone)
+                check_name("Heating zone — east")
+                self.assertEqual(len(model.history), 1)
+                model.undo()
+                check_name(original_name)
+                rename_object(model, zone.GlobalId, original_name)
+                model.redo()
+                check_name("Heating zone — east")
+                model.undo()
+                rename_object(model, zone.GlobalId, "Heating zone — west")
+                model.redo()
+                check_name("Heating zone — west")
+
     def test_rename_leaves_model_and_redo_intact_when_history_is_disabled(self):
         model, body, _, _, _ = self.building()
         wall, _ = self.product(model, body, name="Original")
