@@ -53,6 +53,18 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
 
 5. Use the temporary log for the result or exporter error. If the user requests independent verification, reopen the IFC with the selected reader and compare the handle, world-space geometry, length unit, material identity and supported properties with the source. Keep that comparison separate from export.
 
+## Classify an IFC model by storey
+
+1. Use the [IFC classification command](../scripts/ifc_architecture.py) with a local Python that imports IfcOpenShell. Pass the authored IFC and a new output path. The command keeps authored names and gives each unnamed IFC product a readable name using its native class and identity.
+2. The command follows existing containment and decomposition through spaces and other parents to the owning storey. References to other storeys remain separate. The command adds or reuses a native presentation layer identified by the storey and assigns its occurrence-owned representation wrappers. Existing geometry, placements, identifiers, materials and unrelated layers are preserved.
+3. Read the reported unresolved identifiers for objects with no owning storey, multiple owning storeys, shared representations or conflicting storey layers. An IFC presentation layer needs at least one representation or representation item, so a storey with no assignable geometry is reported without an empty layer.
+
+Example:
+
+```sh
+python3 "$SKILL_ROOT/scripts/ifc_architecture.py" building.ifc classified.ifc
+```
+
 ## Blender native files (.blend)
 
 1. **Determine scale before writing.** Inspect the active scene, selected mesh, world transform, scene unit system and Unit Scale. For a metric or imperial scene, Unit Scale gives metres per Blender unit (BU). The displayed length label alone does not determine scale. STL coordinates have no embedded unit. If the job and file leave a scale unknown or disagree, pause and ask: “Which physical length does one source unit represent, and which unit should the destination use? Alternatively, which feature should match which dimension on your reference model?” For a new Blender scene, also obtain its intended metric or imperial system and physical length per BU.

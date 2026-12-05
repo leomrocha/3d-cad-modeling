@@ -1,0 +1,166 @@
+"""Verify storey classification using controlled native IFC fixtures."""
+
+import importlib.util
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from format_translation.ifc_architecture import classify, classify_file
+
+
+@unittest.skipUnless(importlib.util.find_spec("ifcopenshell"), "requires local IfcOpenShell")
+class IFCArchitectureTests(unittest.TestCase):
+    def building(self, schema="IFC4"):
+        import ifcopenshell
+        from ifcopenshell.api import run
+
+        model = ifcopenshell.file(schema=schema)
+        project = run("root.create_entity", model, ifc_class="IfcProject", name="Fixture building")
+        metre = run("unit.add_si_unit", model, unit_type="LENGTHUNIT")
+        run("unit.assign_unit", model, units=[metre])
+        context = run("context.add_context", model, context_type="Model")
+        body = run("context.add_context", model, context_type="Model", context_identifier="Body",
+                   target_view="MODEL_VIEW", parent=context)
+        building = run("root.create_entity", model, ifc_class="IfcBuilding", name="Building")
+        run("aggregate.assign_object", model, products=[building], relating_object=project)
+        levels = []
+        rooms = []
+        for room_name in ("Room A", "Room B"):
+            level = run("root.create_entity", model, ifc_class="IfcBuildingStorey", name="Floor")
+            run("aggregate.assign_object", model, products=[level], relating_object=building)
+            room = run("root.create_entity", model, ifc_class="IfcSpace", name=room_name)
+            run("aggregate.assign_object", model, products=[room], relating_object=level)
+            levels.append(level)
+            rooms.append(room)
+        return model, body, building, levels, rooms
+
+    def product(self, model, body, container=None, ifc_class="IfcWall", name=None):
+        import numpy as np
+        from ifcopenshell.api import run
+
+        product = run("root.create_entity", model, ifc_class=ifc_class, name=name)
+        if container is not None:
+            run("spatial.assign_container", model, products=[product], relating_structure=container)
+        representation = run("geometry.add_wall_representation", model, context=body,
+                             length=3.0, height=2.0, thickness=0.15)
+        run("geometry.assign_representation", model, product=product, representation=representation)
+        transform = np.identity(4)
+        transform[:3, 3] = [4.0, -3.0, 0.25]
+        run("geometry.edit_object_placement", model, product=product, matrix=transform)
+        return product, representation
+
+    def test_native_roundtrip_keeps_geometry_names_materials_and_spatial_links(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.util.element import get_container, get_layers, get_material
+        from ifcopenshell.util.placement import get_local_placement
+        from ifcopenshell.util.unit import calculate_unit_scale
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, levels, rooms = self.building(schema)
+                named, named_rep = self.product(model, body, levels[0], name="Original wall")
+                room_wall, _ = self.product(model, body, rooms[1])
+                slab, _ = self.product(model, body, levels[0], ifc_class="IfcSlab", name="   ")
+                model.create_entity("IfcRelReferencedInSpatialStructure", GlobalId=ifcopenshell.guid.new(),
+                                    RelatedElements=[named], RelatingStructure=levels[1])
+                original_layer = run("layer.add_layer", model, name="Existing author layer")
+                run("layer.assign_layer", model, items=[named_rep.Items[0]], layer=original_layer)
+                material = run("material.add_material", model, name="Reviewed concrete")
+                run("material.assign_material", model, products=[named], type="IfcMaterial", material=material)
+                source = Path(directory) / "original.ifc"
+                output = Path(directory) / "classified.ifc"
+                model.write(str(source))
+                source_bytes = source.read_bytes()
+                classify_file(source, output)
+                result = ifcopenshell.open(str(output))
+                logger = json_logger()
+                validate(result, logger)
+                self.assertEqual(logger.statements, [])
+                self.assertEqual(source.read_bytes(), source_bytes)
+                self.assertEqual(result.schema_identifier, model.schema_identifier)
+                self.assertEqual(calculate_unit_scale(result), calculate_unit_scale(model))
+                walls = [result.by_guid(item.GlobalId) for item in (named, room_wall, slab)]
+                self.assertEqual(walls[0].Name, "Original wall")
+                self.assertIn("Wall", walls[1].Name)
+                self.assertIn("Slab", walls[2].Name)
+                for actual, expected, storey in zip(walls, (named, room_wall, slab),
+                                                    (levels[0], levels[1], levels[0]), strict=True):
+                    self.assertEqual(get_container(actual).GlobalId, get_container(expected).GlobalId)
+                    self.assertEqual(get_local_placement(actual.ObjectPlacement).tolist(),
+                                     get_local_placement(expected.ObjectPlacement).tolist())
+                    self.assertEqual([str(item) for item in result.traverse(actual.Representation)],
+                                     [str(item) for item in model.traverse(expected.Representation)])
+                    self.assertIn("3dmodeling:ifc-storey:" + storey.GlobalId,
+                                  {layer.Identifier for layer in get_layers(result, actual)})
+                self.assertEqual(get_material(walls[0]).Name, "Reviewed concrete")
+                self.assertIn("Existing author layer", {layer.Name for layer in get_layers(result, walls[0])})
+                references = result.by_type("IfcRelReferencedInSpatialStructure")
+                self.assertEqual(references[0].RelatingStructure.GlobalId, levels[1].GlobalId)
+                floor_layers = [layer for layer in result.by_type("IfcPresentationLayerAssignment")
+                                if layer.Identifier]
+                self.assertEqual(len(floor_layers), 2)
+                self.assertEqual(len({layer.Name for layer in floor_layers}), 2)
+                classify(result)
+                self.assertEqual(len(result.by_type("IfcPresentationLayerAssignment")), 3)
+                self.assertEqual(len({item for layer in floor_layers for item in layer.AssignedItems}), 3)
+
+    def test_unresolved_relationships_are_not_guessed(self):
+        import ifcopenshell
+        from ifcopenshell.util.element import get_layers
+
+        model, body, _, levels, _ = self.building()
+        missing, _ = self.product(model, body)
+        ambiguous, _ = self.product(model, body, levels[0])
+        model.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(),
+                            RelatedElements=[ambiguous], RelatingStructure=levels[1])
+        first, _ = self.product(model, body, levels[0])
+        second, _ = self.product(model, body, levels[1])
+        second.Representation = first.Representation
+        issues = dict(classify(model))
+        self.assertIn("no owning storey", issues[missing.GlobalId])
+        self.assertIn("ambiguous owning storeys", issues[ambiguous.GlobalId])
+        for product in (first, second):
+            self.assertIn("is shared", issues[product.GlobalId])
+            self.assertEqual(get_layers(model, product), [])
+        for storey in levels:
+            self.assertIn("no assignable representation", issues[storey.GlobalId])
+        self.assertEqual(model.by_type("IfcPresentationLayerAssignment"), [])
+
+    def test_mapped_occurrence_wrappers_get_layers_without_changing_shared_map(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.util.element import get_layers
+
+        model, body, _, levels, _ = self.building()
+        _, shared = self.product(model, body)
+        wall_type = run("root.create_entity", model, ifc_class="IfcWallType", name="Wall type")
+        run("geometry.assign_representation", model, product=wall_type, representation=shared)
+        walls = []
+        for level in levels:
+            wall = run("root.create_entity", model, ifc_class="IfcWall")
+            run("spatial.assign_container", model, products=[wall], relating_structure=level)
+            representation = run("geometry.map_representation", model, representation=shared)
+            run("geometry.assign_representation", model, product=wall, representation=representation)
+            walls.append(wall)
+        classify(model)
+        self.assertFalse(shared.LayerAssignments)
+        for wall, level in zip(walls, levels, strict=True):
+            layer, = get_layers(model, wall)
+            self.assertEqual(layer.Identifier, "3dmodeling:ifc-storey:" + level.GlobalId)
+
+    def test_existing_destination_and_source_are_not_replaced(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "source.ifc"
+            target = Path(directory) / "target.ifc"
+            source.write_text("source")
+            target.write_text("existing output")
+            for path in (source, target):
+                with self.assertRaisesRegex(ValueError, "new, distinct IFC output path"):
+                    classify_file(source, path)
+            self.assertEqual(source.read_text(), "source")
+            self.assertEqual(target.read_text(), "existing output")
+
+
+if __name__ == "__main__":
+    unittest.main()

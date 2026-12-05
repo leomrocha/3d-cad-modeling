@@ -26,7 +26,7 @@ MATERIAL_CATALOGUE_ASSETS = (
     'references/materials-catalogue-sources.md', 'references/material-source-download.md',
 )
 INDEPENDENT_SKILLS = (TRANSLATOR, FORMAT, 'cad-opencv-setup', MATERIAL_CATALOGUE)
-FORMAT_MODULES = ('blend_exchange.py', 'convert.py', 'ifc_dxf.py', 'routes.py', 'scad_source.py')
+FORMAT_MODULES = ('blend_exchange.py', 'convert.py', 'ifc_architecture.py', 'ifc_dxf.py', 'routes.py', 'scad_source.py')
 FORMAT_ASSETS = ('SKILL.md', 'references/conversion.md', 'fixtures/plate.scad', 'fixtures/inventory.json')
 SKILLS = ('cad-ocs-engineering', 'cad-drawing-inspection', 'cad-source-intake', *INDEPENDENT_SKILLS)
 TRANSLATOR_MODULES = ('translator.py', 'state.py', 'bore_check.py', 'package_check.py')

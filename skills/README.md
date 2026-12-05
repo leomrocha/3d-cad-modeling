@@ -8,7 +8,7 @@
 
 4. [CAD MCP translator](cad-mcp-translator/SKILL.md) — adapt an operation to a selected endpoint and qualify it independently.
 
-5. [CAD format translator](cad-format-translator/SKILL.md) — convert model files, generate geometry or translate editable source. [Blender exchange, conversion routes and verification](cad-format-translator/references/conversion.md). [Export an assigned DXF solid to IFC](cad-format-translator/references/conversion.md#export-an-assigned-dxf-solid-to-ifc).
+5. [CAD format translator](cad-format-translator/SKILL.md) — convert model files, generate geometry or translate editable source. [Blender exchange, conversion routes and verification](cad-format-translator/references/conversion.md). [Export an assigned DXF solid to IFC](cad-format-translator/references/conversion.md#export-an-assigned-dxf-solid-to-ifc). [Classify an IFC model by storey](cad-format-translator/references/conversion.md#classify-an-ifc-model-by-storey).
 
 6. [Material catalogue](material-catalogue/SKILL.md) — searches source metadata, registers originals, and compiles, searches and corrects reviewed local records. [Identify material candidates from pictures, records or details](material-catalogue/SKILL.md#identify-material-candidates-from-source-evidence). [Standalone material source download](material-catalogue/references/material-source-download.md).
 
