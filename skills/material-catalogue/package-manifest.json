@@ -8,11 +8,11 @@
     },
     "NOTICE.md": {
       "source": "NOTICE.md",
-      "sha256": "365245810269012507ab57dca3cfd77fb3f480ce2a27bbdbf004ac46169b464e"
+      "sha256": "25ca479965f072237370e77ac921c707aa0ed5b080c263cb4d38e949a164bc4e"
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "7556d9af6d00fafbf05f95eb09374ed38342126bccd7fcdea562e6c5e225bcda"
+      "sha256": "80c7908efcf9a1532a455b79fca95e14b1d4234d69e62f1dc16cfa49a6ac0554"
     },
     "references/material-source-download.md": {
       "source": "references/material-source-download.md",
@@ -30,13 +30,29 @@
       "source": "scripts/material_catalogue.py",
       "sha256": "c7fcdc15272ba4bfb218a4550f7b94a784fab83b81c62cf1b83342c9ee94ab8c"
     },
+    "scripts/material_catalogue_adapters/__init__.py": {
+      "source": "scripts/material_catalogue_adapters/__init__.py",
+      "sha256": "10b1d0844320519a3763dae3e3ec826a625d66440a7a71dbc9d9b7d93fcc4b37"
+    },
+    "scripts/material_catalogue_adapters/hannover.py": {
+      "source": "scripts/material_catalogue_adapters/hannover.py",
+      "sha256": "a37309e63e1bb5928e924a676ee9773e29d3bdf739668d808a08488ed45c260f"
+    },
+    "scripts/material_catalogue_adapters/modelica.py": {
+      "source": "scripts/material_catalogue_adapters/modelica.py",
+      "sha256": "cfdc206d2d31687d4af188124920cc4dc08b921e022c0b0c8565f015d790edac"
+    },
     "scripts/material_catalogue_cli.py": {
       "source": "scripts/material_catalogue_cli.py",
-      "sha256": "b3096bffbbb6dd9916299baa897316627c3dcd57706ea8d4e3a80677f9667a14"
+      "sha256": "3a3ba2601e2354f256ff315331bc2d2dd14f52278d2111b2e64cf6dac51892b0"
     },
     "scripts/material_catalogue_download.py": {
       "source": "scripts/material_catalogue_download.py",
-      "sha256": "f13afe1478dd21700cf78a21f45d5c65e3b5dff045a6a771072a8dc93e08d98a"
+      "sha256": "0611978f9bfc2a6ea1cffec429fea453f74c76f16b526631fa3bbb48db80454e"
+    },
+    "scripts/material_catalogue_store.py": {
+      "source": "scripts/material_catalogue_store.py",
+      "sha256": "8429f0be0c62724c19ca52fa7256e1e4e739028cb7e264df6c97834b916d9c03"
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",

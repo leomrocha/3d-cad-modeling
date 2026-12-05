@@ -1,0 +1,725 @@
+"""Stage evidence, review immutable revisions and read the private local catalogue index."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+if __package__:
+    from .material_catalogue import Catalogue, IndexState, MaterialRecord, PropertyValue, RecordIdentity, RecordIndex, SourceLocator, load_catalogue
+    from .material_catalogue_adapters.hannover import extract_hannover
+    from .material_catalogue_adapters.modelica import extract_modelica
+    from .material_catalogue_download import ArtifactManifest, DownloadError, read_manifest
+else:
+    from material_catalogue import Catalogue, IndexState, MaterialRecord, PropertyValue, RecordIdentity, RecordIndex, SourceLocator, load_catalogue
+    from material_catalogue_adapters.hannover import extract_hannover
+    from material_catalogue_adapters.modelica import extract_modelica
+    from material_catalogue_download import ArtifactManifest, DownloadError, read_manifest
+
+
+_VERSION = 1
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_INDEX = "records.sqlite3"
+_BACKUP = "records-recovery.sqlite3"
+_ADAPTERS = {
+    "001": (("brdf-am15g", "brdf-spectral"), "materials"),
+    "002": (("solids", "soil"), "base-classes"),
+}
+_DEPENDENCY_LOCATORS = {
+    ("001", "Hannover material metadata"): "materials",
+    ("002", "Modelica unit declaration"): "base-classes",
+}
+_LOCATOR_DIGEST = re.compile(
+    r"(?P<filename>.+), lines? [0-9]+(?:–[0-9]+)?(?:, [^,]+)?, SHA-256 (?P<digest>[0-9a-f]{64})"
+)
+_SCALAR = re.compile(r"[+-]?[ \t]*(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_UNITS = {
+    "sr⁻¹": ("inverse_solid_angle", 1),
+    "W/(m.K)": ("thermal_conductivity", 1),
+    "W/(m·K)": ("thermal_conductivity", 1),
+    "kg/m3": ("density", 1),
+    "kg/m³": ("density", 1),
+    "J/(kg.K)": ("specific_heat_capacity", 1),
+    "J/(kg·K)": ("specific_heat_capacity", 1),
+    "kJ/(kg.K)": ("specific_heat_capacity", 1000),
+    "kJ/(kg·K)": ("specific_heat_capacity", 1000),
+}
+
+
+class StoreError(ValueError):
+    """The selected catalogue evidence or local index could not be used."""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    sha256: str
+    records: tuple[MaterialRecord, ...]
+    diagnostics: tuple[str, ...] = ()
+    manifests: tuple[ArtifactManifest, ...] = ()
+
+
+@dataclass(frozen=True)
+class Validation:
+    errors: tuple[str, ...]
+    findings: tuple[str, ...]
+
+
+def _private_path(destination: Path, *components: str) -> Path:
+    path = destination.resolve().joinpath(".catalogue", *components)
+    if path.resolve() != path:
+        raise StoreError(f"Local catalogue path uses a symbolic link: {path}")
+    return path
+
+
+def _check_digest(value: str) -> None:
+    if not isinstance(value, str) or not _SHA256.fullmatch(value):
+        raise StoreError(f"Invalid SHA-256: {value!r}")
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _decode_record(data: dict) -> MaterialRecord:
+    if not isinstance(data["values"], list):
+        raise StoreError("Record values must use a JSON array")
+    values = []
+    for value in data["values"]:
+        conditions = value.get("conditions", [])
+        if not isinstance(conditions, list) or any(
+            not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(item, str) for item in pair)
+            for pair in conditions
+        ):
+            raise StoreError("Property conditions must use an array of name and value pairs")
+        values.append(PropertyValue(**{
+            **value,
+            "source_locator": SourceLocator(**value["source_locator"]),
+            "conditions": tuple(tuple(pair) for pair in conditions),
+        }))
+    return MaterialRecord(
+        identity=RecordIdentity(**data["identity"]),
+        material=data["material"],
+        grade=data.get("grade"),
+        values=tuple(values),
+    )
+
+
+def candidate_path(destination: Path, sha256: str) -> Path:
+    """Return the private file path for exact candidate evidence."""
+    _check_digest(sha256)
+    return _private_path(destination, "candidates", f"{sha256}.json")
+
+
+def _stage(
+    destination: Path, records: tuple[MaterialRecord, ...], diagnostics: tuple[str, ...] = (),
+    manifests: tuple[ArtifactManifest, ...] = (),
+) -> Candidate:
+    data = _json({
+        "version": _VERSION, "records": [asdict(record) for record in records],
+        "diagnostics": diagnostics, "manifests": [asdict(manifest) for manifest in manifests],
+    }).encode("utf-8")
+    sha256 = hashlib.sha256(data).hexdigest()
+    path = candidate_path(destination, sha256)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                if path.read_bytes() != data:
+                    raise StoreError(f"Staged candidate {sha256} has different contents. See {path}.")
+        finally:
+            temporary.unlink(missing_ok=True)
+    return Candidate(sha256, records, diagnostics, manifests)
+
+
+def _verified_manifest(
+    catalogue: Catalogue, destination: Path, source_id: str, resource_id: str, sha256: str,
+) -> ArtifactManifest:
+    resource = catalogue.get_resource(source_id, resource_id)
+    if resource is None:
+        raise StoreError(f"Unknown catalogue resource {source_id}/{resource_id}")
+    manifest = read_manifest(destination=destination, source_id=source_id, resource_id=resource_id, sha256=sha256)
+    if (manifest.release, manifest.publisher_url) != (resource.release, resource.url):
+        raise StoreError(f"Resource {source_id}/{resource_id} SHA-256 {sha256} does not match the catalogue release and URL")
+    return manifest
+
+
+def _resolve_original(
+    catalogue: Catalogue, destination: Path, source_id: str, resources: tuple[str, ...],
+    sha256: str | None, *, selection_flag: str,
+) -> ArtifactManifest:
+    if sha256 is not None:
+        _check_digest(sha256)
+    matches = []
+    rejected = []
+    for resource_id in resources:
+        folder = _private_path(destination, "manifests", source_id, resource_id)
+        paths = sorted(folder.glob("*.json")) if sha256 is None else (folder / f"{sha256}.json",)
+        for path in paths:
+            if not path.exists():
+                continue
+            try:
+                matches.append(_verified_manifest(catalogue, destination, source_id, resource_id, path.stem))
+            except (DownloadError, StoreError) as exc:
+                rejected.append(f"{resource_id}/{path.stem}: {exc}")
+    resources_label = ", ".join(f"{source_id}/{resource}" for resource in resources)
+    if rejected:
+        selection = f" Select a verified manifest with {selection_flag}." if matches else ""
+        raise StoreError(f"Cannot resolve {resources_label}. " + " ".join(rejected) + selection)
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        detail = f" with SHA-256 {sha256}" if sha256 else ""
+        raise StoreError(f"No verified local manifest for {resources_label}{detail}. Register the required original first.")
+    selections = ", ".join(f"{manifest.resource_id}/{manifest.sha256}" for manifest in matches)
+    raise StoreError(f"Multiple local manifests match {resources_label}: {selections}. Select with {selection_flag}.")
+
+
+def extract_candidate(
+    catalogue: Catalogue, destination: Path, *, source_id: str, artifact_sha256: str,
+    resource_id: str | None = None, dependency_sha256: str | None = None,
+) -> Candidate:
+    if source_id not in _ADAPTERS:
+        raise StoreError(f"Source {source_id} has no local extraction adapter")
+    resources, dependency = _ADAPTERS[source_id]
+    if resource_id is not None:
+        if resource_id not in resources:
+            raise StoreError(f"Source {source_id} cannot extract resource {resource_id}. Supported resources: {', '.join(resources)}.")
+        resources = (resource_id,)
+    original = _resolve_original(catalogue, destination, source_id, resources, artifact_sha256, selection_flag="--resource")
+    dependency_resource = catalogue.get_resource(source_id, dependency)
+    if dependency_resource is None or dependency_resource.release != original.release:
+        raise StoreError(f"Resource {source_id}/{dependency} does not share release {original.release!r} with {original.resource_id}")
+    support = _resolve_original(catalogue, destination, source_id, (dependency,), dependency_sha256, selection_flag="--dependency")
+    if source_id == "001":
+        records, diagnostics = extract_hannover(destination=destination, materials=support, measurements=original)
+    else:
+        records, diagnostics = extract_modelica(destination=destination, material=original, base_classes=support)
+    return _stage(destination, records, diagnostics, (original, support))
+
+
+def stage_manual_candidate(
+    destination: Path, source_id: str, file: Path, *, catalogue: Catalogue | None = None,
+) -> Candidate:
+    """Stage one or more MaterialRecord objects and snapshot their registered evidence."""
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+        records = tuple(_decode_record(item) for item in (data if isinstance(data, list) else (data,)))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise StoreError(f"Cannot read manual MaterialRecord JSON {file}: {exc}") from exc
+    if any(record.identity.source_id != source_id for record in records):
+        raise StoreError(f"Manual entries must identify selected source {source_id}")
+    catalogue = catalogue if catalogue is not None else load_catalogue()
+    manifests = {}
+    for record in records:
+        identity = record.identity
+        if not _nonempty(identity.resource_id):
+            continue
+        for value in record.values:
+            try:
+                references = tuple(_evidence_refs(identity, value))
+            except StoreError:
+                # Validation reports malformed locators beside their observations.
+                continue
+            for resource_id, digest, _, _ in references:
+                key = identity.source_id, resource_id, digest
+                if key not in manifests:
+                    try:
+                        manifests[key] = _verified_manifest(catalogue, destination, *key)
+                    except (DownloadError, StoreError):
+                        # Validation reports missing evidence beside its observation.
+                        manifests[key] = None
+    return _stage(destination, records, manifests=tuple(item for item in manifests.values() if item is not None))
+
+
+def read_candidate(destination: Path, sha256: str) -> Candidate:
+    path = candidate_path(destination, sha256)
+    try:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise StoreError(f"Candidate contents do not match SHA-256 {sha256}")
+        payload = json.loads(data)
+        if payload["version"] != _VERSION:
+            raise StoreError(f"Unsupported candidate format version {payload['version']}")
+        return Candidate(
+            sha256, tuple(_decode_record(row) for row in payload["records"]),
+            tuple(payload["diagnostics"]), tuple(ArtifactManifest(**row) for row in payload["manifests"]),
+        )
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise StoreError(f"Cannot read candidate {sha256} at {path}: {exc}") from exc
+
+
+def _nonempty(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _record_key(identity: RecordIdentity) -> tuple[str, str, str, str]:
+    return identity.source_id, identity.release, identity.resource_id, identity.source_record_id
+
+
+def _evidence_refs(
+    identity: RecordIdentity, value: PropertyValue,
+) -> Iterator[tuple[str, str, str | None, str | None]]:
+    locator = value.source_locator
+    if _nonempty(locator.artifact_sha256):
+        yield identity.resource_id, locator.artifact_sha256, locator.filename, locator.url
+    for name, location in value.conditions:
+        resource = _DEPENDENCY_LOCATORS.get((identity.source_id, name))
+        if resource:
+            parts = re.split(r"(?<=[a-f0-9]{64}); ", location) if resource == "materials" else (location,)
+            for part in parts:
+                match = _LOCATOR_DIGEST.fullmatch(part)
+                if match is None:
+                    raise StoreError(f"{name} requires an original filename, source locator and SHA-256.")
+                yield resource, match["digest"], match["filename"], None
+
+
+def _conversion_matches(value: PropertyValue) -> bool:
+    literal = value.original_value.strip()
+    if not _SCALAR.fullmatch(literal) or value.evidence_status == "unavailable":
+        return False
+    original_unit = _UNITS.get(value.original_unit)
+    converted_unit = _UNITS.get(value.normalized_unit)
+    ratio = 1
+    if original_unit and converted_unit and original_unit[0] == converted_unit[0]:
+        ratio = original_unit[1] / converted_unit[1]
+    elif value.original_unit != value.normalized_unit:
+        return False
+    original = float(literal.replace(" ", "").replace("\t", ""))
+    try:
+        expected = original * ratio
+        return math.isfinite(expected) and math.isclose(value.normalized_value, expected, rel_tol=1e-12)
+    except OverflowError:
+        return False
+
+
+def _validate_evidence(
+    identity: RecordIdentity, value: PropertyValue, manifests: dict[tuple[str, str, str], ArtifactManifest],
+) -> Iterator[str]:
+    locator = value.source_locator
+    conditions = dict(value.conditions)
+    if locator.artifact_sha256 is None and any(
+        (identity.source_id, name) in _DEPENDENCY_LOCATORS for name in conditions
+    ):
+        yield "an adapter dependency locator requires a local original SHA-256."
+    if locator.artifact_sha256 is None and not _nonempty(locator.publication_title):
+        yield "manual entries require a publication title."
+    elif locator.artifact_sha256 is not None and not _nonempty(locator.artifact_sha256):
+        yield "a local source locator requires a SHA-256."
+    if (
+        identity.source_id == "002" and identity.resource_id in _ADAPTERS["002"][0]
+        and locator.artifact_sha256 is not None and _nonempty(value.original_unit)
+        and ("Modelica base record" in conditions or value.evidence_status.startswith("library-default"))
+        and "Modelica unit declaration" not in conditions
+    ):
+        yield "a Modelica library unit requires the BaseClasses declaration locator."
+    try:
+        for resource, digest, filename, url in _evidence_refs(identity, value):
+            manifest = manifests.get((identity.source_id, resource, digest))
+            if manifest is None:
+                yield f"no verified staged original for {resource}/{digest}."
+            elif (manifest.release, manifest.original_filename) != (identity.release, filename) or (
+                resource == identity.resource_id and manifest.publisher_url != url
+            ):
+                yield f"property provenance differs from the {resource}/{digest} manifest."
+    except StoreError as exc:
+        yield str(exc)
+
+
+def validate_candidate(catalogue: Catalogue, destination: Path, candidate: Candidate) -> Validation:
+    errors = []
+    findings = list(candidate.diagnostics)
+    if not candidate.records:
+        errors.append("Candidate contains no material records.")
+    manifests = {}
+    for manifest in candidate.manifests:
+        try:
+            current = _verified_manifest(catalogue, destination, manifest.source_id, manifest.resource_id, manifest.sha256)
+            if current != manifest:
+                errors.append(f"Manifest metadata changed for {manifest.resource_id}/{manifest.sha256}.")
+            else:
+                manifests[(current.source_id, current.resource_id, current.sha256)] = current
+        except (DownloadError, StoreError) as exc:
+            errors.append(str(exc))
+    seen = set()
+    for record in candidate.records:
+        identity = record.identity
+        key = _record_key(identity)
+        prefix = "/".join(map(str, key))
+        if not all(map(_nonempty, key)) or not _nonempty(record.material):
+            errors.append(f"{prefix}: record identity and material must be nonempty strings.")
+            continue
+        if key in seen:
+            errors.append(f"{prefix}: duplicate record identity in the candidate.")
+        seen.add(key)
+        source = catalogue.get_source(identity.source_id)
+        resource = catalogue.get_resource(identity.source_id, identity.resource_id)
+        if source is None or resource is None:
+            errors.append(f"{prefix}: source or resource absent from the source directory.")
+        elif identity.release != (resource.release or source.release or "UNKNOWN"):
+            errors.append(f"{prefix}: release differs from the source directory.")
+        if type(identity.revision) is not int or identity.revision != 1:
+            errors.append(f"{prefix}: candidate revision must be 1. The index assigns the reviewed revision.")
+        if record.grade is not None and not _nonempty(record.grade):
+            errors.append(f"{prefix}: grade must be a nonempty string when supplied.")
+        if not record.values:
+            findings.append(f"{prefix}: no property values supplied.")
+        properties_seen = set()
+        for value in record.values:
+            property_label = f"{prefix}/{value.property_id}"
+            locator = value.source_locator
+            if not all(map(_nonempty, (value.property_id, value.property_name, value.evidence_status, locator.location))):
+                errors.append(f"{property_label}: property ID, name, evidence status and exact source locator are required.")
+            fields_valid = all(item is None or isinstance(item, str) for item in (
+                value.original_value, value.original_unit, locator.filename, locator.artifact_sha256,
+                locator.publication_title, locator.url,
+            ))
+            conditions_valid = all(len(pair) == 2 and all(isinstance(item, str) for item in pair)
+                                   for pair in value.conditions)
+            if not fields_valid:
+                errors.append(f"{property_label}: original value, unit and provenance fields must use strings.")
+            if not conditions_valid:
+                errors.append(f"{property_label}: conditions must contain name and value strings.")
+            if fields_valid and conditions_valid and _nonempty(value.evidence_status):
+                errors.extend(f"{property_label}: {error}" for error in _validate_evidence(identity, value, manifests))
+            normalized = value.normalized_value
+            if normalized is not None or value.normalized_unit is not None:
+                if (
+                    type(normalized) not in (int, float) or (type(normalized) is float and not math.isfinite(normalized))
+                    or not _nonempty(value.normalized_unit) or not _nonempty(value.original_unit)
+                    or not _nonempty(value.original_value)
+                ):
+                    errors.append(f"{property_label}: a normalized value requires a finite number, unit and original value and unit.")
+                elif not _conversion_matches(value):
+                    errors.append(f"{property_label}: normalized value does not match the original scalar and supported units.")
+            if not _nonempty(value.original_unit) or not _nonempty(value.original_value):
+                findings.append(f"{property_label}: original value or unit unavailable at {locator.location}.")
+            fingerprint = _json((value.property_id, value.conditions))
+            if fingerprint in properties_seen:
+                findings.append(f"{property_label}: multiple observations share conditions. Review source locators.")
+            properties_seen.add(fingerprint)
+    return Validation(tuple(errors), tuple(findings))
+
+
+@contextmanager
+def _write_lock(destination: Path) -> Iterator[None]:
+    path = _private_path(destination, "records-writer.sqlite3")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Recovery replaces the index file, so writes and recovery lock a separate file.
+    with closing(sqlite3.connect(path, timeout=30)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        yield
+
+
+def _check_database(connection: sqlite3.Connection, schema: str = "main") -> None:
+    version, = connection.execute(f"PRAGMA {schema}.user_version").fetchone()
+    if version != _VERSION:
+        raise StoreError(f"Unsupported local index schema version {version}")
+    if connection.execute(f"PRAGMA {schema}.quick_check").fetchall() != [("ok",)]:
+        raise StoreError("SQLite integrity check failed")
+
+
+def _initialize(connection: sqlite3.Connection, schema: str) -> None:
+    connection.execute(f"""
+        CREATE TABLE {schema}.reviews (
+            sha256 TEXT PRIMARY KEY NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            evidence TEXT NOT NULL,
+            records_sha256 TEXT NOT NULL
+        )
+    """)
+    connection.execute(f"""
+        CREATE TABLE {schema}.records (
+            source_id TEXT NOT NULL,
+            release TEXT NOT NULL,
+            resource_id TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            supersedes INTEGER,
+            candidate_sha256 TEXT NOT NULL REFERENCES reviews(sha256),
+            payload TEXT NOT NULL,
+            payload_sha256 TEXT NOT NULL,
+            PRIMARY KEY (source_id, release, resource_id, record_id, revision),
+            FOREIGN KEY (source_id, release, resource_id, record_id, supersedes)
+                REFERENCES records(source_id, release, resource_id, record_id, revision)
+        )
+    """)
+    connection.execute(f"PRAGMA {schema}.user_version = {_VERSION}")
+
+
+def _open_readonly(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+
+
+def _record_from_row(
+    source: str, release: str, resource: str, record_id: str, revision: int, payload: bytes, digest: bytes,
+) -> MaterialRecord:
+    if hashlib.sha256(payload).hexdigest().encode("ascii") != digest:
+        raise StoreError("Stored record payload SHA-256 differs from its recorded digest")
+    record = _decode_record(json.loads(payload.decode("utf-8")))
+    if record.identity != RecordIdentity(source, release, resource, record_id, revision):
+        raise StoreError("Stored record payload identity differs from its indexed identity")
+    if not _nonempty(record.material) or (record.grade is not None and not _nonempty(record.grade)):
+        raise StoreError("Stored record material or grade is invalid")
+    if any(not _nonempty(value.property_id) or not _nonempty(value.property_name) for value in record.values):
+        raise StoreError("Stored record property name or ID is invalid")
+    return record
+
+
+def _select_records(
+    connection: sqlite3.Connection, *, source_id: str | None = None, resource_id: str | None = None,
+    release: str | None = None, record_id: str | None = None, revision: int | None = None,
+    candidate_sha256: str | None = None, diagnostics: list[str] | None = None,
+) -> tuple[MaterialRecord, ...]:
+    filters = []
+    values = []
+    for field, value in (
+        ("source_id", source_id), ("resource_id", resource_id), ("release", release),
+        ("record_id", record_id), ("revision", revision), ("candidate_sha256", candidate_sha256),
+    ):
+        if value is not None:
+            filters.append(f"current.{field} = ?")
+            values.append(value)
+    if revision is None and candidate_sha256 is None:
+        filters.append("""
+            NOT EXISTS (
+                SELECT 1 FROM records AS newer
+                WHERE newer.source_id = current.source_id AND newer.release = current.release
+                    AND newer.resource_id = current.resource_id AND newer.record_id = current.record_id
+                    AND newer.revision > current.revision
+            )
+        """)
+    where = " WHERE " + " AND ".join(filters) if filters else ""
+    rows = connection.execute(
+        "SELECT source_id, release, resource_id, record_id, revision, CAST(payload AS BLOB),"
+        " CAST(payload_sha256 AS BLOB) FROM records AS current"
+        + where + " ORDER BY source_id, release, resource_id, record_id, revision",
+        values,
+    )
+    records = []
+    for row in rows:
+        try:
+            records.append(_record_from_row(*row))
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            source, source_release, resource, source_record, record_revision = row[:5]
+            message = (
+                f"Source {source}, release {source_release}, resource {resource}, "
+                f"record {source_record}, revision {record_revision} is unavailable. {exc}"
+            )
+            if diagnostics is None:
+                raise StoreError(message) from exc
+            diagnostics.append(message)
+    return tuple(records)
+
+
+def read_record_index(
+    destination: Path | None, *, source_id: str | None = None, resource_id: str | None = None,
+    release: str | None = None, record_id: str | None = None, revision: int | None = None,
+) -> RecordIndex:
+    """Read latest revisions, or an exact revision, without creating or changing files."""
+    if destination is None:
+        return RecordIndex(IndexState.UNINDEXED)
+    try:
+        path = _private_path(destination, _INDEX)
+        try:
+            path.stat()
+        except FileNotFoundError:
+            try:
+                _private_path(destination, _BACKUP).stat()
+            except FileNotFoundError:
+                return RecordIndex(IndexState.UNINDEXED)
+            return RecordIndex(IndexState.UNAVAILABLE)
+        with closing(_open_readonly(path)) as connection:
+            connection.execute("BEGIN")
+            _check_database(connection)
+            diagnostics = []
+            records = _select_records(
+                connection, source_id=source_id, resource_id=resource_id, release=release,
+                record_id=record_id, revision=revision, diagnostics=diagnostics,
+            )
+            source_ids = frozenset(source for source, in connection.execute("SELECT DISTINCT source_id FROM records"))
+        return RecordIndex(IndexState.AVAILABLE, records, source_ids, tuple(diagnostics))
+    except (sqlite3.Error, OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
+        return RecordIndex(IndexState.UNAVAILABLE)
+
+
+def _append_reviews(connection: sqlite3.Connection, candidate: Candidate, reason: str) -> tuple[MaterialRecord, ...]:
+    reviewed = _select_records(connection, candidate_sha256=candidate.sha256)
+    if reviewed:
+        return reviewed
+    evidence = _json({
+        "manifests": [asdict(manifest) for manifest in candidate.manifests],
+        "diagnostics": candidate.diagnostics,
+    })
+    new_records = []
+    rows = []
+    for record in candidate.records:
+        key = _record_key(record.identity)
+        previous, = connection.execute(
+            "SELECT MAX(revision) FROM records WHERE source_id = ? AND release = ? AND resource_id = ? AND record_id = ?",
+            key,
+        ).fetchone()
+        identity = replace(record.identity, revision=(previous or 0) + 1)
+        reviewed_record = replace(record, identity=identity)
+        payload = _json(asdict(reviewed_record))
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        rows.append((*key, identity.revision, previous, candidate.sha256, payload, digest))
+        new_records.append(reviewed_record)
+    membership = _membership_sha256([(*row[:6], row[-1]) for row in rows])
+    review_row = (candidate.sha256, datetime.now(timezone.utc).isoformat(), reason, evidence, membership)
+    for schema in ("main", "recovery"):
+        connection.execute(f"INSERT INTO {schema}.reviews VALUES (?, ?, ?, ?, ?)", review_row)
+        connection.executemany(f"INSERT INTO {schema}.records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    return tuple(new_records)
+
+
+def _membership_sha256(entries: list[tuple]) -> str:
+    return hashlib.sha256(_json(sorted(entries)).encode("utf-8")).hexdigest()
+
+
+def _index_history(connection: sqlite3.Connection, schema: str = "main") -> frozenset[tuple[str, ...]]:
+    reviews = frozenset(connection.execute(f"SELECT * FROM {schema}.reviews"))
+    members: dict[str, list[tuple]] = {review[0]: [] for review in reviews}
+    if connection.execute(f"PRAGMA {schema}.foreign_key_check").fetchone() is not None:
+        raise StoreError(f"The {schema} index has missing review or predecessor rows")
+    rows = connection.execute(f"""
+        SELECT source_id, release, resource_id, record_id, revision, supersedes, candidate_sha256,
+               CAST(payload AS BLOB), CAST(payload_sha256 AS BLOB)
+        FROM {schema}.records
+    """)
+    for row in rows:
+        source, release, resource, record_id, revision, supersedes, candidate_digest, payload, digest = row
+        _record_from_row(source, release, resource, record_id, revision, payload, digest)
+        if supersedes != (revision - 1 or None):
+            raise StoreError(f"Invalid predecessor for {source}/{resource}/{record_id} revision {revision}")
+        members[candidate_digest].append((*row[:6], digest.decode("ascii")))
+    for sha256, _reviewed_at, _reason, _evidence, expected in reviews:
+        if not members[sha256] or _membership_sha256(members[sha256]) != expected:
+            raise StoreError(f"The {schema} index has incomplete or changed record membership for candidate {sha256}")
+    return reviews
+
+
+def _check_recovery_reviews(connection: sqlite3.Connection) -> None:
+    if _index_history(connection, "main") != _index_history(connection, "recovery"):
+        raise StoreError("Primary and recovery indexes contain different review histories")
+
+
+def review_candidate(catalogue: Catalogue, destination: Path, sha256: str, reason: str) -> tuple[MaterialRecord, ...]:
+    if not _nonempty(reason):
+        raise StoreError("Review requires a reason")
+    candidate = read_candidate(destination, sha256)
+    validation = validate_candidate(catalogue, destination, candidate)
+    if validation.errors:
+        raise StoreError("Candidate validation failed:\n" + "\n".join(validation.errors))
+    with _write_lock(destination):
+        path = _private_path(destination, _INDEX)
+        backup = _private_path(destination, _BACKUP)
+        for copy in (path, backup):
+            _settle_journal(copy)
+        primary_established = path.exists() and path.stat().st_size > 0
+        backup_established = backup.exists() and backup.stat().st_size > 0
+        if not primary_established and backup_established:
+            raise StoreError("Primary index unavailable. Run recover-index before reviewing the candidate.")
+        if primary_established and not backup_established:
+            _copy_database(path, backup)
+        try:
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.execute("PRAGMA foreign_keys = ON")
+                connection.execute("ATTACH DATABASE ? AS recovery", (str(backup),))
+                # Both databases participate in SQLite's disk-backed atomic commit.
+                for schema in ("main", "recovery"):
+                    mode, = connection.execute(f"PRAGMA {schema}.journal_mode = DELETE").fetchone()
+                    if mode != "delete":
+                        raise StoreError(f"Cannot set rollback journal mode on {schema} catalogue index")
+                    connection.execute(f"PRAGMA {schema}.synchronous = FULL")
+                connection.execute("BEGIN IMMEDIATE")
+                for schema in ("main", "recovery"):
+                    if primary_established:
+                        _check_database(connection, schema)
+                    else:
+                        _initialize(connection, schema)
+                _check_recovery_reviews(connection)
+                return _append_reviews(connection, candidate, reason)
+        except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise StoreError(f"Catalogue review could not update the index. Retry or run recover-index. {exc}") from exc
+
+
+def _copy_database(source: Path, destination: Path) -> None:
+    with NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        with closing(_open_readonly(source)) as original, closing(sqlite3.connect(temporary)) as copy:
+            original.execute("BEGIN")
+            _check_database(original)
+            original.backup(copy)
+            _check_database(copy)
+            if not _index_history(copy):
+                raise StoreError("No reviewed records to recover")
+        journal = destination.with_name(destination.name + "-journal")
+        if journal.exists():
+            # A corrupt database can leave a journal SQLite cannot replay. Preserve it
+            # separately so it cannot be applied to the restored database.
+            os.replace(journal, temporary.with_name(temporary.name + "-previous-journal"))
+        os.replace(temporary, destination)
+    except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise StoreError(f"Cannot restore catalogue database from {source}: {exc}") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _settle_journal(path: Path) -> None:
+    if not path.with_name(path.name + "-journal").exists():
+        return
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True)) as connection:
+            connection.execute("PRAGMA schema_version").fetchone()
+    except sqlite3.Error:
+        # A corrupt copy remains a recovery target rather than a recovery source.
+        return
+
+
+def _recovery_history(path: Path) -> frozenset[tuple[str, ...]] | None:
+    try:
+        with closing(_open_readonly(path)) as connection:
+            connection.execute("BEGIN")
+            _check_database(connection)
+            return _index_history(connection) or None
+    except (sqlite3.Error, OSError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def recover_record_index(destination: Path) -> Path:
+    """Repair the primary index or refresh its recovery copy from a valid primary."""
+    with _write_lock(destination):
+        path = _private_path(destination, _INDEX)
+        backup = _private_path(destination, _BACKUP)
+        for copy in (path, backup):
+            _settle_journal(copy)
+        primary_history = _recovery_history(path)
+        backup_history = _recovery_history(backup)
+        if primary_history is None and backup_history is None:
+            raise StoreError(f"No valid reviewed index is available at {path} or {backup}")
+        if primary_history is None or backup_history is not None and primary_history < backup_history:
+            _copy_database(backup, path)
+            return path
+        if backup_history is not None and not backup_history <= primary_history:
+            raise StoreError("Primary and recovery indexes have divergent review histories. Both copies were kept.")
+        _copy_database(path, backup)
+        return backup

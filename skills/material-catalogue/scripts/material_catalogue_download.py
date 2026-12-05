@@ -189,7 +189,9 @@ def _atomic_json(path: Path, record: dict) -> bool:
     return True
 
 
-def _original_path(destination: Path, manifest: ArtifactManifest) -> Path:
+def resolve_original_path(destination: Path, manifest: ArtifactManifest) -> Path:
+    """Resolve the stored path without changing its manifest representation."""
+    destination = destination.resolve()
     if not manifest.local_path:
         raise DownloadError("Catalogue manifest does not record an original path")
     path = Path(manifest.local_path)
@@ -208,7 +210,7 @@ def _load_manifest(path: Path, destination: Path, source_id: str, resource_id: s
             raise DownloadError(f"Manifest identity does not match {source_id}/{resource_id}/{sha256}")
         if pending and manifest.local_path == "":
             return manifest
-        original = _original_path(destination, manifest)
+        original = resolve_original_path(destination, manifest)
         if _inspect_file(original) != (sha256, manifest.size_bytes):
             raise DownloadError(f"Original SHA-256 or size differs from the manifest: {original}")
     except (OSError, TypeError, ValueError) as exc:
@@ -272,7 +274,7 @@ def _record_release(destination: Path, manifest: ArtifactManifest) -> str | None
 
 def _manifest_result(destination: Path, manifest: ArtifactManifest, path: Path,
                      observed: ArtifactManifest, message: str | None = None) -> AcquisitionResult:
-    original = _original_path(destination, manifest)
+    original = resolve_original_path(destination, manifest)
     conflict = manifest.conflict
     if manifest.release == observed.release:
         if observed.conflict and observed.conflict != conflict:
@@ -327,7 +329,7 @@ def _finish(destination: Path, temp: Path, observed: ArtifactManifest,
 
     filename_message = None
     if manifest.local_path:
-        original = _original_path(destination, manifest)
+        original = resolve_original_path(destination, manifest)
     elif existing is not None:
         original = existing
     else:

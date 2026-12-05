@@ -103,11 +103,14 @@ Some of these are specialized tools for particular geometries. I still have work
 
 1. [ocs_document_cleanup.py](../scripts/ocs_document_cleanup.py) — closes the active owned document after matching its saved-file hash, persistence receipt and geometry revision; checks that unrelated documents retain their paths and dirty states. [Cleanup procedure](../skills/cad-ocs-engineering/references/document-cleanup.md).
 
-## Material catalogue lookup and acquisition
+## Material catalogue lookup, acquisition and review
 
 1. [material_catalogue.py](../skills/material-catalogue/scripts/material_catalogue.py) — searches local source metadata by material, grade, property, source or publisher. [Source lookup procedure](../skills/material-catalogue/SKILL.md).
 2. [material_catalogue_download.py](../skills/material-catalogue/scripts/material_catalogue_download.py) — verifies original files and writes artifact manifests and release observations. [Local registration procedure](../skills/material-catalogue/SKILL.md#register-a-local-original).
-3. [material_catalogue_cli.py](../skills/material-catalogue/scripts/material_catalogue_cli.py) — downloads one selected direct resource or registers one local original. [Standalone command](../skills/material-catalogue/references/material-source-download.md).
+3. [material_catalogue_cli.py](../skills/material-catalogue/scripts/material_catalogue_cli.py) — acquires originals and runs local extraction, validation, review, search and recovery. [Standalone download](../skills/material-catalogue/references/material-source-download.md) and [local catalogue procedure](../skills/material-catalogue/SKILL.md#compile-and-review-local-records).
+4. [material_catalogue_store.py](../skills/material-catalogue/scripts/material_catalogue_store.py) — stages source evidence, validates property values and stores reviewed record revisions.
+5. [hannover.py](../skills/material-catalogue/scripts/material_catalogue_adapters/hannover.py) — extracts broadband and spectral BRDF observations and their angular conditions from registered Hannover CSV files.
+6. [modelica.py](../skills/material-catalogue/scripts/material_catalogue_adapters/modelica.py) — extracts thermal conductivity, density and specific heat capacity from registered Modelica solids and soil records and their BaseClasses unit declarations.
 
 ## Installed packages and maintenance
 

@@ -1,6 +1,6 @@
 ---
 name: material-catalogue
-description: Find material data sources for CAD materials by material, grade or property. Read publisher, release, resource location and licence evidence from the bundled source directory. Register material source files already present locally.
+description: Find material data sources for CAD materials by material, grade or property. Read publisher, release, resource location and licence evidence. Compile, search and correct reviewed local material records from registered originals.
 ---
 
 # Find material data sources
@@ -47,3 +47,30 @@ description: Find material data sources for CAD materials by material, grade or 
    ```
 
 3. Report the source ID, resource ID, release, original filename, saved path, SHA-256, registration status and manifest path when returned. A `conflict` result preserves the conflicting bytes or release observation. For `unregistered`, correct the reported file or directory error and repeat registration with the returned saved path and the same destination.
+
+## Compile and review local records
+
+1. Use the same fixed catalogue directory used for acquisition or registration. For source `001`, use the SHA-256 of `brdf-am15g` or `brdf-spectral` and the registered `materials` CSV. For source `002`, use the SHA-256 of `solids` or `soil` and the registered `base-classes` file. Use `--resource ID` to resolve an ambiguous original and `--dependency SHA256` to select among registered dependency files for that release.
+2. Run the [local commands](scripts/material_catalogue_cli.py) with Python 3.12 from the installed skill directory. Set `CATALOGUE_DIRECTORY`, `SOURCE_ID` and `ORIGINAL_SHA256` from the selected local registration. Extraction stages a candidate JSON file and reports its SHA-256. Validation checks the candidate and reports errors and findings.
+
+   ```sh
+   python3 -B scripts/material_catalogue_cli.py extract --destination "$CATALOGUE_DIRECTORY" \
+     --source "$SOURCE_ID" --artifact "$ORIGINAL_SHA256"
+   python3 -B scripts/material_catalogue_cli.py validate --destination "$CATALOGUE_DIRECTORY" \
+     --candidate "$CANDIDATE_SHA256"
+   ```
+
+3. Check each observation against its original source. Compare material, grade, property, literal and unit, converted value and unit, conditions, evidence status and exact source locator. For local originals, check the registered filename, digest and publisher URL. Inspect any dependency locator, publication reference, repeated condition or source conflict. Keep unavailable values and the source directory’s licence findings as recorded.
+4. Run `review --destination DIRECTORY --candidate SHA256 --reason TEXT` when review of that candidate is authorized. The index records the accepted candidate, reason and record revision together under `.catalogue/`.
+
+## Search and inspect reviewed records
+
+1. Run `find-materials QUERY --destination DIRECTORY`. Add `--material`, `--grade`, `--property`, `--source`, `--publisher` or `--format` as needed. A source may appear without reviewed records.
+2. Run `inspect-values --destination DIRECTORY --source ID --record RECORD` to display original and converted quantities, source evidence and conditions. Add `--release`, `--resource`, `--revision` or `--property` to select the required observations. The default revision is the latest reviewed revision for each record identity.
+
+## Add sourced values and correct records
+
+1. Copy the full record object from the candidate JSON into a separate JSON file, or supply a record object or an array of record objects in the same format. For a correction, keep the source ID, release, resource ID and source record ID. Set its candidate revision to `1`. The index assigns the next reviewed revision.
+2. Include unchanged observations and preserve the original literal, unit and locator for each observation. Provide an exact source locator for each addition or correction. Use the registered filename, SHA-256 and publisher URL for local originals, and retain dependency locators such as the Modelica unit declaration. For publication evidence, give the publication title and exact location.
+3. For a scalar conversion, give the original value and unit and the converted value and unit. For example, enter `"original_value": "0.840"`, `"original_unit": "kJ/(kg·K)"`, `"normalized_value": 840` and `"normalized_unit": "J/(kg·K)"` for a source value of 0.840 kJ/(kg·K). Keep source arrays and unsupported expressions as source evidence without generating a scalar conversion.
+4. Run `extract --destination DIRECTORY --source ID --manual FILE`, then validate and review the new candidate with the correction or addition reason. Use `inspect-values --revision N` to retrieve a prior revision. The original source files and their manifests stay in the fixed catalogue directory.

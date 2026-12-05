@@ -17,10 +17,12 @@ FORMAT = 'cad-format-translator'
 MATERIAL_CATALOGUE = 'material-catalogue'
 MATERIAL_CATALOGUE_MODULES = (
     'scripts/material_catalogue.py', 'scripts/material_catalogue_download.py',
-    'scripts/material_catalogue_cli.py',
+    'scripts/material_catalogue_cli.py', 'scripts/material_catalogue_store.py',
+    'scripts/material_catalogue_adapters/hannover.py', 'scripts/material_catalogue_adapters/modelica.py',
 )
 MATERIAL_CATALOGUE_ASSETS = (
     'SKILL.md', 'NOTICE.md', *MATERIAL_CATALOGUE_MODULES,
+    'scripts/material_catalogue_adapters/__init__.py',
     'references/materials-catalogue-sources.md', 'references/material-source-download.md',
 )
 INDEPENDENT_SKILLS = (TRANSLATOR, FORMAT, 'cad-opencv-setup', MATERIAL_CATALOGUE)

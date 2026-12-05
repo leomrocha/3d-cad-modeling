@@ -118,12 +118,27 @@ class IndependentSkills(unittest.TestCase):
                     self.assertEqual(result['dependencies'], {})
                     self.assertEqual(result['imported_modules'], [
                         'material_catalogue', 'material_catalogue_cli', 'material_catalogue_download',
+                        'material_catalogue_store',
                     ])
+                    imports = self.run_python(name, """import importlib, json
+from pathlib import Path
+scripts = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(scripts.parent))
+for prefix in ('', 'scripts.'):
+    for name in ('material_catalogue_store', 'material_catalogue_adapters',
+                 'material_catalogue_adapters.hannover', 'material_catalogue_adapters.modelica'):
+        module = importlib.import_module(prefix + name)
+        assert Path(module.__file__).resolve().is_relative_to(scripts), module.__file__
+print(json.dumps({'result': 'PASS'}))
+""")
+                    self.assertEqual(imports, {'result': 'PASS'})
                     entry = package / 'scripts/material_catalogue_cli.py'
                     process = subprocess.run([str(self.python), '-E', '-s', '-B', str(entry), '--help'],
                                              cwd=self.base, env=self.env, text=True, capture_output=True)
                     self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
-                    self.assertIn('{fetch,register}', process.stdout)
+                    for command in ('fetch', 'register', 'extract', 'validate', 'review', 'find-materials',
+                                    'inspect-values', 'recover-index'):
+                        self.assertRegex(process.stdout, rf'(?m)^    {command}\s')
                     self.results['skills'][name]['command_help_entries'] = [entry.stem]
                     continue
                 entries = ['source_intake', 'part_index', 'component_records'] if name == 'cad-source-intake' else \
@@ -203,10 +218,16 @@ def command(*args):
 
 class FixtureResponse(io.BytesIO):
     status = 200
-    headers = Message()
+
+    def __init__(self, data, url):
+        super().__init__(data)
+        self.url = url
+        self.headers = Message()
+        self.headers['Content-Length'] = str(len(data))
+        self.headers['Content-Type'] = 'text/csv'
 
     def geturl(self):
-        return direct.url
+        return self.url
 
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
@@ -232,9 +253,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert local.acquisition == 'registered'
     assert local.original_filename == original.name
 
-    response = FixtureResponse(payload)
-    response.headers['Content-Length'] = str(len(payload))
-    response.headers['Content-Type'] = 'text/csv'
+    response = FixtureResponse(payload, direct.url)
     with patch('material_catalogue_download.build_opener') as opener:
         send = opener.return_value.open
         send.return_value = response
@@ -254,10 +273,60 @@ with tempfile.TemporaryDirectory() as folder:
     assert (destination / downloaded.local_path).read_bytes() == payload
     assert sha256 in output
     assert set(p.name for p in (destination / '.catalogue' / 'manifests').iterdir()) == {'003', '005'}
-print(json.dumps({'result': 'PASS', 'local_registration': True, 'standalone_fetch': True}))
+
+    metadata = catalogue.get_resource("001", "materials")
+    readings = catalogue.get_resource("001", "brdf-am15g")
+    supplied = root / 'supplied-materials.csv'
+    # Pad the synthetic CSVs with blank lines to match the pinned byte counts.
+    supplied.write_bytes(b'material_name,category,description,measurement_date\\n'
+                         b'synthetic_tile,roof,Ceramic fixture,2026-01-15\\n'.ljust(metadata.size_bytes, b'\\n'))
+    assert supplied.stat().st_size == metadata.size_bytes
+    data = (b'material_name,theta_in,phi_in,theta_out,phi_out,brdf\\n'
+            b'synthetic_tile,0,0,9,180,0.0412\\n').ljust(readings.size_bytes, b'\\n')
+    local = ('--destination', destination)
+    with patch('material_catalogue_download.build_opener', side_effect=AssertionError('network opened')):
+        status, _ = command('register', '--source', '001', '--resource', metadata.id, '--release', '1.0',
+                            '--file', supplied, *local)
+    assert status == 0
+    with patch('material_catalogue_download.build_opener') as opener:
+        opener.return_value.open.return_value = FixtureResponse(data, readings.url)
+        status, _ = command('fetch', '--source', '001', '--resource', readings.id, '--release', '1.0', *local)
+        opener.return_value.open.assert_called_once()
+    assert status == 0
+    digest = hashlib.sha256(data).hexdigest()
+    registered_manifest = read_manifest(destination=destination, source_id='001', resource_id=metadata.id,
+                                        sha256=hashlib.sha256(supplied.read_bytes()).hexdigest())
+    downloaded_manifest = read_manifest(destination=destination, source_id='001', resource_id=readings.id, sha256=digest)
+    assert not Path(downloaded_manifest.local_path).is_absolute()
+    assert downloaded_manifest.acquisition == 'downloaded'
+    assert registered_manifest.acquisition == 'registered'
+    def originals():
+        return {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in
+                (supplied, destination / registered_manifest.local_path, destination / downloaded_manifest.local_path,
+                 *list((destination / '.catalogue' / 'manifests').rglob('*.json')))}
+
+    before = originals()
+    with patch('material_catalogue_download.build_opener', side_effect=AssertionError('network opened')):
+        status, output = command('extract', '--source', '001', '--artifact', digest, *local)
+        assert status == 0, output
+        candidate = output.splitlines()[0].split()[-1]
+        status, output = command('validate', '--candidate', candidate, *local)
+        assert status == 0 and 'Validation status: passed' in output, output
+        status, output = command('review', '--candidate', candidate, '--reason', 'Checked synthetic CSV', *local)
+        assert status == 0 and 'Indexed material records: 1' in output, output
+        status, output = command('find-materials', 'synthetic tile', '--property', 'BRDF', *local)
+        assert status == 0 and 'Record synthetic_tile | Revision 1' in output, output
+        status, output = command('inspect-values', '--source', '001', '--record', 'synthetic_tile',
+                                 '--resource', 'brdf-am15g', '--revision', '1', *local)
+        assert status == 0 and 'Original value: 0.0412' in output and 'Original unit: sr⁻¹' in output, output
+        assert 'Normalized value: 0.0412 sr⁻¹' in output and 'phi_out (°): 180' in output, output
+        assert f'Original SHA-256: {digest}' in output and 'Source locator: line 2' in output, output
+        assert registered_manifest.sha256 in output
+    assert originals() == before
+print(json.dumps({'result': 'PASS', 'local_registration': True, 'standalone_fetch': True, 'local_review': True}))
 """
         result = self.run_python('material-catalogue', code)
-        self.assertEqual(result, {'result': 'PASS', 'local_registration': True, 'standalone_fetch': True})
+        self.assertEqual(result, {'result': 'PASS', 'local_registration': True, 'standalone_fetch': True, 'local_review': True})
         self.results['skills']['material-catalogue']['source_acquisition'] = result
 
     def test_source_intake_fixture(self):
