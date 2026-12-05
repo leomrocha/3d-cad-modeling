@@ -10,7 +10,7 @@
 
 5. [CAD format translator](cad-format-translator/SKILL.md) — convert model files, generate geometry or translate editable source. [Blender exchange, conversion routes and verification](cad-format-translator/references/conversion.md).
 
-6. [Material catalogue](material-catalogue/SKILL.md) — searches source metadata, registers originals, and compiles, searches and corrects reviewed local records. [Standalone material source download](material-catalogue/references/material-source-download.md).
+6. [Material catalogue](material-catalogue/SKILL.md) — searches source metadata, registers originals, and compiles, searches and corrects reviewed local records. [Identify material candidates from pictures, records or details](material-catalogue/SKILL.md#identify-material-candidates-from-source-evidence). [Standalone material source download](material-catalogue/references/material-source-download.md).
 
 7. [Assign a reviewed material to a DXF solid](cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-to-a-dxf-solid) — selects an exact reviewed catalogue entry and saves the assignment on one modelspace DXF solid in a new drawing.
 

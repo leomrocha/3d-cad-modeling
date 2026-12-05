@@ -1,6 +1,6 @@
 ---
 name: material-catalogue
-description: Find material data sources for CAD materials by material, grade or property. Read publisher, release, resource location and licence evidence. Compile, search and correct reviewed local material records from registered originals.
+description: Find material data sources for CAD materials by material, grade or property. Read publisher, release, resource location and licence evidence. Compile, search and correct reviewed local material records from registered originals. Identify material candidates from pictures, historical records or construction details for user review.
 ---
 
 # Find material data sources
@@ -68,6 +68,17 @@ description: Find material data sources for CAD materials by material, grade or 
 
 1. Run `find-materials QUERY --destination DIRECTORY`. Add `--material`, `--grade`, `--property`, `--source`, `--publisher` or `--format` as needed. A source may appear without reviewed records.
 2. Run `inspect-values --destination DIRECTORY --source ID --record RECORD` to display original and converted quantities, source evidence and conditions. Add `--release`, `--resource`, `--revision` or `--property` to select the required observations. The default revision is the latest reviewed revision for each record identity.
+
+## Identify material candidates from source evidence
+
+1. Identify the target object, element, surface or layer. Use any supplied pictures, historical records or construction details, separately or together. Reuse an existing source-intake revision when it identifies the supplied originals.
+2. Read the source and record the observation with a locator.
+   - **Picture.** Open the original pixels using the available image viewer or source-bound image inspection. Cite the picture and the visible side and region. Describe the visible feature or transcribe the marking. Attribute captions, filenames, metadata and supplied descriptions to their text sources. Limit the inference to the photographed surface and what the feature supports. A finish can cover a different substrate, and colour or texture alone can leave a material family or grade unresolved.
+   - **Historical record.** Read the relevant page or entry. Cite the document and page, entry or line, and quote the material statement. Include any stated date and object or location reference that ties the statement to the target.
+   - **Construction detail.** Read the drawing, specification or schedule using the available document or drawing inspection. Trace the callout to the target element or layer. Cite the sheet, detail, row or callout and quote the designation. Include the layer position, reference side, and stated thickness and unit when relevant.
+3. Use material names, designations or other supported search terms from the observations in `find-materials QUERY --destination DIRECTORY`, with the filters above where useful. Use the job's selected local catalogue throughout. Source-directory matches identify data sources. Candidate matches come from reviewed records in the local index. Open each evidence-supported result with `inspect-values --destination DIRECTORY --source SOURCE_ID --resource RESOURCE_ID --release RELEASE --record ENTRY_ID --revision REVISION` using the identity returned by the search. Check how the designation, feature or property supports that entry. When a property comparison helps distinguish candidates, cite the catalogue property's source locator, units and relevant conditions.
+4. Present each plausible candidate for user review. Give the target, material name, grade where recorded, catalogue source title, release, source ID, resource ID, entry ID and reviewed revision. Give each supporting observation and its source locator, then explain the link to the entry. Label any catalogue property values separately from the source observations. Keep different plausible records visible. Reconcile clues by target, layer and date. For a conflict that still affects the same target, show each attributed statement and the candidate it supports. When a supplied source is unreadable or inaccessible, identify the affected evidence and use the sources you can inspect. If an observation supports only a family or yields no reviewed candidate, state what the observation supports and where the match stops.
+5. Return the candidates for the user's choice. Material assignment is a separate operation using the reviewed identity the user selects.
 
 ## Select a reviewed record for DXF assignment
 
