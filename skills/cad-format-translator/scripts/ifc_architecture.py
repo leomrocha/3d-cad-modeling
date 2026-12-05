@@ -129,13 +129,18 @@ def classify_file(source, target):
         raise ValueError("Provide an IFC output path in an existing directory")
     if target.exists() or target.is_symlink() or source.resolve() == target.resolve():
         raise ValueError("Provide a new, distinct IFC output path")
-    model = ifcopenshell.open(str(source))
-    unresolved = classify(model)
-    with TemporaryDirectory(prefix=".ifc-storeys-", dir=target.parent) as stage:
-        derivative = Path(stage) / "classified.ifc"
-        model.write(str(derivative))
-        os.link(derivative, target)
-    return unresolved
+    try:
+        model = ifcopenshell.open(str(source))
+    except ifcopenshell.Error as error:
+        read_error = str(error)
+    else:
+        unresolved = classify(model)
+        with TemporaryDirectory(prefix=".ifc-storeys-", dir=target.parent) as stage:
+            derivative = Path(stage) / "classified.ifc"
+            model.write(str(derivative))
+            os.link(derivative, target)
+        return unresolved
+    raise ValueError(f"Cannot read IFC: {read_error}")
 
 
 def main(argv=None):

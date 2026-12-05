@@ -8,7 +8,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "80147c987fb103d9c4bf409d6cd0a71254796293739bbb3ac70811207271d970"
+      "sha256": "8d06442930e50a1ed8e456dd8dd982a60c01855f0f8c4572ae76a0a1e163b8cc"
     },
     "fixtures/inventory.json": {
       "source": "fixtures/inventory.json",
@@ -60,7 +60,7 @@
     },
     "scripts/ifc_architecture.py": {
       "source": "scripts/ifc_architecture.py",
-      "sha256": "863780ee6bfdd34f94b79a3c36aec4baf5c8d5982c20ebcdddde41f753bebb6d"
+      "sha256": "9e7ad8ae33e74544dcdaa154b47db61147e0c97bcd6864f2192307beb4a26d68"
     },
     "scripts/ifc_dxf.py": {
       "source": "scripts/ifc_dxf.py",

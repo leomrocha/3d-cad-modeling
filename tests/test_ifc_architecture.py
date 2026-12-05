@@ -1,11 +1,13 @@
 """Verify storey classification using controlled native IFC fixtures."""
 
+from contextlib import redirect_stderr
 import importlib.util
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from format_translation.ifc_architecture import classify, classify_file
+from format_translation.ifc_architecture import classify, classify_file, main
 
 
 @unittest.skipUnless(importlib.util.find_spec("ifcopenshell"), "requires local IfcOpenShell")
@@ -131,19 +133,24 @@ class IFCArchitectureTests(unittest.TestCase):
     def test_mapped_occurrence_wrappers_get_layers_without_changing_shared_map(self):
         from ifcopenshell.api import run
         from ifcopenshell.util.element import get_layers
+        from ifcopenshell.validate import json_logger, validate
 
         model, body, _, levels, _ = self.building()
-        _, shared = self.product(model, body)
+        shared = run("geometry.add_wall_representation", model, context=body,
+                     length=3.0, height=2.0, thickness=0.15)
         wall_type = run("root.create_entity", model, ifc_class="IfcWallType", name="Wall type")
         run("geometry.assign_representation", model, product=wall_type, representation=shared)
         walls = []
         for level in levels:
             wall = run("root.create_entity", model, ifc_class="IfcWall")
             run("spatial.assign_container", model, products=[wall], relating_structure=level)
-            representation = run("geometry.map_representation", model, representation=shared)
-            run("geometry.assign_representation", model, product=wall, representation=representation)
+            run("type.assign_type", model, related_objects=[wall], relating_type=wall_type)
+            run("geometry.edit_object_placement", model, product=wall)
             walls.append(wall)
         classify(model)
+        logger = json_logger()
+        validate(model, logger, express_rules=True)
+        self.assertEqual(logger.statements, [])
         self.assertFalse(shared.LayerAssignments)
         for wall, level in zip(walls, levels, strict=True):
             layer, = get_layers(model, wall)
@@ -160,6 +167,24 @@ class IFCArchitectureTests(unittest.TestCase):
                     classify_file(source, path)
             self.assertEqual(source.read_text(), "source")
             self.assertEqual(target.read_text(), "existing output")
+
+    def test_cli_reports_provider_open_errors_without_an_output(self):
+        model, _, _, _, _ = self.building()
+        bad_inputs = ("not IFC", model.to_string().replace("FILE_SCHEMA(('IFC4'))", "FILE_SCHEMA(('IFCUNKNOWN'))"))
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "source.ifc"
+            target = Path(directory) / "classified.ifc"
+            for content in bad_inputs:
+                with self.subTest(header=content[:100]):
+                    source.write_text(content)
+                    stderr = StringIO()
+                    with redirect_stderr(stderr), self.assertRaises(SystemExit) as result:
+                        main([str(source), str(target)])
+                    self.assertEqual(result.exception.code, 2)
+                    self.assertTrue(stderr.getvalue().splitlines()[-1].startswith("Cannot read IFC:"))
+                    self.assertNotIn("ifc_architecture.py", stderr.getvalue())
+                    self.assertFalse(target.exists())
+                    self.assertEqual(source.read_text(), content)
 
 
 if __name__ == "__main__":
