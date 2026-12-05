@@ -14,9 +14,15 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 TRANSLATOR = 'cad-mcp-translator'
 FORMAT = 'cad-format-translator'
+MATERIAL_CATALOGUE = 'material-catalogue'
+MATERIAL_CATALOGUE_ASSETS = (
+    'SKILL.md', 'NOTICE.md', 'scripts/material_catalogue.py',
+    'references/materials-catalogue-sources.md',
+)
+INDEPENDENT_SKILLS = (TRANSLATOR, FORMAT, 'cad-opencv-setup', MATERIAL_CATALOGUE)
 FORMAT_MODULES = ('blend_exchange.py', 'convert.py', 'routes.py', 'scad_source.py')
 FORMAT_ASSETS = ('SKILL.md', 'references/conversion.md', 'fixtures/plate.scad', 'fixtures/inventory.json')
-SKILLS = ('cad-ocs-engineering', 'cad-drawing-inspection', 'cad-source-intake', TRANSLATOR, FORMAT, 'cad-opencv-setup')
+SKILLS = ('cad-ocs-engineering', 'cad-drawing-inspection', 'cad-source-intake', *INDEPENDENT_SKILLS)
 TRANSLATOR_MODULES = ('translator.py', 'state.py', 'bore_check.py', 'package_check.py')
 TRANSLATOR_ASSETS = (
     'SKILL.md', 'references/operations.md', 'references/contributing.md',
@@ -51,6 +57,8 @@ def check_registrations():
     required = {ROOT / relative for relative in source_paths() if Path(relative).name != '__init__.py'}
     required.update(ROOT / 'translator' / name for name in TRANSLATOR_MODULES)
     required.update(ROOT / 'format_translation' / name for name in FORMAT_MODULES)
+    material_catalogue = ROOT / 'skills' / MATERIAL_CATALOGUE
+    required.add(material_catalogue / 'scripts/material_catalogue.py')
     for path in required:
         if path.resolve() not in tools:
             failures.append('Tool catalogue entry missing: ' + str(path.relative_to(ROOT)))
@@ -60,6 +68,7 @@ def check_registrations():
     references.update(ROOT / 'skills' / TRANSLATOR / asset for asset in TRANSLATOR_ASSETS
                       if asset.startswith('references/'))
     references.add(ROOT / 'skills' / FORMAT / 'references/conversion.md')
+    references.add(material_catalogue / 'SKILL.md')
     for path in references:
         if path not in procedures:
             failures.append('Skill procedure index entry missing: ' + str(path.relative_to(ROOT)))
@@ -131,6 +140,8 @@ def dependency_closure(seeds, paths, committed=False):
 def inputs(name, committed=False):
     if name not in SKILLS:
         raise ValueError('Unknown skill package: ' + name)
+    if name == MATERIAL_CATALOGUE:
+        return ['scripts/package_check.py']
     paths = source_paths(committed)
     common = [*AVAILABILITY, 'scripts/component_records.py', 'scripts/part_index.py', 'scripts/package_check.py']
     availability = dependency_closure(AVAILABILITY, paths, committed)
@@ -156,27 +167,30 @@ def source_bytes(relative, committed=False):
 
 
 def independent_expected(name, committed):
-    """The translator owns a separate, closed distribution and has no CAD dependencies."""
+    """Build a closed distribution from an independent skill's selected assets."""
     package = Path('skills') / name
     assets = TRANSLATOR_ASSETS if name == TRANSLATOR else FORMAT_ASSETS
     if name == 'cad-opencv-setup':
         assets = ('SKILL.md', 'scripts/opencv_env.py')
+    if name == MATERIAL_CATALOGUE:
+        assets = MATERIAL_CATALOGUE_ASSETS
     sources = {asset: (package / asset).as_posix() for asset in assets}
     sources.update({'scripts/' + Path(path).name: path for path in inputs(name, committed)})
     sources['LICENSE'] = 'LICENSE'
-    sources[ROUTE_REFERENCE] = ROUTE_SOURCE
+    if name != MATERIAL_CATALOGUE:
+        sources[ROUTE_REFERENCE] = ROUTE_SOURCE
     result = {}
     for dest, source in sources.items():
         if not committed and (not (ROOT / source).is_file() or
                               (ROOT / source).resolve() != ROOT.resolve() / source):
-            raise ValueError('Missing or redirected translator source: ' + source)
+            raise ValueError('Missing or redirected source for ' + name + ': ' + source)
         result[dest] = source_bytes(source, committed)
     result['requirements.txt'] = b'# Python 3.12 standard library only.\n'
     return with_manifest(name, result)
 
 
 def expected(name, committed=False):
-    if name in (TRANSLATOR, FORMAT, 'cad-opencv-setup'):
+    if name in INDEPENDENT_SKILLS:
         return independent_expected(name, committed)
     files = {str(Path(p).relative_to('scripts')): p for p in inputs(name, committed)}
     result = {'scripts/' + target: source_bytes(source, committed) for target, source in files.items()}
@@ -214,17 +228,17 @@ def build(check=False, committed=False):
     for name in SKILLS:
         target = ROOT / 'skills' / name
         files = expected(name, committed)
-        if name in (TRANSLATOR, FORMAT, 'cad-opencv-setup'):
+        if name in INDEPENDENT_SKILLS:
             for path in target.rglob('*'):
                 if path.is_symlink():
-                    raise ValueError('Redirected translator asset: ' + str(path.relative_to(target)))
+                    raise ValueError('Redirected asset for ' + name + ': ' + str(path.relative_to(target)))
                 if path.is_dir():
                     continue
                 relative = path.relative_to(target)
                 if relative.parts[:2] == ('scripts', '__pycache__') and path.suffix == '.pyc':
                     continue
                 if relative.as_posix() not in files:
-                    raise ValueError('Unregistered translator asset: ' + str(path.relative_to(target)))
+                    raise ValueError('Unregistered asset for ' + name + ': ' + str(path.relative_to(target)))
         old = target / 'package-manifest.json'
         previous = json.loads(old.read_text())['files'] if old.exists() else {}
         for relative in set(previous) | set(files):

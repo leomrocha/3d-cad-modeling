@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 import venv
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = ('cad-ocs-engineering', 'cad-drawing-inspection', 'cad-source-intake')
+NAMES = ('cad-ocs-engineering', 'cad-drawing-inspection', 'cad-source-intake', 'material-catalogue')
 
 
 @unittest.skipUnless(os.environ.get('SKILLS_CLI_ROOT') and os.environ.get('NATIVE_READER_ROOT'),
@@ -114,6 +114,10 @@ class IndependentSkills(unittest.TestCase):
                     self.assertIn('## Establish the modeling contract', main)
                     self.assertIn('### Execute and improve component jobs', main)
                     self.results['skills'][name]['full_original_and_component_instructions'] = 'PASS'
+                if name == 'material-catalogue':
+                    self.assertEqual(result['dependencies'], {})
+                    self.assertEqual(result['imported_modules'], ['material_catalogue'])
+                    continue
                 entries = ['source_intake', 'part_index', 'component_records'] if name == 'cad-source-intake' else \
                           ['dxf_inspect', 'part_index', 'component_records'] if name == 'cad-drawing-inspection' else \
                           ['envelope_job_runner', 'rounded_tube', 'model_inventory', 'retained_artifacts', 'ocs_control', 'check_contract']
@@ -148,6 +152,23 @@ assert all(callable(f) for f in [shell_components, finite_solid_contact, prepare
 print(json.dumps({'result': 'PASS'}))"""
         result = self.run_python('cad-ocs-engineering', code)
         self.assertEqual(result, {'result': 'PASS'})
+
+    def test_material_catalogue_search_from_installed_package(self):
+        code = """import json
+from material_catalogue import IndexState, load_catalogue
+
+catalogue = load_catalogue()
+assert len(catalogue.sources) == 48
+result = catalogue.search(material="roofing tiles", grade="Creaton Visio", property="BRDF")
+assert [match.source.id for match in result.sources] == ["001"]
+assert result.sources[0].index_state == IndexState.UNINDEXED
+assert result.index_state == IndexState.UNINDEXED
+assert result.records == ()
+print(json.dumps({"result": "PASS", "sources": len(catalogue.sources), "index_state": result.index_state}))
+"""
+        result = self.run_python('material-catalogue', code)
+        self.assertEqual(result, {'result': 'PASS', 'sources': 48, 'index_state': 'unindexed'})
+        self.results['skills']['material-catalogue']['source_lookup'] = result
 
     def test_source_intake_fixture(self):
         code = '''import hashlib,json,tempfile

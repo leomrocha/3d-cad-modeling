@@ -1,0 +1,34 @@
+{
+  "skill": "material-catalogue",
+  "generated_by": "self-contained skill distribution",
+  "files": {
+    "LICENSE": {
+      "source": "LICENSE",
+      "sha256": "0fdb775e00e6fdde23984b4f1184cd13c34135caac1e714ad489141c239704bc"
+    },
+    "NOTICE.md": {
+      "source": "NOTICE.md",
+      "sha256": "55ba659108c1f8cc7db9539ddfc63a2df0c56dbb848b77c3b4a01b747169880e"
+    },
+    "SKILL.md": {
+      "source": "SKILL.md",
+      "sha256": "5c3cd0801e8d7f0c4b251048a97a664e3891394d9f4dd850c2c80cf759fe571c"
+    },
+    "references/materials-catalogue-sources.md": {
+      "source": "references/materials-catalogue-sources.md",
+      "sha256": "be48cac1fa3d48d38612fac0cd3ea05cf49f7262797b11e0e45eb699a4a3e181"
+    },
+    "requirements.txt": {
+      "source": "requirements.txt",
+      "sha256": "044d7700193a0027f884a68de63a30560c26809e8a70572e7b4d1d99b750fbd8"
+    },
+    "scripts/material_catalogue.py": {
+      "source": "scripts/material_catalogue.py",
+      "sha256": "c7fcdc15272ba4bfb218a4550f7b94a784fab83b81c62cf1b83342c9ee94ab8c"
+    },
+    "scripts/package_check.py": {
+      "source": "scripts/package_check.py",
+      "sha256": "ee353ceefa62bd1939a64ebd3bdffb52294137488610a6bcc9c7d51c76d9cc2a"
+    }
+  }
+}

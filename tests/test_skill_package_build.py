@@ -63,6 +63,8 @@ class PackageLifecycle(unittest.TestCase):
             self.write('format_translation/' + name, 'VALUE = 1\n')
         for asset in builder.FORMAT_ASSETS:
             self.write('skills/' + builder.FORMAT + '/' + asset, 'fixture\n')
+        for asset in builder.MATERIAL_CATALOGUE_ASSETS:
+            self.write('skills/' + builder.MATERIAL_CATALOGUE + '/' + asset, 'fixture\n')
         self.cli = self.root / 'cli'
         self.reader = self.root / 'reader'
         self.write('cli/bin/cli.mjs', '// fixture\n')
@@ -78,10 +80,12 @@ class PackageLifecycle(unittest.TestCase):
         paths = [p for p in builder.source_paths() if Path(p).name != '__init__.py']
         paths += ['translator/' + name for name in builder.TRANSLATOR_MODULES]
         paths += ['format_translation/' + name for name in builder.FORMAT_MODULES]
+        paths.append('skills/' + builder.MATERIAL_CATALOGUE + '/scripts/material_catalogue.py')
         self.write('docs/tools.md', '\n'.join('[tool](../' + p + ')' for p in paths))
         refs = ['skills/' + builder.TRANSLATOR + '/' + asset for asset in builder.TRANSLATOR_ASSETS
                 if asset.startswith('references/')]
         refs.append('skills/' + builder.FORMAT + '/references/conversion.md')
+        refs.append('skills/' + builder.MATERIAL_CATALOGUE + '/SKILL.md')
         self.write('skills/README.md', '\n'.join('[ref](../' + p + ')' for p in refs))
         self.write('skills/cad-ocs-engineering/SKILL.md', '# Fixture skill\n')
 
@@ -97,7 +101,7 @@ class PackageLifecycle(unittest.TestCase):
         package = self.root / 'skills' / builder.TRANSLATOR
         self.assertEqual((package / 'scripts/state.py').read_text(), 'VALUE = 2\n')
         (package / 'mappings/extra.json').write_text('{}')
-        with self.assertRaisesRegex(ValueError, 'Unregistered translator asset'):
+        with self.assertRaisesRegex(ValueError, 'Unregistered asset for cad-mcp-translator'):
             builder.build(check=True)
 
     def test_completion_rejects_skipped_translator_suite(self):

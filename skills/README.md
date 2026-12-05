@@ -10,6 +10,8 @@
 
 5. [CAD format translator](cad-format-translator/SKILL.md) — convert model files, generate geometry or translate editable source. [Blender exchange, conversion routes and verification](cad-format-translator/references/conversion.md).
 
+6. [Material catalogue](material-catalogue/SKILL.md) — searches the bundled material source directory by material, grade or property and reports publisher, resource routes and licence evidence.
+
 Install these skills using the [README instructions](../README.md#installing). The [tools page](../docs/tools.md) lists the Python helpers. Each skill directory includes its runtime files and dependencies. OCS engineering (`cad-ocs-engineering`) includes its OCS control and geometry adapters. [Package maintenance](../docs/skill-packaging.md).
 
 ## Component CAD procedure index
