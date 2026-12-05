@@ -63,6 +63,38 @@ def _create_fixture(bpy, path):
     assert bpy.ops.wm.save_as_mainfile(filepath=str(path)) == {"FINISHED"}
 
 
+def _create_linked_name_fixture(bpy, library, output):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    linked_first = bpy.data.collections.new("Linked library")
+    scene.collection.children.link(linked_first)
+    with bpy.data.libraries.load(str(library), link=True, relative=True) as (_, loaded):
+        loaded.objects = [TARGET, SIBLING]
+    for obj in loaded.objects:
+        linked_first.objects.link(obj)
+    local_collection = bpy.data.collections.new("Local panels")
+    scene.collection.children.link(local_collection)
+    local_mesh = bpy.data.meshes.new("Local panel mesh")
+    local_target = bpy.data.objects.new(TARGET, local_mesh)
+    local_target["navigation_id"] = "local duplicate"
+    local_collection.objects.link(local_target)
+    other_scene = bpy.data.scenes.new("Other scene")
+    other_scene.collection.objects.link(bpy.data.objects.new(SIBLING, local_mesh))
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(output)) == {"FINISHED"}
+
+
+def _linked_name_snapshot(bpy):
+    scene = bpy.context.scene
+    return {
+        "first_match_is_linked": bool(scene.objects.get(TARGET).library),
+        "targets": [
+            {"linked": bool(obj.library), "navigation_id": obj.get("navigation_id"),
+             "assignment": obj[PROPERTY].to_dict() if PROPERTY in obj else None}
+            for obj in scene.objects if obj.name == TARGET
+        ],
+    }
+
+
 def _snapshot(bpy, repair_blend, target_name=TARGET):
     scene = bpy.context.scene
     objects = {}
@@ -147,6 +179,9 @@ def _fixture_command(argv):
     if command == "create":
         _create_fixture(bpy, source)
         return
+    if command == "create-linked-name":
+        _create_linked_name_fixture(bpy, source, paths[0])
+        return
     if command == "guard-runtime":
         target, catalogue = map(Path, paths)
         print(json.dumps(_guarded_assignment(bpy, repair_blend, source, target, catalogue)))
@@ -154,6 +189,8 @@ def _fixture_command(argv):
     assert bpy.ops.wm.open_mainfile(filepath=str(source), load_ui=False, use_scripts=False) == {"FINISHED"}
     if command == "snapshot":
         print(json.dumps(_snapshot(bpy, repair_blend, *paths)))
+    elif command == "snapshot-linked-name":
+        print(json.dumps(_linked_name_snapshot(bpy)))
     elif command == "move":
         obj = bpy.context.scene.objects[TARGET]
         bpy.data.collections["After"].objects.link(obj)
@@ -229,8 +266,9 @@ class BlenderMaterialAssignment(unittest.TestCase):
             "--revision", str(revision), error=error,
         )
 
-    def inspect(self, source, name=TARGET):
-        return self.run_blender(SCRIPT, "inspect-material", source, "--object", name)
+    def inspect(self, source, name=TARGET, *, navigation_id=None, error=None):
+        selector = ["--navigation-id", navigation_id] if navigation_id is not None else []
+        return self.run_blender(SCRIPT, "inspect-material", source, "--object", name, *selector, error=error)
 
     def snapshot(self, source, target_name=TARGET):
         return self.run_blender(FIXTURE_SCRIPT, "snapshot", source, target_name)
@@ -264,6 +302,33 @@ class BlenderMaterialAssignment(unittest.TestCase):
         self.assertEqual(self.inspect(replacement), expected)
         self.assertEqual(self.inspect(self.assigned), {"object": TARGET, "assignment": self.reference})
         self.assertEqual(self.digest(self.assigned), assigned_hash)
+
+    def test_selects_local_object_when_linked_object_has_same_name(self):
+        self.review()
+        source = self.directory / "linked-name.blend"
+        self.run_blender(FIXTURE_SCRIPT, "create-linked-name", self.source, source)
+        digest = self.digest(source)
+        expected = {
+            "first_match_is_linked": True,
+            "targets": [
+                {"linked": True, "navigation_id": "object-1", "assignment": None},
+                {"linked": False, "navigation_id": "local duplicate", "assignment": None},
+            ],
+        }
+        self.assertEqual(self.run_blender(FIXTURE_SCRIPT, "snapshot-linked-name", source), expected)
+        self.assertEqual(self.inspect(source), {"object": TARGET, "assignment": None})
+        self.inspect(source, navigation_id="object-1", error="Navigation ID does not match")
+        self.inspect(source, SIBLING, error="Expected a local mesh")
+        self.assign(source=source, name=SIBLING, error="Expected a local mesh")
+        self.assertFalse(self.assigned.exists())
+        self.assertEqual(self.assign(source=source, navigation_id="local duplicate"),
+                         {"object": TARGET, "assignment": self.reference})
+        self.assertEqual(self.inspect(self.assigned, navigation_id="local duplicate"),
+                         {"object": TARGET, "assignment": self.reference})
+        expected["targets"][1]["assignment"] = self.reference
+        self.assertEqual(self.run_blender(FIXTURE_SCRIPT, "snapshot-linked-name", self.assigned), expected)
+        self.assertEqual(self.digest(source), digest)
+        self.assertEqual(self.digest(self.source), self.source_hash)
 
     def test_rejects_unavailable_record_wrong_object_and_destination_collision(self):
         self.assign(error="Local catalogue index is unindexed")

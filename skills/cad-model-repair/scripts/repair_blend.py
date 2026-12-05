@@ -162,7 +162,13 @@ def _material_object(bpy, source, name, navigation_id):
     if source.suffix.lower() != ".blend":
         raise ValueError("Provide a native .blend input")
     _open_blend(bpy, source)
-    obj = bpy.context.scene.objects.get(name)
+    scene_objects = bpy.context.scene.objects
+    obj = scene_objects.get(name)
+    if obj is not None and obj.library:
+        # A linked object can precede a local object with the same name.
+        local = bpy.data.objects.get((name, None))
+        if local is not None and any(candidate == local for candidate in scene_objects):
+            obj = local
     if obj is None or obj.type != "MESH" or obj.library or obj.override_library:
         raise ValueError(f"Expected a local mesh named {name!r} in the active scene")
     if navigation_id is not None and (not navigation_id.strip() or obj.get("navigation_id") != navigation_id):
