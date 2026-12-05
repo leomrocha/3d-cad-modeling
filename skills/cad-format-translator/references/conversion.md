@@ -43,6 +43,8 @@ python3 "$SKILL_ROOT/scripts/convert.py" step-stl plate.step exchange.stl
 3. Use a new output path. The current reader can export planar ACIS solids with a single boundary per face and one closed shell per component from SAT or SAB. If the reader cannot recover every face, the export stops with an error and the path to its temporary log. The command leaves the source unchanged.
 4. The IFC associates the exact reviewed catalogue record with the object. Supported reviewed scalar conductivity, specific heat capacity and density use typed IFC properties. The catalogue metadata carries the original values, units and sources. Where reviewed values differ, the export keeps their evidence without choosing one value.
 
+Example with IFC4X3_ADD2 as the selected schema:
+
 ```sh
 PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
   python3 "$SKILL_ROOT/scripts/ifc_dxf.py" assigned.dxf solid.ifc \

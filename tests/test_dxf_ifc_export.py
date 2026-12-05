@@ -43,7 +43,7 @@ class DXFIFCExport(unittest.TestCase):
         source = self.directory / "manual.json"
         rows = [
             ("thermal_conductivity", "Thermal conductivity", "1.25", "W/(m.K)", None, None),
-            ("density", "Mass density", "2250", "kg/m3", None, None),
+            ("density", "Mass density", "+\t2250", "kg/m3", None, None),
             ("specific_heat_capacity", "Specific heat capacity", "0.91", "kJ/(kg.K)", 910, "J/(kg.K)"),
         ]
         values = []
@@ -205,6 +205,46 @@ class DXFIFCExport(unittest.TestCase):
                 self.assertIn(message, log.read_text())
                 self.assertFalse((self.directory / "result.ifc").exists())
         self.assertEqual(source.read_bytes(), original)
+
+    def test_malformed_native_transform_reports_failure_in_export_log(self):
+        import ezdxf
+
+        source, handle, _ = self.drawing()
+        drawing = ezdxf.readfile(source)
+        original_solid = drawing.entitydb[handle]
+        original_solid.sat = [
+            "transform $-1 -1 #" if row.startswith("transform ") else row for row in original_solid.sat
+        ]
+        malformed = self.directory / "malformed.dxf"
+        drawing.saveas(malformed)
+        before = malformed.read_bytes()
+        with self.assertRaisesRegex(ExportError, "Cannot read ACIS body") as failure:
+            self.run_export(malformed, handle)
+        log = Path(str(failure.exception).split("Export log: ")[1])
+        self.assertIn("Export failed: Cannot read ACIS body", log.read_text())
+        self.assertFalse((self.directory / "result.ifc").exists())
+        self.assertEqual(malformed.read_bytes(), before)
+
+    def test_collapsed_native_transform_reports_failure_in_export_log(self):
+        from ezdxf.math import Matrix44
+
+        def collapse(body):
+            # Project all three input axes into one plane without merging the fixture vertices.
+            body.transform.matrix *= Matrix44([
+                1, 0, 0.5, 0,
+                0, 1, 0.25, 0,
+                0.25, 0.5, 0.25, 0,
+                0, 0, 0, 1,
+            ])
+
+        source, handle, _ = self.drawing(change_body=collapse)
+        before = source.read_bytes()
+        with self.assertRaisesRegex(ExportError, "ACIS body transform collapses the solid") as failure:
+            self.run_export(source, handle)
+        log = Path(str(failure.exception).split("Export log: ")[1])
+        self.assertIn("Export failed: The ACIS body transform collapses the solid", log.read_text())
+        self.assertFalse((self.directory / "result.ifc").exists())
+        self.assertEqual(source.read_bytes(), before)
 
     def test_requires_source_units_and_preserves_existing_destination(self):
         from ifcopenshell.util.unit import calculate_unit_scale

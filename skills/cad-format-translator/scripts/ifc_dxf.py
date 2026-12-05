@@ -42,10 +42,17 @@ def _bodies(entity):
     from ezdxf.acis.dxf import load_dxf
     from ezdxf.acis.mesh import flat_polygon_faces_from_body
 
-    bodies = load_dxf(entity)
+    try:
+        bodies = load_dxf(entity)
+    except IndexError as error:
+        # A truncated SAT record can exhaust ezdxf's indexed fields.
+        raise ExportError(f"Cannot read ACIS body: {error}") from error
     if not bodies:
         raise ExportError("The selected DXF solid has no readable ACIS body")
     for body in bodies:
+        determinant = 1 if body.transform.is_none else body.transform.matrix.determinant()
+        if determinant == 0:
+            raise ExportError("The ACIS body transform collapses the solid")
         lumps = body.lumps()
         if not lumps or not body.wire.is_none:
             raise ExportError("The ACIS body needs closed planar shells without wire geometry")
@@ -70,7 +77,7 @@ def _bodies(entity):
             if any(count != 1 or edges[end, start] != 1 for (start, end), count in edges.items()):
                 raise ExportError("The ACIS reader did not return a closed, consistently oriented shell")
             # The reader returns oriented loops. A reflected body transform flips them.
-            if not body.transform.is_none and body.transform.matrix.determinant() < 0:
+            if determinant < 0:
                 rings = [ring[::-1] for ring in rings]
             yield rings
 
@@ -138,6 +145,8 @@ def _property(model, name, kind, value, *, unit=None):
 
 
 def _catalogue_material(model, reference, record, log):
+    from material_catalogue_store import _SCALAR
+
     material = model.create_entity("IfcMaterial", Name=record.material)
     evidence = [
         _property(model, key, "IfcInteger" if key == "revision" else "IfcText", value)
@@ -166,8 +175,13 @@ def _catalogue_material(model, reference, record, log):
             scalar, unit = value.original_value, value.original_unit
         if unit not in factors or scalar is None:
             continue
+        if value.normalized_value is None:
+            literal = scalar.strip()
+            if not _SCALAR.fullmatch(literal):
+                continue
+            scalar = literal.replace(" ", "").replace("\t", "")
         try:
-            number = float(str(scalar).replace(" ", "")) * factors[unit]
+            number = float(scalar) * factors[unit]
         except ValueError:
             continue
         if math.isfinite(number):
