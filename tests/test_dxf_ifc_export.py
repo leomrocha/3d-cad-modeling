@@ -129,6 +129,7 @@ class DXFIFCExport(unittest.TestCase):
     def test_sat_and_sab_selection_geometry_and_reviewed_material(self):
         from ezdxf import readfile
         from ezdxf.acis.dxf import load_dxf
+        from ezdxf.acis.entities import Transform
         from ezdxf.acis.mesh import flat_polygon_faces_from_body
         from ezdxf.math import Matrix44
         from ifcopenshell.util.unit import calculate_unit_scale
@@ -142,9 +143,15 @@ class DXFIFCExport(unittest.TestCase):
         for binary, schema, move_layer in cases:
             with self.subTest(binary=binary, schema=schema, move_layer=move_layer):
                 def translate(body):
-                    body.transform.matrix *= Matrix44.translate(20, 35, -4)
+                    offset = Matrix44.translate(20, 35, -4)
+                    if body.transform.is_none:
+                        body.transform = Transform()
+                        body.transform.matrix = offset
+                    else:
+                        body.transform.matrix *= offset
 
-                assigned, handle, sibling = self.drawing(binary, change_body=None if binary else translate)
+                change_body = translate if move_layer or not binary else None
+                assigned, handle, sibling = self.drawing(binary, change_body=change_body)
                 drawing = readfile(assigned)
                 expected_reference = dxf_material_assignment.inspect(assigned, handle)
                 body, = load_dxf(drawing.entitydb[handle])
@@ -161,6 +168,9 @@ class DXFIFCExport(unittest.TestCase):
                     self.assertEqual(moved.entitydb[sibling].dxf.layer, sibling_layer)
                     self.assertEqual(dxf_material_assignment.inspect(source, handle), expected_reference)
                     self.assertIsNone(dxf_material_assignment.inspect(source, sibling))
+                    sibling_body, = load_dxf(moved.entitydb[sibling])
+                    sibling_faces, = flat_polygon_faces_from_body(sibling_body)
+                    self.assertNotEqual(expected_faces, sibling_faces)
                 source_hash = hashlib.sha256(source.read_bytes()).digest()
                 output = self.run_export(source, handle, schema)
                 model, product, material = self.reopened(output, handle)
