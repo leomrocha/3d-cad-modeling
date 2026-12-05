@@ -58,6 +58,8 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
 1. Use the [IFC classification command](../scripts/ifc_architecture.py) with a local Python that imports IfcOpenShell. Pass the authored IFC and a new output path. The command keeps authored names and gives each unnamed IFC product a readable name using its native class and identity.
 2. The command follows existing containment and decomposition through spaces and other parents to the owning storey. References to other storeys remain separate. The command adds or reuses a native presentation layer identified by the storey and assigns its occurrence-owned representation wrappers. Existing geometry, placements, identifiers, materials and unrelated layers are preserved.
 3. Read the reported unresolved identifiers for objects with no owning storey, multiple owning storeys, shared representations or conflicting storey layers. An IFC presentation layer needs at least one representation or representation item, so a storey with no assignable geometry is reported without an empty layer.
+4. To classify an open model, import `classify` from `ifc_architecture` and call `classify(model)`. With IfcOpenShell history enabled, a changed classification records one undo step. If a transaction is already open, classification joins it and the caller controls when it ends.
+5. Use `model.undo()` and `model.redo()` on the same model instance after ending the transaction. A classification that makes no edit preserves the current redo step. Save the IFC separately when requested.
 
 Example:
 

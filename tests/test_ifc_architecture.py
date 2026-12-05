@@ -119,6 +119,93 @@ class IFCArchitectureTests(unittest.TestCase):
                 self.assertEqual(len(result.by_type("IfcPresentationLayerAssignment")), 3)
                 self.assertEqual(len({item for layer in floor_layers for item in layer.AssignedItems}), 3)
 
+    def test_open_classification_undo_and_redo_preserve_other_model_data(self):
+        from ifcopenshell.api import run
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, (first, second), _ = self.building(schema)
+                named, named_rep = self.product(model, body, first, name="Authored wall")
+                layer = run("layer.add_layer", model, name="First floor")
+                layer.Identifier = "3dmodeling:ifc-storey:" + first.GlobalId
+                run("layer.assign_layer", model, items=[named_rep], layer=layer)
+                authored = run("layer.add_layer", model, name="Authored layer")
+                run("layer.assign_layer", model, items=[named_rep.Items[0]], layer=authored)
+                material = run("material.add_material", model, name="Fixture concrete")
+                run("material.assign_material", model, products=[named], type="IfcMaterial", material=material)
+                unnamed, unnamed_rep = self.product(model, body, first)
+                blank, blank_rep = self.product(model, body, second, name="   ")
+                before = model.to_string()
+
+                classify(model)
+                after = model.to_string()
+                new_layer, = blank_rep.LayerAssignments
+                new_layer_id = new_layer.id()
+                self.assertEqual(set(layer.AssignedItems), {named_rep, unnamed_rep})
+                self.assertEqual(new_layer.Identifier, "3dmodeling:ifc-storey:" + second.GlobalId)
+                self.assertEqual(unnamed.Name, f"Wall {unnamed.GlobalId}")
+                self.assertEqual(blank.Name, f"Wall {blank.GlobalId}")
+                self.assertEqual(len(model.history), 1)
+
+                model.undo()
+                self.assertEqual(model.to_string(), before)
+                model.redo()
+                self.assertEqual(model.to_string(), after)
+                self.assertEqual(tuple(item.id() for item in blank_rep.LayerAssignments), (new_layer_id,))
+
+                rename_object(model, named.GlobalId, "Revised wall")
+                model.undo()
+                classify(model)
+                self.assertEqual(model.to_string(), after)
+                self.assertEqual(len(model.history), 1)
+                model.redo()
+                self.assertEqual(named.Name, "Revised wall")
+
+    def test_open_classification_joins_caller_transaction(self):
+        model, body, building, levels, _ = self.building()
+        wall, _ = self.product(model, body, levels[0])
+        before = model.to_string()
+        for discard in (True, False):
+            with self.subTest(discard=discard):
+                model.begin_transaction()
+                transaction = model.transaction
+                building.Name = "Revised building"
+                classify(model)
+                self.assertIs(model.transaction, transaction)
+                self.assertFalse(model.history)
+                after = model.to_string()
+                if discard:
+                    model.discard_transaction()
+                    self.assertEqual(model.to_string(), before)
+                else:
+                    model.end_transaction()
+                    model.undo()
+                    self.assertEqual(model.to_string(), before)
+                    model.redo()
+                    self.assertEqual(model.to_string(), after)
+                    self.assertEqual(wall.Name, f"Wall {wall.GlobalId}")
+
+    def test_open_classification_rolls_back_after_assignment_failure(self):
+        model, body, _, levels, _ = self.building()
+        self.product(model, body, levels[0])
+        before = model.to_string()
+        with patch("ifcopenshell.api.layer.assign_layer", side_effect=RuntimeError("fixture failure")):
+            with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                classify(model)
+        self.assertEqual(model.to_string(), before)
+        self.assertIsNone(model.transaction)
+        self.assertFalse(model.history)
+
+    def test_open_classification_respects_disabled_history(self):
+        model, body, _, levels, _ = self.building()
+        wall, representation = self.product(model, body, levels[0])
+        model.set_history_size(0)
+        classify(model)
+        self.assertEqual(wall.Name, f"Wall {wall.GlobalId}")
+        self.assertTrue(representation.LayerAssignments)
+        self.assertIsNone(model.transaction)
+        self.assertFalse(model.history)
+
     def test_unresolved_relationships_are_not_guessed(self):
         import ifcopenshell
         from ifcopenshell.util.element import get_layers
@@ -410,6 +497,7 @@ class IFCArchitectureTests(unittest.TestCase):
         material = run("material.add_material", model, name="Reviewed material")
         run("material.assign_material", model, products=[wall], type="IfcMaterial", material=material)
         classify(model)
+        history_before_move = len(model.history)
         before = {item.id(): item.to_string() for item in model}
 
         self.assertEqual(move_object_layer(model, wall.GlobalId, source.id(), destination.id()), (first,))
@@ -419,7 +507,7 @@ class IFCArchitectureTests(unittest.TestCase):
         self.assertEqual(search(model, layer="Review", storey=levels[0].GlobalId), [wall])
         self.assertEqual(set(destination.AssignedItems), {first, second})
         self.assertEqual(other.AssignedItems, (shared,))
-        self.assertEqual(len(model.history), 1)
+        self.assertEqual(len(model.history), history_before_move + 1)
         model.undo()
         self.assertEqual({item.id(): item.to_string() for item in model}, before)
         model.redo()

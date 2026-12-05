@@ -60,7 +60,26 @@ def _fill_name(product):
 
 
 def classify(model):
-    """Apply storey layers to an open IFC model and return unresolved assignments."""
+    """Classify an open IFC model as one edit when native history is enabled."""
+    if model.transaction is not None or not model.history_size:
+        return _classify(model)
+
+    model.begin_transaction()
+    try:
+        unresolved = _classify(model)
+    except Exception:
+        model.discard_transaction()
+        raise
+    if model.transaction.operations:
+        model.end_transaction()
+    else:
+        # Ending an empty transaction would clear the existing redo history.
+        model.discard_transaction()
+    return unresolved
+
+
+def _classify(model):
+    """Assign storey layers and names and return unresolved assignments."""
     from ifcopenshell.api.layer import add_layer, assign_layer
 
     products = model.by_type("IfcProduct")
@@ -140,7 +159,7 @@ def classify_file(source, target):
     if target.exists() or target.is_symlink() or source.resolve() == target.resolve():
         raise ValueError("Provide a new, distinct IFC output path")
     model = _read_model(source)
-    unresolved = classify(model)
+    unresolved = _classify(model)
     with TemporaryDirectory(prefix=".ifc-storeys-", dir=target.parent) as stage:
         derivative = Path(stage) / "classified.ifc"
         model.write(str(derivative))
