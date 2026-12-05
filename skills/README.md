@@ -12,6 +12,8 @@
 
 6. [Material catalogue](material-catalogue/SKILL.md) — searches source metadata, registers originals, and compiles, searches and corrects reviewed local records. [Standalone material source download](material-catalogue/references/material-source-download.md).
 
+7. [Assign a reviewed material to a DXF solid](cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-to-a-dxf-solid) — selects an exact reviewed catalogue entry, saves the assignment on one R2010 DXF solid and checks the reopened drawing.
+
 Install these skills using the [README instructions](../README.md#installing). The [tools page](../docs/tools.md) lists the Python helpers. Each skill directory includes its runtime files and dependencies. OCS engineering (`cad-ocs-engineering`) includes its OCS control and geometry adapters. [Package maintenance](../docs/skill-packaging.md).
 
 ## Component CAD procedure index

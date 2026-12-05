@@ -70,6 +70,22 @@ Use the [batch delivery procedure](references/batch-delivery.md) to select quali
 7. For the installed [DXF LINE length operation](scripts/batch_dxf_lines.py), select `action=modify`, `entity=DXF LINE`, `output=line length from fixed start` and method `resize-line`. Use the drawing path as the model, its SHA-256 as the revision and modelspace LINE handles as target IDs. Set each reference to the exact token `fixed LINE start`. Supply the drawing unit explicitly for a unitless source. On an owned sample, run `python scripts/batch_dxf_lines.py sample PREVIEW.json NEW_JOB_DIR --preview-sha256 DIGEST --resource RESOURCE`. Register the resulting `evidence.json` and backend `ezdxf/VERSION` on that resource, refresh, prepare and review the execution preview. Run the same command with `execute` and `--catalogue OPERATIONS.json`. The writer preserves each LINE start and direction, saves a new DXF, reopens it and measures each selected LINE. A qualification sample must demonstrate a length change. Normal execution accepts a length already present. Qualification currently verifies saved DXF LINE geometry.
 8. When a route fails, record the failure with `operation_catalogue.py failed` and inspect any uncertain write using its request ID. Proceed through the remaining applicable scripts and guided native operations in reuse order after resolving the failed operation’s effect. Record a new candidate’s actual sample edit and readback before batch execution.
 
+### Assign a reviewed material to a DXF solid
+
+1. Select the R2010 DXF source, its SHA-256, one modelspace `3DSOLID` handle and a distinct output DXF path. Inspect the selected record with the installed `material-catalogue` skill and retain its source ID, resource ID, catalogue release, entry ID and reviewed revision.
+2. Run the [DXF assignment tool](scripts/dxf_material_assignment.py) with the pinned ezdxf environment. Set `CATALOGUE_SKILL_ROOT` to the installed catalogue skill directory and `CAD_SKILL_ROOT` to this installed skill directory. Use the same `CATALOGUE_DIRECTORY` that contains the reviewed record index.
+
+   ```sh
+   PYTHONPATH="$CATALOGUE_SKILL_ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}" \
+     python3 -B "$CAD_SKILL_ROOT/scripts/dxf_material_assignment.py" assign "$SOURCE" "$OUTPUT" \
+       --handle "$HANDLE" --source-sha256 "$SOURCE_SHA256" --catalogue-directory "$CATALOGUE_DIRECTORY" \
+       --source-id "$SOURCE_ID" --release "$RELEASE" --resource-id "$RESOURCE_ID" \
+       --entry-id "$ENTRY_ID" --revision "$REVISION"
+   ```
+
+3. The tool resolves exactly one indexed record and writes its catalogue name and identity as entity XDATA under `CADTOOLS_MATERIAL_V1`. The output retains the entity's layer and drawing appearance material. The tool reopens the staged drawing, compares the assignment and entity tags, verifies the source hash, and publishes the new file. Assignment replacement uses the same command with the assigned drawing as the source and another output path. Record the handle, source and output hashes and assignment from the JSON receipt.
+4. To check a saved drawing after a layer edit, run `python3 -B "$CAD_SKILL_ROOT/scripts/dxf_material_assignment.py" inspect "$DRAWING" --handle "$HANDLE"` with the pinned ezdxf environment. Compare the returned assignment with the receipt. The catalogue index is needed when selecting a record to assign.
+
 ### Generate positions on a planar reference
 
 Use [planar positions](references/planar-positions.md) and `python scripts/planar_positions.py REQUEST.json` to calculate ordered coordinates and optional tangents on an identified drawing edge, curve, polygon or circle, or in a bounded region with cutouts. Transfer the resulting position IDs, coordinates, unit and frame to the batch action.

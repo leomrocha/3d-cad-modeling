@@ -111,6 +111,7 @@ Some of these are specialized tools for particular geometries. I still have work
 4. [material_catalogue_store.py](../skills/material-catalogue/scripts/material_catalogue_store.py) — stages source evidence, validates property values and stores reviewed record revisions.
 5. [hannover.py](../skills/material-catalogue/scripts/material_catalogue_adapters/hannover.py) — extracts broadband and spectral BRDF observations and their angular conditions from registered Hannover CSV files.
 6. [modelica.py](../skills/material-catalogue/scripts/material_catalogue_adapters/modelica.py) — extracts thermal conductivity, density and specific heat capacity from registered Modelica solids and soil records and their BaseClasses unit declarations.
+7. [dxf_material_assignment.py](../scripts/dxf_material_assignment.py) — assigns an exact reviewed catalogue record to one modelspace R2010 DXF solid and verifies the saved entity XDATA before publishing a DXF derivative. [DXF assignment procedure](../skills/cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-to-a-dxf-solid).
 
 ## Installed packages and maintenance
 
