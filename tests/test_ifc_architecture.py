@@ -212,6 +212,47 @@ class IFCArchitectureTests(unittest.TestCase):
                 self.assertEqual(result.exception.code, 2)
                 self.assertIn(diagnostic, stderr.getvalue())
 
+    def test_search_cli_finds_a_layer_on_a_nested_clipping_operand(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.util.element import get_layers
+        from ifcopenshell.validate import json_logger, validate
+
+        model, body, _, levels, _ = self.building()
+        wall = run("root.create_entity", model, ifc_class="IfcWall", name="Clipped wall")
+        run("spatial.assign_container", model, products=[wall], relating_structure=levels[0])
+        representation = run("geometry.add_wall_representation", model, context=body,
+                             length=3.0, height=2.0, thickness=0.15,
+                             clippings=[{"location": (0.0, 0.0, 1.0), "normal": (0.0, 0.0, 1.0)}])
+        run("geometry.assign_representation", model, product=wall, representation=representation)
+        run("geometry.edit_object_placement", model, product=wall)
+        other, _ = self.product(model, body, levels[1], name="Other wall")
+        clipped, = representation.Items
+        self.assertTrue(clipped.is_a("IfcBooleanClippingResult"))
+        operand = clipped.FirstOperand
+        self.assertTrue(operand.is_a("IfcExtrudedAreaSolid"))
+        layer = run("layer.add_layer", model, name="Clipping layer")
+        layer.Identifier = "clipping-fixture-layer"
+        run("layer.assign_layer", model, items=[operand], layer=layer)
+        self.assertEqual(get_layers(model, wall), [layer])
+        self.assertEqual(get_layers(model, other), [])
+        logger = json_logger()
+        validate(model, logger, express_rules=True)
+        self.assertEqual(logger.statements, [])
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "clipped.ifc"
+            model.write(str(path))
+            original = path.read_bytes()
+            for clue in (layer.Name, layer.Identifier):
+                with self.subTest(clue=clue):
+                    stdout = StringIO()
+                    with redirect_stdout(stdout):
+                        main(["search", str(path), "--query", "IfcWall", "--layer", clue,
+                              "--storey", levels[0].GlobalId])
+                    self.assertEqual(stdout.getvalue().splitlines(),
+                                     [f"{wall.GlobalId}\tIfcWall\t'Clipped wall'"])
+            self.assertEqual(path.read_bytes(), original)
+
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:
             source = Path(directory) / "source.ifc"

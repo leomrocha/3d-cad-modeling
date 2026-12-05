@@ -60,7 +60,7 @@
     },
     "scripts/ifc_architecture.py": {
       "source": "scripts/ifc_architecture.py",
-      "sha256": "b4ed96aa903eaf7c320730c77de0b84e916300024a5819c49bd0a888d419f9ec"
+      "sha256": "a8563f0a711d8809d9cff8164eb23089fbb48202a0d9fed6f6df174ce1225209"
     },
     "scripts/ifc_dxf.py": {
       "source": "scripts/ifc_dxf.py",

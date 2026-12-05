@@ -147,10 +147,31 @@ def classify_file(source, target):
     return unresolved
 
 
+def _layer_products(model, assignment):
+    """Resolve layer items through their enclosing shape representations."""
+    from ifcopenshell.util.element import get_elements_by_representation
+
+    pending = list(assignment.AssignedItems or ())
+    visited = set()
+    products = set()
+    while pending:
+        item = pending.pop()
+        if item in visited:
+            continue
+        visited.add(item)
+        if item.is_a("IfcShapeRepresentation"):
+            products.update(get_elements_by_representation(model, item))
+        elif item.is_a("IfcRepresentationItem"):
+            # A layer may mark a nested item such as an operand of a clipped solid.
+            pending.extend(
+                parent for parent in model.get_inverse(item)
+                if parent.is_a("IfcRepresentationItem") or parent.is_a("IfcShapeRepresentation")
+            )
+    return products
+
+
 def search(model, *, query=None, storey=None, layer=None):
     """Find IFC product occurrences by native selector and optional floor/layer."""
-    from ifcopenshell.util.element import get_elements_by_layer
-
     if not any(clue and clue.strip() for clue in (query, storey, layer)):
         raise ValueError("Provide an IFC selector, storey or layer to search")
 
@@ -168,7 +189,7 @@ def search(model, *, query=None, storey=None, layer=None):
         layer_matches = set()
         for assignment in model.by_type("IfcPresentationLayerAssignment"):
             if layer in (assignment.Name, assignment.Identifier):
-                layer_matches.update(get_elements_by_layer(model, assignment))
+                layer_matches.update(_layer_products(model, assignment))
         matches = layer_matches if matches is None else matches & layer_matches
 
     if matches is None:
