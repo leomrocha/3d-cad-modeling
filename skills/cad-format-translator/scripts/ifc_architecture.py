@@ -207,6 +207,35 @@ def search(model, *, query=None, storey=None, layer=None):
     return sorted(products, key=_identity)
 
 
+def rename_object(model, global_id, name):
+    """Set one IFC product name using the open model's transaction history."""
+    if not isinstance(global_id, str):
+        raise TypeError("Provide the IFC product GlobalId as text")
+    try:
+        product = model.by_guid(global_id)
+    except RuntimeError as error:
+        raise ValueError(f"No IFC product with GlobalId {global_id!r}") from error
+    if not product.is_a("IfcProduct"):
+        raise ValueError(f"GlobalId {global_id!r} belongs to {product.is_a()}, expected an IFC product")
+    if name is not None and not isinstance(name, str):
+        raise TypeError("Provide the IFC product name as text or None to clear it")
+    if product.Name == name:
+        return product
+
+    if model.transaction is not None:
+        product.Name = name
+        return product
+
+    model.begin_transaction()
+    try:
+        product.Name = name
+    except Exception:
+        model.discard_transaction()
+        raise
+    model.end_transaction()
+    return product
+
+
 def _search_main(argv):
     parser = argparse.ArgumentParser(prog="ifc_architecture.py search", description=search.__doc__)
     parser.add_argument("source", type=Path)

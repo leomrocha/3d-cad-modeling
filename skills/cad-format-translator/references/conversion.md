@@ -80,6 +80,22 @@ Example:
 python3 "$SKILL_ROOT/scripts/ifc_architecture.py" search building.ifc --query 'IfcWall, Name*="Panel"' --storey "Level 2"
 ```
 
+## Rename an object in an open IFC model
+
+1. Use [IFC object search](#find-objects-in-an-ifc-model) to identify the selected product's GlobalId. In the Python session holding the open IfcOpenShell model, import `rename_object` from the [installed architecture helper](../scripts/ifc_architecture.py). Pass the open model, exact GlobalId and the requested name.
+2. With IfcOpenShell history enabled, a rename has one native undo step. If a transaction is already open, the rename joins that transaction and its caller controls when it ends. Use `model.undo()` and `model.redo()` on the same model instance after ending the transaction. A different edit after undo replaces the old redo choice.
+3. Keep the same open model for the edit and its history. A new process or reopening the IFC starts with empty history. Save the IFC separately when requested.
+
+Example in the active Python session:
+
+```python
+from ifc_architecture import rename_object
+
+rename_object(model, selected_global_id, requested_name)
+model.undo()
+model.redo()
+```
+
 ## Blender native files (.blend)
 
 1. **Determine scale before writing.** Inspect the active scene, selected mesh, world transform, scene unit system and Unit Scale. For a metric or imperial scene, Unit Scale gives metres per Blender unit (BU). The displayed length label alone does not determine scale. STL coordinates have no embedded unit. If the job and file leave a scale unknown or disagree, pause and ask: “Which physical length does one source unit represent, and which unit should the destination use? Alternatively, which feature should match which dimension on your reference model?” For a new Blender scene, also obtain its intended metric or imperial system and physical length per BU.

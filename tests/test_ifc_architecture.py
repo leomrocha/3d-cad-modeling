@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from format_translation.ifc_architecture import classify, classify_file, main, search
+from format_translation.ifc_architecture import classify, classify_file, main, rename_object, search
 
 
 @unittest.skipUnless(importlib.util.find_spec("ifcopenshell"), "requires local IfcOpenShell")
@@ -252,6 +252,78 @@ class IFCArchitectureTests(unittest.TestCase):
                     self.assertEqual(stdout.getvalue().splitlines(),
                                      [f"{wall.GlobalId}\tIfcWall\t'Clipped wall'"])
             self.assertEqual(path.read_bytes(), original)
+
+    def test_rename_uses_native_undo_redo_and_redirect_in_one_model(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+
+        model, body, _, levels, _ = self.building()
+        wall, representation = self.product(model, body, levels[0])
+        sibling, _ = self.product(model, body, levels[0], name="Adjacent wall")
+        layer = run("layer.add_layer", model, name="Existing wall layer")
+        run("layer.assign_layer", model, items=[representation], layer=layer)
+        material = run("material.add_material", model, name="Reviewed concrete")
+        run("material.assign_material", model, products=[wall], type="IfcMaterial", material=material)
+        global_id, sibling_id = wall.GlobalId, sibling.GlobalId
+
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "original.ifc"
+            model.write(str(source))
+            original = source.read_bytes()
+            opened = ifcopenshell.open(str(source))
+            target = opened.by_guid(global_id)
+            before = opened.to_string().splitlines()
+            original_attributes = target.get_info()
+
+            def observed(name):
+                self.assertEqual(opened.by_guid(global_id).Name, name)
+                self.assertEqual(target.get_info(), {**original_attributes, "Name": name})
+                self.assertEqual(opened.by_guid(sibling_id).Name, "Adjacent wall")
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(list(source.parent.iterdir()), [source])
+
+            self.assertEqual(rename_object(opened, global_id, "North wall — revised"), target)
+            observed("North wall — revised")
+            self.assertEqual(len(opened.history), 1)
+            opened.undo()
+            observed(None)
+            self.assertEqual(opened.to_string().splitlines(), before)
+            rename_object(opened, global_id, None)
+            opened.redo()
+            observed("North wall — revised")
+            opened.undo()
+            rename_object(opened, global_id, "West wall")
+            opened.redo()
+            observed("West wall")
+            before_line, = (line for line in before if line.startswith(f"#{target.id()}="))
+            expected = [target.to_string() + ";" if line == before_line else line for line in before]
+            self.assertEqual(opened.to_string().splitlines(), expected)
+
+    def test_rename_preserves_caller_transaction_and_rejects_nonproducts(self):
+        import ifcopenshell
+
+        model, body, _, _, _ = self.building()
+        project, = model.by_type("IfcProject")
+        wall, _ = self.product(model, body, name="Original")
+        for invalid_id in (project.GlobalId, ifcopenshell.guid.new()):
+            with self.subTest(invalid_id=invalid_id), self.assertRaisesRegex(ValueError, "IFC product"):
+                rename_object(model, invalid_id, "Other")
+        with self.assertRaisesRegex(TypeError, "GlobalId"):
+            rename_object(model, wall.id(), "Other")
+        self.assertEqual(model.history, [])
+        self.assertEqual(wall.Name, "Original")
+
+        model.begin_transaction()
+        transaction = model.transaction
+        with self.assertRaisesRegex(TypeError, "name"):
+            rename_object(model, wall.GlobalId, 42)
+        self.assertIs(model.transaction, transaction)
+        rename_object(model, wall.GlobalId, "Inside current edit")
+        self.assertIs(model.transaction, transaction)
+        self.assertEqual(model.history, [])
+        model.end_transaction()
+        model.undo()
+        self.assertEqual(wall.Name, "Original")
 
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:
