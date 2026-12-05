@@ -70,6 +70,25 @@ Use the [batch delivery procedure](references/batch-delivery.md) to select quali
 7. For the installed [DXF LINE length operation](scripts/batch_dxf_lines.py), select `action=modify`, `entity=DXF LINE`, `output=line length from fixed start` and method `resize-line`. Use the drawing path as the model, its SHA-256 as the revision and modelspace LINE handles as target IDs. Set each reference to the exact token `fixed LINE start`. Supply the drawing unit explicitly for a unitless source. On an owned sample, run `python scripts/batch_dxf_lines.py sample PREVIEW.json NEW_JOB_DIR --preview-sha256 DIGEST --resource RESOURCE`. Register the resulting `evidence.json` and backend `ezdxf/VERSION` on that resource, refresh, prepare and review the execution preview. Run the same command with `execute` and `--catalogue OPERATIONS.json`. The writer preserves each LINE start and direction, saves a new DXF, reopens it and measures each selected LINE. A qualification sample must demonstrate a length change. Normal execution accepts a length already present. Qualification currently verifies saved DXF LINE geometry.
 8. When a route fails, record the failure with `operation_catalogue.py failed` and inspect any uncertain write using its request ID. Proceed through the remaining applicable scripts and guided native operations in reuse order after resolving the failed operation’s effect. Record a new candidate’s actual sample edit and readback before batch execution.
 
+### Assign a reviewed material in OpenCADStudio
+
+1. Select the running session descriptor, active drawing ID and one observed native entity handle in Model Space. Confirm the handle identifies the intended local object. Use the installed `material-catalogue` skill to select the exact reviewed source ID, resource ID, release, entry ID and revision.
+2. Run the [native assignment tool](scripts/ocs_material_assignment.py) with the selected descriptor and a job journal. Use a request prefix unique to this assignment.
+
+   ```sh
+   PYTHONPATH="$CATALOGUE_SKILL_ROOT/scripts" \
+     python3 -B "$CAD_SKILL_ROOT/scripts/ocs_material_assignment.py" assign \
+       --descriptor "$DESCRIPTOR" --document-id "$DOCUMENT_ID" --handle "$HANDLE" \
+       --catalogue-directory "$CATALOGUE_DIRECTORY" --source-id "$SOURCE_ID" \
+       --resource-id "$RESOURCE_ID" --release "$RELEASE" --entry-id "$ENTRY_ID" \
+       --revision "$REVISION" --journal "$JOURNAL" --request-prefix "$REQUEST_PREFIX" --allow-write
+   ```
+
+3. The tool writes `CADTOOLS_MATERIAL_V1` entity XDATA and returns the reviewed identity and request ID. The reference is separate from the object's appearance and layer.
+4. When a save is authorized, add `--save-as "$OUTPUT"` with a new DWG or DXF path in an existing directory. Select the current drawing's format for a drawing that has a path, or a supported native format for an unsaved drawing. OpenCADStudio performs an ordinary save and chooses the output version. The original drawing file stays at its original path.
+5. To read the reference explicitly, run `python3 -B "$CAD_SKILL_ROOT/scripts/ocs_material_assignment.py" inspect --descriptor "$DESCRIPTOR" --document-id "$DOCUMENT_ID" --handle "$HANDLE"`.
+6. If the assignment or save completion is unknown, run `python3 -B "$CAD_SKILL_ROOT/scripts/ocs_material_assignment.py" recover --descriptor "$DESCRIPTOR" --document-id "$DOCUMENT_ID" --journal "$JOURNAL" --request-id "$REQUEST_ID"` using the original request ID. Check the returned operation status before issuing any follow-up edit or save.
+
 ### Assign a reviewed material to a DXF solid
 
 1. Select the source DXF, one modelspace `3DSOLID` handle and a new output DXF path. Use the installed `material-catalogue` skill to select a reviewed entry by source ID, resource ID, release, entry ID and revision.

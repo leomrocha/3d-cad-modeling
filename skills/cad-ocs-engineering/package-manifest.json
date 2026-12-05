@@ -12,7 +12,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "30afaf859ea83578d8f4bc9ecf0015498f6810dd64d54bd0024fc7217b77a089"
+      "sha256": "52b189a0d1861d9995b6e6827f980b75ac3fb748fb52ee977fd3100214d0a4e5"
     },
     "agents/openai.yaml": {
       "source": "agents/openai.yaml",
@@ -545,6 +545,10 @@
     "scripts/ocs_document_cleanup.py": {
       "source": "scripts/ocs_document_cleanup.py",
       "sha256": "437a34e827f2d2051ab735f9a05fa980f74c9c905834ba066cc1282c9db3506c"
+    },
+    "scripts/ocs_material_assignment.py": {
+      "source": "scripts/ocs_material_assignment.py",
+      "sha256": "f2208126bb4731e0270dad106a4625344a374b14669e960da7e8562a346d86f0"
     },
     "scripts/opencv_probe.py": {
       "source": "scripts/opencv_probe.py",

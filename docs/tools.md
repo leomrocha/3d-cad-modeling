@@ -112,6 +112,8 @@ Some of these are specialized tools for particular geometries. I still have work
 5. [hannover.py](../skills/material-catalogue/scripts/material_catalogue_adapters/hannover.py) — extracts broadband and spectral BRDF observations and their angular conditions from registered Hannover CSV files.
 6. [modelica.py](../skills/material-catalogue/scripts/material_catalogue_adapters/modelica.py) — extracts thermal conductivity, density and specific heat capacity from registered Modelica solids and soil records and their BaseClasses unit declarations.
 7. [dxf_material_assignment.py](../scripts/dxf_material_assignment.py) — assigns an exact reviewed catalogue record to one modelspace DXF solid and saves a new drawing in the source DXF version and encoding. [DXF assignment procedure](../skills/cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-to-a-dxf-solid).
+
+8. [ocs_material_assignment.py](../scripts/ocs_material_assignment.py) writes or reads a reviewed catalogue reference on one native OpenCADStudio entity and can request an ordinary DWG or DXF save. [OpenCADStudio assignment procedure](../skills/cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-in-opencadstudio).
 8. [repair_blend.py](../skills/cad-model-repair/scripts/repair_blend.py) — assigns an exact reviewed catalogue record to one local Blender mesh Object in a new `.blend` file and reads the saved Object reference. [Blender assignment procedure](../skills/cad-model-repair/SKILL.md#assign-a-reviewed-material-to-a-blender-mesh-object).
 
 ## Installed packages and maintenance
