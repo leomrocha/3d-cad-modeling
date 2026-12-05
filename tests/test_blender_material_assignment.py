@@ -1,4 +1,4 @@
-"""Exercise the Blender CLI with disposable native models and a local reviewed catalogue."""
+"""Exercise Blender object operations with disposable native models and a local catalogue."""
 
 import hashlib
 import json
@@ -93,6 +93,91 @@ def _linked_name_snapshot(bpy):
             for obj in scene.objects if obj.name == TARGET
         ],
     }
+
+
+def _view_state(view):
+    return (
+        view.objects.active,
+        [(obj, obj.select_get(view_layer=view), obj.hide_get(view_layer=view))
+         for obj in view.objects],
+    )
+
+
+def _check_object_search(bpy, repair_blend):
+    view = bpy.context.view_layer
+    before = bpy.data.collections["Before"]
+    target, sibling, parent = (view.objects[name] for name in (TARGET, SIBLING, "Parent"))
+    sibling.select_set(True, view_layer=view)
+    view.objects.active = sibling
+    target.hide_set(True, view_layer=view)
+    target["count"] = 0
+    target["inspected"] = False
+    initial = _view_state(view)
+    filepath = bpy.data.filepath
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Unexpected repair, material or file operation during Blender search")
+
+    with (
+        patch.dict(sys.modules, {"bpy": SimpleNamespace()}),
+        patch.object(repair_blend, "_open_blend", side_effect=unexpected),
+        patch.object(repair_blend, "_staged_blend", side_effect=unexpected),
+        patch.object(repair_blend, "fingerprint", side_effect=unexpected),
+        patch.object(repair_blend, "check_navigation", side_effect=unexpected),
+        patch.object(repair_blend, "_material_object", side_effect=unexpected),
+    ):
+        search = repair_blend.search_objects
+        assert search(view, name=TARGET, object_type="MESH", collection=before,
+                      properties={"navigation_role": "panel", "count": 0, "inspected": False}) == [target]
+        assert search(view, name="Parent", object_type="EMPTY") == [parent]
+        assert search(view, object_type="MESH", properties={"navigation_role": "panel"}) == [target, sibling]
+        assert search(view, name=TARGET.lower()) == []
+        assert search(view, name=TARGET, object_type="EMPTY") == []
+        assert search(view, name=TARGET, collection=bpy.data.collections["After"]) == []
+        assert search(view, name=TARGET, properties={"count": False}) == []
+        assert search(view, name=TARGET, properties={"inspected": 0}) == []
+        assert search(view, name=SIBLING, properties={"inspected": False}) == []
+        assert search(view, name=SIBLING, properties={"count": 0}) == []
+        assert search(view) == list(view.objects)
+
+    assert _view_state(view) == initial
+    assert bpy.context.view_layer == view
+    assert bpy.data.filepath == filepath
+
+
+def _check_linked_object_search(bpy, repair_blend):
+    scene = bpy.context.scene
+    view = bpy.context.view_layer
+    root = bpy.data.collections.new("Fixture levels")
+    scene.collection.children.link(root)
+    local_collection = bpy.data.collections["Local panels"]
+    root.children.link(local_collection)
+    scene.collection.children.unlink(local_collection)
+    view.update()
+    local = local_collection.objects[TARGET]
+    linked = bpy.data.collections["Linked library"].objects[TARGET]
+    other_scene = bpy.data.scenes["Other scene"]
+    other_view = other_scene.view_layers[0]
+    other = other_scene.objects[SIBLING]
+    excluded_view = scene.view_layers.new("Excluded local panels")
+    excluded_view.layer_collection.children[root.name].exclude = True
+    excluded_view.update()
+    initial = _view_state(view), _view_state(excluded_view), _view_state(other_view)
+
+    search = repair_blend.search_objects
+    assert set(search(view, name=TARGET, object_type="MESH")) == {local, linked}
+    assert local.name == linked.name == TARGET
+    assert local.library is None
+    assert Path(bpy.path.abspath(linked.library.filepath)).name == "source.blend"
+    assert search(view, name=TARGET, collection=root) == [local]
+    assert search(view, name=TARGET, collection=root, properties={"navigation_id": "local duplicate"}) == [local]
+    assert search(excluded_view, name=TARGET) == [linked]
+    assert search(excluded_view, collection=root) == []
+    assert search(view, name=SIBLING) == [bpy.data.collections["Linked library"].objects[SIBLING]]
+    assert search(other_view, name=SIBLING) == [other]
+    assert search(other_view, name=TARGET) == []
+    assert (_view_state(view), _view_state(excluded_view), _view_state(other_view)) == initial
+    assert bpy.context.view_layer == view
 
 
 def _snapshot(bpy, repair_blend, target_name=TARGET):
@@ -191,6 +276,10 @@ def _fixture_command(argv):
         print(json.dumps(_snapshot(bpy, repair_blend, *paths)))
     elif command == "snapshot-linked-name":
         print(json.dumps(_linked_name_snapshot(bpy)))
+    elif command == "search":
+        _check_object_search(bpy, repair_blend)
+    elif command == "search-linked":
+        _check_linked_object_search(bpy, repair_blend)
     elif command == "move":
         obj = bpy.context.scene.objects[TARGET]
         bpy.data.collections["After"].objects.link(obj)
@@ -239,6 +328,22 @@ class BlenderMaterialAssignment(unittest.TestCase):
     @staticmethod
     def digest(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_search_combines_native_clues_without_changing_view_state(self):
+        original_files = set(self.directory.iterdir())
+        self.run_blender(FIXTURE_SCRIPT, "search", self.source)
+        self.assertEqual(self.digest(self.source), self.source_hash)
+        self.assertEqual(set(self.directory.iterdir()), original_files)
+
+    def test_search_uses_view_layer_and_keeps_linked_and_local_objects(self):
+        source = self.directory / "linked-name.blend"
+        self.run_blender(FIXTURE_SCRIPT, "create-linked-name", self.source, source)
+        source_hash = self.digest(source)
+        original_files = set(self.directory.iterdir())
+        self.run_blender(FIXTURE_SCRIPT, "search-linked", source)
+        self.assertEqual(self.digest(source), source_hash)
+        self.assertEqual(self.digest(self.source), self.source_hash)
+        self.assertEqual(set(self.directory.iterdir()), original_files)
 
     def review(self, revision=1):
         from material_catalogue_store import review_candidate, stage_manual_candidate

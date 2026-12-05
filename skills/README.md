@@ -122,6 +122,7 @@ Choose a modeling operation using the [operation selection procedure](../docs/mo
 1. [Model navigation](cad-model-navigation/SKILL.md) covers occurrence identities, nested placement, materials, visible layers and catalogue lookup. [Saved assembly checks](cad-model-navigation/references/assembly-validation.md).
 2. [Model repair](cad-model-repair/SKILL.md) checks the original geometry and native history, the repaired assignments, and repeat application. [Source-linked correction](cad-model-repair/SKILL.md#source-linked-correction) binds role, diameter and outline changes to the affected source revision and model feature, then checks the saved revision.
 3. [Assign a reviewed material to a Blender mesh object](cad-model-repair/SKILL.md#assign-a-reviewed-material-to-a-blender-mesh-object) saves the exact reviewed catalogue reference on one Blender Object and reads it from a saved `.blend` file.
+4. [Search an open Blender view layer](cad-model-repair/SKILL.md#search-an-open-blender-view-layer) returns native Object references that match the supplied clues.
 
 ## Service clearance
 

@@ -1,9 +1,13 @@
 ---
 name: cad-model-repair
-description: Repair model labels, layers and assembly navigation. Assign reviewed catalogue materials to Blender mesh objects. Correct a source-linked hole diameter or image outline, save a separate revision and remeasure dependent and independent features after reopening.
+description: Search objects in an open Blender view layer. Repair model labels, layers and assembly navigation. Assign reviewed catalogue materials to Blender mesh objects. Correct a source-linked hole diameter or image outline, save a separate revision and remeasure dependent and independent features after reopening.
 ---
 
 # Repair an existing CAD model
+
+Use [Search an open Blender view layer](#search-an-open-blender-view-layer) for a read-only object search.
+
+## Repair workflow
 
 Use the [operation selection procedure](references/modeling-operation-selection.md) for component reuse, provider capability checks and job evidence. Apply it to the requested operation. Open the local operation catalogue on first use and after a request to refresh available skills.
 
@@ -13,6 +17,23 @@ Use the [operation selection procedure](references/modeling-operation-selection.
 4. For native Blender mesh objects, the [Blender repair helper](scripts/repair_blend.py) implements the bounded name, navigation-property and additional collection operations below. Use the native API of the selected application for another format. Inspect how that application displays and queries each assignment before applying it to the project file.
 5. Independently reopen the output. Compare part and occurrence counts, geometry and topology, units, per-object world placement and assembly relations with the baseline. Inspect sourced material, appearance, untouched objects and links. Query by readable identity, select the intended occurrence, isolate the group, check its sibling and restore visibility. Record native tree/property evidence and matched-camera views. Repeat the repair on another derivative with the same desired assignments and verify no duplicate memberships or identities.
 6. Record the original and derivative hashes, mapping evidence, reader version and checks. Report unresolved mappings per object. Keep the source original and prior evidence. Offer a local contribution preview for a reusable improvement.
+
+## Search an open Blender view layer
+
+Import `search_objects` from the [Blender repair helper](scripts/repair_blend.py) in a Blender Python session. Supply the intended `ViewLayer`, using `bpy.context.view_layer` for the current one. The function returns native Object references from that view layer. It leaves the document, selection, visibility and active object in place.
+
+**Supported search clues**
+
+1. `name` matches the exact stored `Object.name`.
+2. `object_type` matches the native `Object.type` value.
+3. `collection` accepts a native Collection reference. It includes objects in descendant collections within the supplied view layer.
+4. `properties` accepts a mapping of existing Object custom property names to scalar values. Each key must exist and match the stored value and type.
+
+Each result satisfies all supplied clues. If local and linked objects share a matching name, return both. When displaying results, identify each object by its name and either its source library path or its local status.
+
+**Properties that require interpretation**
+
+Visible features, shape and rendered colour require separate model interpretation. Search uses the stored fields above.
 
 ## Blender mesh repair
 

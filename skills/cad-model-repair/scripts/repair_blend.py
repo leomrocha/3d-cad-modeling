@@ -46,6 +46,28 @@ def fingerprint(obj):
     return digest.hexdigest()
 
 
+def search_objects(view_layer, *, name=None, object_type=None, collection=None, properties=None):
+    """Return Objects in an open view layer that match all supplied native clues."""
+    collection_members = set(collection.all_objects) if collection is not None else None
+    property_clues = tuple(properties.items()) if properties is not None else ()
+    missing = object()
+    matches = []
+    for obj in view_layer.objects:
+        if name is not None and obj.name != name:
+            continue
+        if object_type is not None and obj.type != object_type:
+            continue
+        if collection_members is not None and obj not in collection_members:
+            continue
+        for key, value in property_clues:
+            actual = obj.get(key, missing)
+            if actual is missing or type(actual) is not type(value) or actual != value:
+                break
+        else:
+            matches.append(obj)
+    return matches
+
+
 def check_navigation(bpy, rows):
     """Select by stored identity and isolate visible group members, restoring the view."""
     view = bpy.context.view_layer

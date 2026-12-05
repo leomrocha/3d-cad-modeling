@@ -98,6 +98,7 @@ Some of these are specialized tools for particular geometries. I still have work
 9. [battery_module.py](../scripts/battery_module.py) — checks the supported battery shells, terminals and tabbed-case patterns.
 10. [driver_checks.py](../scripts/driver_checks.py) — checks the supported Sumitomo driver exterior and component features.
 11. [cadtools/geometry.py](../scripts/cadtools/geometry.py) — native geometry adapter with guarded cylindrical and conical tools.
+12. [repair_blend.py](../skills/cad-model-repair/scripts/repair_blend.py) provides `search_objects` to find objects by native metadata in an open Blender view layer. [Blender search procedure](../skills/cad-model-repair/SKILL.md#search-an-open-blender-view-layer).
 
 ## CAD document cleanup
 
