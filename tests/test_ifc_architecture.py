@@ -6,6 +6,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
     classify, classify_file, create_default_room_zones, main, move_object_layer, regroup_rooms, related_room_features,
@@ -476,7 +477,7 @@ class IFCArchitectureTests(unittest.TestCase):
         model.begin_transaction()
         transaction = model.transaction
         before = model.to_string()
-        with self.assertRaisesRegex(ValueError, "accepts representation items"):
+        with self.assertRaisesRegex(ValueError, "accepts only geometric representation items"):
             move_object_layer(model, wall.GlobalId, source.id(), styled.id())
         self.assertEqual(model.to_string(), before)
         move_object_layer(model, wall.GlobalId, source.id(), destination.id())
@@ -492,22 +493,36 @@ class IFCArchitectureTests(unittest.TestCase):
         from ifcopenshell.api import run
         from ifcopenshell.validate import json_logger, validate
 
-        model, body, _, levels, _ = self.building("IFC2X3")
-        wall, first = self.product(model, body, levels[0])
-        _, second = self.product(model, body, levels[0])
-        source = run("layer.add_layer", model, name="Source")
-        styled = model.create_entity("IfcPresentationLayerWithStyle", Name="Styled",
-                                     AssignedItems=[second.Items[0]], LayerOn=True, LayerFrozen=False,
-                                     LayerBlocked=False, LayerStyles=[])
-        run("layer.assign_layer", model, items=[first, second], layer=source)
-        before = model.to_string()
-        move_object_layer(model, wall.GlobalId, source.id(), styled.id())
-        self.assertEqual(set(styled.AssignedItems), {first, second.Items[0]})
-        logger = json_logger()
-        validate(model, logger, express_rules=True)
-        self.assertEqual(logger.statements, [])
-        model.undo()
-        self.assertEqual(model.to_string(), before)
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, levels, _ = self.building(schema)
+                wall, first = self.product(model, body, levels[0])
+                _, second = self.product(model, body, levels[0])
+                source = run("layer.add_layer", model, name="Source")
+                styled = model.create_entity("IfcPresentationLayerWithStyle", Name="Styled",
+                                             AssignedItems=[second.Items[0]], LayerOn=True, LayerFrozen=False,
+                                             LayerBlocked=False, LayerStyles=[])
+                run("layer.assign_layer", model, items=[first, second], layer=source)
+                before = model.to_string()
+                with patch("format_translation.ifc_architecture.import_module",
+                           side_effect=ModuleNotFoundError("schema rules unavailable")):
+                    with self.assertRaisesRegex(ValueError, f"could not load {schema} rules"):
+                        move_object_layer(model, wall.GlobalId, source.id(), styled.id())
+                self.assertEqual(model.to_string(), before)
+                self.assertFalse(model.history)
+
+                if schema == "IFC2X3":
+                    move_object_layer(model, wall.GlobalId, source.id(), styled.id())
+                    self.assertEqual(set(styled.AssignedItems), {first, second.Items[0]})
+                    logger = json_logger()
+                    validate(model, logger, express_rules=True)
+                    self.assertEqual(logger.statements, [])
+                    model.undo()
+                else:
+                    with self.assertRaisesRegex(ValueError, "accepts only geometric representation items"):
+                        move_object_layer(model, wall.GlobalId, source.id(), styled.id())
+                    self.assertFalse(model.history)
+                self.assertEqual(model.to_string(), before)
 
     def test_default_room_zones_roundtrip_and_native_undo(self):
         import ifcopenshell

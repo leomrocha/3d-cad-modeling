@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from importlib import import_module
 import os
 from pathlib import Path
 import re
@@ -294,9 +295,19 @@ def move_object_layer(model, global_id, source_layer_id, destination_layer_id):
                          f"directly assigned to layer #{source_layer_id}")
     if not source_items.difference(moving):
         raise ValueError(f"Presentation layer #{source_layer_id} requires at least one assigned item")
-    if destination.is_a("IfcPresentationLayerWithStyle") and model.schema != "IFC2X3":
-        raise ValueError(f"Styled presentation layer #{destination_layer_id} accepts representation items, "
-                         "not representation wrappers")
+    if destination.is_a("IfcPresentationLayerWithStyle"):
+        schema_id = model.schema_identifier
+        try:
+            rules = import_module(f"ifcopenshell.express.rules.{schema_id}")
+        except ImportError as error:
+            raise ValueError(f"IfcOpenShell could not load {schema_id} rules for "
+                             f"styled presentation layer #{destination_layer_id}") from error
+        # Every moving member is an IfcRepresentation. ApplicableOnlyToItems
+        # permits geometric representation items and mapped items only. Check
+        # whether this rule exists without invoking its generated assertion.
+        if hasattr(rules, "IfcPresentationLayerWithStyle_ApplicableOnlyToItems"):
+            raise ValueError(f"Styled presentation layer #{destination_layer_id} accepts only "
+                             "geometric representation items and mapped items")
     if not model.history_size:
         raise ValueError("The open IFC model has undo history disabled")
 
