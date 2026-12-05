@@ -72,19 +72,19 @@ Use the [batch delivery procedure](references/batch-delivery.md) to select quali
 
 ### Assign a reviewed material to a DXF solid
 
-1. Select the R2010 DXF source, its SHA-256, one modelspace `3DSOLID` handle and a distinct output DXF path. Inspect the selected record with the installed `material-catalogue` skill and retain its source ID, resource ID, catalogue release, entry ID and reviewed revision.
+1. Select the source DXF, one modelspace `3DSOLID` handle and a new output DXF path. Use the installed `material-catalogue` skill to select a reviewed entry by source ID, resource ID, release, entry ID and revision.
 2. Run the [DXF assignment tool](scripts/dxf_material_assignment.py) with the pinned ezdxf environment. Set `CATALOGUE_SKILL_ROOT` to the installed catalogue skill directory and `CAD_SKILL_ROOT` to this installed skill directory. Use the same `CATALOGUE_DIRECTORY` that contains the reviewed record index.
 
    ```sh
    PYTHONPATH="$CATALOGUE_SKILL_ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}" \
      python3 -B "$CAD_SKILL_ROOT/scripts/dxf_material_assignment.py" assign "$SOURCE" "$OUTPUT" \
-       --handle "$HANDLE" --source-sha256 "$SOURCE_SHA256" --catalogue-directory "$CATALOGUE_DIRECTORY" \
+       --handle "$HANDLE" --catalogue-directory "$CATALOGUE_DIRECTORY" \
        --source-id "$SOURCE_ID" --release "$RELEASE" --resource-id "$RESOURCE_ID" \
        --entry-id "$ENTRY_ID" --revision "$REVISION"
    ```
 
-3. The tool resolves exactly one indexed record and writes its catalogue name and identity as entity XDATA under `CADTOOLS_MATERIAL_V1`. The output retains the entity's layer and drawing appearance material. The tool reopens the staged drawing, compares the assignment and entity tags, verifies the source hash, and publishes the new file. Assignment replacement uses the same command with the assigned drawing as the source and another output path. Record the handle, source and output hashes and assignment from the JSON receipt.
-4. To check a saved drawing after a layer edit, run `python3 -B "$CAD_SKILL_ROOT/scripts/dxf_material_assignment.py" inspect "$DRAWING" --handle "$HANDLE"` with the pinned ezdxf environment. Compare the returned assignment with the receipt. The catalogue index is needed when selecting a record to assign.
+3. The tool saves the selected catalogue identity as entity XDATA under `CADTOOLS_MATERIAL_V1` and prints the solid handle and assignment. It keeps the source DXF version and ASCII or binary encoding when ezdxf supports saving that version and solid. The solid retains its layer and drawing appearance material. To replace an assignment, use the assigned drawing as the source and give a new output path.
+4. To read the assignment in a saved drawing, run `python3 -B "$CAD_SKILL_ROOT/scripts/dxf_material_assignment.py" inspect "$DRAWING" --handle "$HANDLE"` with the pinned ezdxf environment. Development tests cover save and reopen, layer changes and representative DXF versions.
 
 ### Generate positions on a planar reference
 

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 CATALOGUE_SCRIPTS = ROOT / "skills/material-catalogue/scripts"
 SAT = ROOT / "tests/fixtures/sat-sab-persistence/before-save.sat"
+SAB = ROOT / "tests/fixtures/sat-sab-persistence/after-reopen.sab"
 sys.path[0:0] = [str(SCRIPTS), str(CATALOGUE_SCRIPTS)]
 
 import dxf_material_assignment as dxf
@@ -83,9 +84,18 @@ class DXFMaterialAssignment(unittest.TestCase):
     def assign(self, **overrides):
         return dxf.assign(**{
             "source": self.source, "target": self.target, "handle": self.first,
-            "source_sha256": self.source_hash, "catalogue_directory": self.catalogue_directory,
+            "catalogue_directory": self.catalogue_directory,
             **self.identity, **overrides,
         })
+
+    def write_source_variant(self, drawing, filename):
+        from ezdxf.lldxf.tagwriter import TagWriter
+
+        source = self.directory / filename
+        # Export the selected header and tables without ezdxf's pre-save normalization.
+        with source.open("w", encoding="utf-8") as stream:
+            drawing.export_sections(TagWriter(stream, dxfversion=drawing.dxfversion))
+        return source, hashlib.sha256(source.read_bytes()).hexdigest()
 
     def test_cli_assignment_survives_disk_reopen_and_layer_change(self):
         import ezdxf
@@ -97,18 +107,13 @@ class DXFMaterialAssignment(unittest.TestCase):
         ))
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPTS / "dxf_material_assignment.py"), "assign",
-             self.source, self.target, "--handle", self.first.lower(), "--source-sha256", self.source_hash,
+             self.source, self.target, "--handle", self.first.lower(),
              "--catalogue-directory", self.catalogue_directory, "--source-id", "002", "--release", "15.0.0",
              "--resource-id", "soil", "--entry-id", "Soil.Concrete", "--revision", "1"],
             env=env, cwd=self.directory, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        receipt = json.loads(result.stdout)
-        self.assertEqual(receipt["handle"], self.first)
-        self.assertEqual(receipt["assignment"], self.reference)
-        self.assertIsNone(receipt["previous_assignment"])
-        self.assertEqual(receipt["layer"], "Before")
-        self.assertEqual(receipt["result_sha256"], hashlib.sha256(self.target.read_bytes()).hexdigest())
+        self.assertEqual(json.loads(result.stdout), {"handle": self.first, "assignment": self.reference})
         first_reopen = ezdxf.readfile(self.target)
         moved = self.directory / "moved.dxf"
         first_reopen.entitydb[self.first].dxf.layer = "After"
@@ -143,8 +148,7 @@ class DXFMaterialAssignment(unittest.TestCase):
         self.review(revision=2)
         replacement = self.directory / "replacement.dxf"
         assigned_hash = hashlib.sha256(self.target.read_bytes()).hexdigest()
-        receipt = self.assign(source=self.target, source_sha256=assigned_hash, target=replacement, revision=2)
-        self.assertEqual(receipt["previous_assignment"], self.reference)
+        self.assign(source=self.target, target=replacement, revision=2)
         self.assertEqual(dxf.inspect(replacement, self.first), {**self.reference, "revision": 2})
         self.assertEqual(dxf.inspect(self.target, self.first), self.reference)
         self.assertEqual(hashlib.sha256(self.target.read_bytes()).hexdigest(), assigned_hash)
@@ -165,6 +169,127 @@ class DXFMaterialAssignment(unittest.TestCase):
         self.assertGreater(len(tags), 1)
         self.assertTrue(all(tag.code == 1000 and len(tag.value.encode("ascii")) <= 255 for tag in tags))
 
+    def test_assignment_accepts_source_without_writer_appids(self):
+        import ezdxf
+
+        self.review()
+        drawing = ezdxf.readfile(self.source)
+        writer_appids = {"HATCHBACKGROUNDCOLOR", "EZDXF"}
+        for appid in writer_appids:
+            drawing.appids.remove(appid)
+        source, digest = self.write_source_variant(drawing, "minimal-appids.dxf")
+        original = ezdxf.readfile(source)
+        self.assertEqual({record.dxf.name for record in original.appids}, {"ACAD", "CADTOOLS_SOURCE"})
+        self.assign(source=source)
+        reopened = ezdxf.readfile(self.target)
+        self.assertEqual({record.dxf.name for record in reopened.appids},
+                         {"ACAD", "CADTOOLS_SOURCE", dxf.APPID} | writer_appids)
+        for record in original.appids:
+            self.assertEqual(reopened.appids.get(record.dxf.name).dxf.all_existing_dxf_attribs(),
+                             record.dxf.all_existing_dxf_attribs())
+        self.assertEqual(dxf.inspect(self.target, self.first), self.reference)
+        for handle in self.handles:
+            old, new = original.entitydb[handle], reopened.entitydb[handle]
+            self.assertEqual(new.get_xdata("CADTOOLS_SOURCE"), old.get_xdata("CADTOOLS_SOURCE"))
+            self.assertEqual(new.dxf.all_existing_dxf_attribs(), old.dxf.all_existing_dxf_attribs())
+            self.assertEqual(new.sat, old.sat)
+        self.assertIsNone(dxf.inspect(self.target, self.second))
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
+
+    def test_assignment_preserves_preexisting_drawing_limits(self):
+        import ezdxf
+
+        self.review()
+        drawing = ezdxf.readfile(self.source)
+        limits = {
+            "$LIMMIN": (-10, -20), "$LIMMAX": (1234, 5678),
+            "$PLIMMIN": (-30, -40), "$PLIMMAX": (310, 220),
+        }
+        for key, value in limits.items():
+            drawing.header[key] = value
+        source, digest = self.write_source_variant(drawing, "drawing-limits.dxf")
+        original = ezdxf.readfile(source)
+        self.assertNotEqual(tuple(original.modelspace().dxf.limmax), limits["$LIMMAX"])
+        self.assertEqual({key: tuple(original.header[key]) for key in limits}, limits)
+        self.assign(source=source)
+        reopened = ezdxf.readfile(self.target)
+        self.assertEqual({key: tuple(reopened.header[key]) for key in limits}, limits)
+        for old, new in ((original.modelspace(), reopened.modelspace()),
+                         (original.active_layout(), reopened.active_layout())):
+            self.assertEqual((new.dxf.limmin, new.dxf.limmax), (old.dxf.limmin, old.dxf.limmax))
+        self.assertEqual(dxf.inspect(self.target, self.first), self.reference)
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
+
+    def test_assignment_reads_the_source_once_and_saves_without_validation_pass(self):
+        import ezdxf
+        from ezdxf.document import Drawing
+        from ezdxf.lldxf.tagwriter import TagCollector
+
+        self.review()
+        with (
+            patch.object(ezdxf, "readfile", wraps=ezdxf.readfile) as reader,
+            patch.object(Drawing, "saveas", autospec=True, side_effect=Drawing.saveas) as writer,
+            patch.object(TagCollector, "dxftags", side_effect=AssertionError("unexpected tag comparison")),
+            patch.object(hashlib, "file_digest", side_effect=AssertionError("unexpected file digest")),
+        ):
+            self.assign()
+        reader.assert_called_once_with(self.source)
+        writer.assert_called_once()
+        self.assertEqual(dxf.inspect(self.target, self.first), self.reference)
+
+    def test_assignment_preserves_older_and_latest_supported_dxf_versions(self):
+        import ezdxf
+        from ezdxf.lldxf.const import DXF2000, LATEST_DXF_VERSION
+        from ezdxf.lldxf.validator import is_binary_dxf_file
+
+        self.review()
+        for version, encoding, content in (
+            (DXF2000, "asc", self.payload),
+            (LATEST_DXF_VERSION, "bin", SAB.read_bytes()),
+        ):
+            with self.subTest(version=version, encoding=encoding):
+                source = self.directory / f"source-{version}.dxf"
+                output = self.directory / f"assigned-{version}.dxf"
+                drawing = ezdxf.new(version, units=4)
+                solid = drawing.modelspace().add_3dsolid({"color": 5})
+                if version == DXF2000:
+                    solid.sat = content
+                else:
+                    solid.sab = content
+                drawing.saveas(source, fmt=encoding)
+                original = ezdxf.readfile(source)
+                digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                self.assign(source=source, target=output, handle=solid.dxf.handle)
+                reopened = ezdxf.readfile(output)
+                self.assertEqual(reopened.loaded_dxfversion, original.loaded_dxfversion)
+                self.assertEqual(reopened.loaded_dxfversion, version)
+                self.assertEqual(is_binary_dxf_file(output), is_binary_dxf_file(source))
+                read_solid = reopened.entitydb[solid.dxf.handle]
+                self.assertEqual(read_solid.dxf.color, 5)
+                self.assertEqual(read_solid.acis_data, original.entitydb[solid.dxf.handle].acis_data)
+                self.assertEqual(dxf.inspect(output, solid.dxf.handle), self.reference)
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
+
+    def test_assignment_preserves_input_version_when_provider_would_upgrade_it(self):
+        import ezdxf
+        from ezdxf.lldxf.const import DXF14, DXF2000
+
+        self.review()
+        source = self.directory / "legacy.dxf"
+        drawing = ezdxf.new(DXF2000)
+        solid = drawing.modelspace().add_3dsolid()
+        solid.sat = self.payload
+        drawing.saveas(source)
+        data = source.read_bytes().replace(DXF2000.encode("ascii"), DXF14.encode("ascii"), 1)
+        source.write_bytes(data)
+        legacy = ezdxf.readfile(source)
+        self.assertEqual(legacy.loaded_dxfversion, DXF14)
+        self.assertEqual(legacy.dxfversion, DXF2000)
+        with self.assertRaisesRegex(ValueError, "cannot save the source DXF version"):
+            self.assign(source=source, handle=solid.dxf.handle)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(source.read_bytes(), data)
+
     def test_assignment_requires_exact_available_record_and_modelspace_solid(self):
         with self.assertRaisesRegex(ValueError, "unindexed"):
             self.assign()
@@ -176,7 +301,6 @@ class DXFMaterialAssignment(unittest.TestCase):
             ("modelspace 3DSOLID", {"handle": self.other_type}),
             ("nonempty catalogue", {"resource_id": ""}),
             ("one exact reviewed", {"revision": 2}),
-            ("SHA-256 differs", {"source_sha256": "0" * 64}),
         ):
             with self.subTest(overrides=overrides):
                 with self.assertRaisesRegex(ValueError, error):
@@ -194,9 +318,7 @@ class DXFMaterialAssignment(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertEqual(hashlib.sha256(self.source.read_bytes()).hexdigest(), self.source_hash)
 
-    def test_assignment_preserves_existing_destination_and_rejects_bad_metadata(self):
-        import ezdxf
-
+    def test_assignment_preserves_existing_destination(self):
         self.review()
         self.target.write_bytes(b"caller file")
         with self.assertRaisesRegex(ValueError, "new, distinct DXF"):
@@ -204,16 +326,26 @@ class DXFMaterialAssignment(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b"caller file")
         with self.assertRaisesRegex(ValueError, "new, distinct DXF"):
             self.assign(target=self.source)
+
+    def test_assignment_replaces_unreadable_existing_metadata(self):
+        import ezdxf
+
+        self.review()
         drawing = ezdxf.readfile(self.source)
-        drawing.appids.new(dxf.APPID)
-        drawing.entitydb[self.first].set_xdata(dxf.APPID, [(1000, "{}")])
+        appid = dxf.APPID.lower()
+        drawing.appids.new(appid)
+        drawing.entitydb[self.first].set_xdata(appid, [(1000, "x" * 250)] * 65)
         broken = self.directory / "broken.dxf"
         drawing.saveas(broken)
-        new_output = self.directory / "new.dxf"
         digest = hashlib.sha256(broken.read_bytes()).hexdigest()
-        with self.assertRaisesRegex(ValueError, "Invalid catalogue XDATA fields"):
-            self.assign(source=broken, source_sha256=digest, target=new_output)
-        self.assertFalse(new_output.exists())
+        with self.assertRaisesRegex(ValueError, "Catalogue XDATA exceeds size limit"):
+            dxf.inspect(broken, self.first)
+        self.assign(source=broken)
+        self.assertEqual(dxf.inspect(self.target, self.first), self.reference)
+        reopened = ezdxf.readfile(self.target)
+        self.assertEqual(reopened.appids.get(dxf.APPID).dxf.name, appid)
+        self.assertEqual(reopened.entitydb[self.first].get_xdata("CADTOOLS_SOURCE"), [(1000, "source-0")])
+        self.assertEqual(hashlib.sha256(broken.read_bytes()).hexdigest(), digest)
 
 
 if __name__ == "__main__":
