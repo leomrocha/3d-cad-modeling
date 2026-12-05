@@ -15,9 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 TRANSLATOR = 'cad-mcp-translator'
 FORMAT = 'cad-format-translator'
 MATERIAL_CATALOGUE = 'material-catalogue'
+MATERIAL_CATALOGUE_MODULES = (
+    'scripts/material_catalogue.py', 'scripts/material_catalogue_download.py',
+    'scripts/material_catalogue_cli.py',
+)
 MATERIAL_CATALOGUE_ASSETS = (
-    'SKILL.md', 'NOTICE.md', 'scripts/material_catalogue.py',
-    'references/materials-catalogue-sources.md',
+    'SKILL.md', 'NOTICE.md', *MATERIAL_CATALOGUE_MODULES,
+    'references/materials-catalogue-sources.md', 'references/material-source-download.md',
 )
 INDEPENDENT_SKILLS = (TRANSLATOR, FORMAT, 'cad-opencv-setup', MATERIAL_CATALOGUE)
 FORMAT_MODULES = ('blend_exchange.py', 'convert.py', 'routes.py', 'scad_source.py')
@@ -58,7 +62,7 @@ def check_registrations():
     required.update(ROOT / 'translator' / name for name in TRANSLATOR_MODULES)
     required.update(ROOT / 'format_translation' / name for name in FORMAT_MODULES)
     material_catalogue = ROOT / 'skills' / MATERIAL_CATALOGUE
-    required.add(material_catalogue / 'scripts/material_catalogue.py')
+    required.update(material_catalogue / module for module in MATERIAL_CATALOGUE_MODULES)
     for path in required:
         if path.resolve() not in tools:
             failures.append('Tool catalogue entry missing: ' + str(path.relative_to(ROOT)))

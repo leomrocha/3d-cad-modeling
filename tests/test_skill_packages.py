@@ -116,7 +116,15 @@ class IndependentSkills(unittest.TestCase):
                     self.results['skills'][name]['full_original_and_component_instructions'] = 'PASS'
                 if name == 'material-catalogue':
                     self.assertEqual(result['dependencies'], {})
-                    self.assertEqual(result['imported_modules'], ['material_catalogue'])
+                    self.assertEqual(result['imported_modules'], [
+                        'material_catalogue', 'material_catalogue_cli', 'material_catalogue_download',
+                    ])
+                    entry = package / 'scripts/material_catalogue_cli.py'
+                    process = subprocess.run([str(self.python), '-E', '-s', '-B', str(entry), '--help'],
+                                             cwd=self.base, env=self.env, text=True, capture_output=True)
+                    self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                    self.assertIn('{fetch,register}', process.stdout)
+                    self.results['skills'][name]['command_help_entries'] = [entry.stem]
                     continue
                 entries = ['source_intake', 'part_index', 'component_records'] if name == 'cad-source-intake' else \
                           ['dxf_inspect', 'part_index', 'component_records'] if name == 'cad-drawing-inspection' else \
@@ -169,6 +177,88 @@ print(json.dumps({"result": "PASS", "sources": len(catalogue.sources), "index_st
         result = self.run_python('material-catalogue', code)
         self.assertEqual(result, {'result': 'PASS', 'sources': 48, 'index_state': 'unindexed'})
         self.results['skills']['material-catalogue']['source_lookup'] = result
+
+    def test_material_source_acquisition_from_installed_package(self):
+        code = """import contextlib, hashlib, io, json, runpy, tempfile
+from email.message import Message
+from pathlib import Path
+from unittest.mock import patch
+from material_catalogue import load_catalogue
+from material_catalogue_download import AcquisitionStatus, read_manifest, register_original
+
+payload = b'fixture material,conductivity\\nTest Ceramic,0.42\\n'
+sha256 = hashlib.sha256(payload).hexdigest()
+catalogue = load_catalogue()
+manual = catalogue.get_resource("003", "ibu-data")
+direct = catalogue.get_resource("005", "database-tutorial")
+
+def command(*args):
+    argv = [str(Path(sys.argv[1]) / 'material_catalogue_cli.py'), *map(str, args)]
+    with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()) as output:
+        try:
+            runpy.run_path(argv[0], run_name="__main__")
+        except SystemExit as result:
+            return result.code, output.getvalue()
+    raise AssertionError("Expected standalone command exit")
+
+class FixtureResponse(io.BytesIO):
+    status = 200
+    headers = Message()
+
+    def geturl(self):
+        return direct.url
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    original = root / 'fixture data.csv'
+    original.write_bytes(payload)
+    destination = root / 'catalogue'
+    with patch('material_catalogue_download.build_opener', side_effect=AssertionError('network opened')):
+        registered = register_original(
+            source_id="003", release=manual.release, resource=manual,
+            destination=destination, file=original,
+        )
+        replay, output = command(
+            'register', '--source', '003', '--resource', manual.id, '--release', 'UNKNOWN',
+            '--destination', destination, '--file', registered.path,
+        )
+    assert replay == 0
+    assert str(registered.manifest_path) in output
+    assert registered.status == AcquisitionStatus.REGISTERED
+    assert registered.path.read_bytes() == original.read_bytes() == payload
+    assert registered.path.name == original.name
+    local = read_manifest(destination=destination, source_id="003", resource_id=manual.id, sha256=sha256)
+    assert local.publisher_url == manual.url
+    assert local.acquisition == 'registered'
+    assert local.original_filename == original.name
+
+    response = FixtureResponse(payload)
+    response.headers['Content-Length'] = str(len(payload))
+    response.headers['Content-Type'] = 'text/csv'
+    with patch('material_catalogue_download.build_opener') as opener:
+        send = opener.return_value.open
+        send.return_value = response
+        fetched, output = command(
+            'fetch', '--source', '005', '--resource', direct.id, '--release', 'UNKNOWN',
+            '--destination', destination,
+        )
+        send.assert_called_once()
+        assert send.call_args.args[0].full_url == direct.url
+        assert send.call_args.args[0].get_header('Accept-encoding') == 'identity'
+    assert fetched == 0
+    downloaded = read_manifest(destination=destination, source_id="005", resource_id=direct.id, sha256=sha256)
+    assert downloaded.response_url == direct.url
+    assert downloaded.response_headers['Content-Type'] == 'text/csv'
+    assert downloaded.acquisition == 'downloaded'
+    assert not Path(downloaded.local_path).is_absolute()
+    assert (destination / downloaded.local_path).read_bytes() == payload
+    assert sha256 in output
+    assert set(p.name for p in (destination / '.catalogue' / 'manifests').iterdir()) == {'003', '005'}
+print(json.dumps({'result': 'PASS', 'local_registration': True, 'standalone_fetch': True}))
+"""
+        result = self.run_python('material-catalogue', code)
+        self.assertEqual(result, {'result': 'PASS', 'local_registration': True, 'standalone_fetch': True})
+        self.results['skills']['material-catalogue']['source_acquisition'] = result
 
     def test_source_intake_fixture(self):
         code = '''import hashlib,json,tempfile

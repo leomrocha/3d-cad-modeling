@@ -80,7 +80,8 @@ class PackageLifecycle(unittest.TestCase):
         paths = [p for p in builder.source_paths() if Path(p).name != '__init__.py']
         paths += ['translator/' + name for name in builder.TRANSLATOR_MODULES]
         paths += ['format_translation/' + name for name in builder.FORMAT_MODULES]
-        paths.append('skills/' + builder.MATERIAL_CATALOGUE + '/scripts/material_catalogue.py')
+        paths += ['skills/' + builder.MATERIAL_CATALOGUE + '/' + module
+                  for module in builder.MATERIAL_CATALOGUE_MODULES]
         self.write('docs/tools.md', '\n'.join('[tool](../' + p + ')' for p in paths))
         refs = ['skills/' + builder.TRANSLATOR + '/' + asset for asset in builder.TRANSLATOR_ASSETS
                 if asset.startswith('references/')]

@@ -103,9 +103,11 @@ Some of these are specialized tools for particular geometries. I still have work
 
 1. [ocs_document_cleanup.py](../scripts/ocs_document_cleanup.py) — closes the active owned document after matching its saved-file hash, persistence receipt and geometry revision; checks that unrelated documents retain their paths and dirty states. [Cleanup procedure](../skills/cad-ocs-engineering/references/document-cleanup.md).
 
-## Material catalogue source lookup
+## Material catalogue lookup and acquisition
 
 1. [material_catalogue.py](../skills/material-catalogue/scripts/material_catalogue.py) — searches local source metadata by material, grade, property, source or publisher. [Source lookup procedure](../skills/material-catalogue/SKILL.md).
+2. [material_catalogue_download.py](../skills/material-catalogue/scripts/material_catalogue_download.py) — verifies original files and writes artifact manifests and release observations. [Local registration procedure](../skills/material-catalogue/SKILL.md#register-a-local-original).
+3. [material_catalogue_cli.py](../skills/material-catalogue/scripts/material_catalogue_cli.py) — downloads one selected direct resource or registers one local original. [Standalone command](../skills/material-catalogue/references/material-source-download.md).
 
 ## Installed packages and maintenance
 
