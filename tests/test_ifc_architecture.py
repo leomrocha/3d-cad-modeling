@@ -1,13 +1,13 @@
 """Verify storey classification using controlled native IFC fixtures."""
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from format_translation.ifc_architecture import classify, classify_file, main
+from format_translation.ifc_architecture import classify, classify_file, main, search
 
 
 @unittest.skipUnless(importlib.util.find_spec("ifcopenshell"), "requires local IfcOpenShell")
@@ -155,6 +155,62 @@ class IFCArchitectureTests(unittest.TestCase):
         for wall, level in zip(walls, levels, strict=True):
             layer, = get_layers(model, wall)
             self.assertEqual(layer.Identifier, "3dmodeling:ifc-storey:" + level.GlobalId)
+            self.assertEqual(search(model, query="IfcWall", layer=layer.Identifier), [wall])
+
+    def test_search_combines_native_properties_with_layer_and_storey(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.util.element import get_layers
+
+        model, body, _, levels, rooms = self.building()
+        first, _ = self.product(model, body, rooms[0], name="Panel")
+        second, _ = self.product(model, body, rooms[1], name="Panel")
+        self.product(model, body, rooms[0], ifc_class="IfcSlab", name="Panel")
+        wall_type = run("root.create_entity", model, ifc_class="IfcWallType", name="Partition")
+        run("type.assign_type", model, related_objects=[first, second], relating_type=wall_type)
+        group = run("group.add_group", model, name="Review group")
+        run("group.assign_group", model, products=[first, second], group=group)
+        pset = run("pset.add_pset", model, product=first, name="SourceData")
+        run("pset.edit_pset", model, pset=pset, properties={"Finish": "Painted"})
+        classify(model)
+        layer, = get_layers(model, first)
+        query = 'IfcWall, Name="Panel", type="Partition", group="Review group"'
+        self.assertEqual(set(search(model, query=query)), {first, second})
+        self.assertEqual(set(search(model, query=query, storey=levels[0].Name)), {first, second})
+        self.assertEqual(search(model, query=query, storey=levels[1].GlobalId), [second])
+        self.assertEqual(search(model, query=query + ', SourceData.Finish="Painted"', layer=layer.Name), [first])
+        self.assertEqual(search(model, query=query, layer=layer.Identifier, storey=levels[1].GlobalId), [])
+        self.assertEqual(search(model, query=query, layer="Unknown layer"), [])
+        self.assertEqual(search(model, query='IfcWall, location="Room B"'), [second])
+
+    def test_search_cli_returns_identity_without_writing_the_ifc(self):
+        model, body, _, levels, _ = self.building()
+        wall, _ = self.product(model, body, levels[0])
+        other, _ = self.product(model, body, levels[1], name="Elsewhere")
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "original.ifc"
+            model.write(str(source))
+            original = source.read_bytes()
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                main(["search", str(source), "--query", wall.GlobalId])
+            self.assertEqual(stdout.getvalue().split("\t")[:2], [wall.GlobalId, "IfcWall"])
+            self.assertNotIn(other.GlobalId, stdout.getvalue())
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(list(source.parent.iterdir()), [source])
+
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                main(["search", str(source), "--storey", "Unknown"])
+            self.assertEqual(stdout.getvalue(), "")
+            for arguments, diagnostic in (
+                (["--query", "  "], "Provide an IFC selector"),
+                (["--query", "Name="], "Invalid IFC selector"),
+            ):
+                stderr = StringIO()
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as result:
+                    main(["search", str(source), *arguments])
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn(diagnostic, stderr.getvalue())
 
     def test_existing_destination_and_source_are_not_replaced(self):
         with TemporaryDirectory() as directory:

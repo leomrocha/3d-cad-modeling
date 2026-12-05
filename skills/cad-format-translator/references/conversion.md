@@ -65,6 +65,21 @@ Example:
 python3 "$SKILL_ROOT/scripts/ifc_architecture.py" building.ifc classified.ifc
 ```
 
+## Find objects in an IFC model
+
+1. Use the existing [IFC architecture command](../scripts/ifc_architecture.py) in `search` mode with a local Python that imports IfcOpenShell and its selector. Supply the IFC path and at least one search clue:
+   - `--query` accepts a native IfcOpenShell selector. Use existing data such as class, name, GlobalId, type, material, group, classification or property values.
+   - `--storey` matches the exact name or GlobalId of the unique owning storey reached through containment and decomposition. Use the GlobalId to distinguish storeys with the same name.
+   - `--layer` matches the exact name or identifier of a native presentation layer.
+2. Combine these options to narrow the matches. Each result gives the IFC GlobalId, native class and authored name. The command reads the source IFC and writes no file.
+3. Use clues present in the model. The command does not infer a shape or colour from rendered geometry. Native names, groups, classifications and property data keep their existing meanings.
+
+Example:
+
+```sh
+python3 "$SKILL_ROOT/scripts/ifc_architecture.py" search building.ifc --query 'IfcWall, Name*="Panel"' --storey "Level 2"
+```
+
 ## Blender native files (.blend)
 
 1. **Determine scale before writing.** Inspect the active scene, selected mesh, world transform, scene unit system and Unit Scale. For a metric or imperial scene, Unit Scale gives metres per Blender unit (BU). The displayed length label alone does not determine scale. STL coordinates have no embedded unit. If the job and file leave a scale unknown or disagree, pause and ask: “Which physical length does one source unit represent, and which unit should the destination use? Alternatively, which feature should match which dimension on your reference model?” For a new Blender scene, also obtain its intended metric or imperial system and physical length per BU.

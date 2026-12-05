@@ -1,10 +1,11 @@
-"""Name IFC objects and assign their representations to layers by storey."""
+"""Classify IFC objects by storey or search their existing model data."""
 
 import argparse
 from collections import defaultdict
 import os
 from pathlib import Path
 import re
+import sys
 from tempfile import TemporaryDirectory
 
 
@@ -120,30 +121,92 @@ def classify(model):
     return unresolved
 
 
-def classify_file(source, target):
-    """Read an IFC and write its classified derivative without replacing a file."""
+def _read_model(source):
     import ifcopenshell
 
+    try:
+        return ifcopenshell.open(str(source))
+    except ifcopenshell.Error as error:
+        read_error = str(error)
+    raise ValueError(f"Cannot read IFC: {read_error}")
+
+
+def classify_file(source, target):
+    """Read an IFC and write its classified derivative without replacing a file."""
     source, target = Path(source), Path(target)
     if target.suffix.lower() != ".ifc" or not target.parent.is_dir():
         raise ValueError("Provide an IFC output path in an existing directory")
     if target.exists() or target.is_symlink() or source.resolve() == target.resolve():
         raise ValueError("Provide a new, distinct IFC output path")
+    model = _read_model(source)
+    unresolved = classify(model)
+    with TemporaryDirectory(prefix=".ifc-storeys-", dir=target.parent) as stage:
+        derivative = Path(stage) / "classified.ifc"
+        model.write(str(derivative))
+        os.link(derivative, target)
+    return unresolved
+
+
+def search(model, *, query=None, storey=None, layer=None):
+    """Find IFC product occurrences by native selector and optional floor/layer."""
+    from ifcopenshell.util.element import get_elements_by_layer
+
+    if not any(clue and clue.strip() for clue in (query, storey, layer)):
+        raise ValueError("Provide an IFC selector, storey or layer to search")
+
+    matches = None
+    if query and query.strip():
+        from ifcopenshell.util.selector import filter_elements
+        from lark.exceptions import LarkError
+
+        try:
+            matches = filter_elements(model, query)
+        except LarkError as error:
+            raise ValueError(f"Invalid IFC selector: {error}") from None
+
+    if layer is not None:
+        layer_matches = set()
+        for assignment in model.by_type("IfcPresentationLayerAssignment"):
+            if layer in (assignment.Name, assignment.Identifier):
+                layer_matches.update(get_elements_by_layer(model, assignment))
+        matches = layer_matches if matches is None else matches & layer_matches
+
+    if matches is None:
+        matches = model.by_type("IfcProduct")
+    products = (item for item in matches if item.is_a("IfcProduct"))
+    if storey is not None:
+        def matches_storey(item):
+            owners = _owning_storeys(item)
+            if len(owners) != 1:
+                return False
+            owner, = owners
+            return storey in (owner.Name, owner.GlobalId)
+
+        products = filter(matches_storey, products)
+    return sorted(products, key=_identity)
+
+
+def _search_main(argv):
+    parser = argparse.ArgumentParser(prog="ifc_architecture.py search", description=search.__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--query", help="native IfcOpenShell selector")
+    parser.add_argument("--storey", help="exact owning storey name or GlobalId")
+    parser.add_argument("--layer", help="exact presentation layer name or identifier")
+    options = parser.parse_args(argv)
     try:
-        model = ifcopenshell.open(str(source))
-    except ifcopenshell.Error as error:
-        read_error = str(error)
-    else:
-        unresolved = classify(model)
-        with TemporaryDirectory(prefix=".ifc-storeys-", dir=target.parent) as stage:
-            derivative = Path(stage) / "classified.ifc"
-            model.write(str(derivative))
-            os.link(derivative, target)
-        return unresolved
-    raise ValueError(f"Cannot read IFC: {read_error}")
+        model = _read_model(options.source)
+        matches = search(model, query=options.query, storey=options.storey, layer=options.layer)
+    except (OSError, ValueError, RuntimeError, ImportError) as error:
+        parser.exit(2, f"{error}\n")
+    for product in matches:
+        print(f"{_identity(product)}\t{product.is_a()}\t{product.Name or ''!r}")
 
 
 def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "search":
+        return _search_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
