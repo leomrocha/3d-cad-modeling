@@ -201,9 +201,9 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
    1. [Rename the object or room zone](#rename-an-object-in-an-open-ifc-model) by GlobalId. Supply a nonblank name to keep it through automatic name assignment.
    2. [Move the object between two authored layers](#move-an-ifc-object-between-presentation-layers) by object GlobalId and the layers' STEP entity IDs. Its generated floor layer follows its storey containment.
    3. [Edit object group membership](#edit-membership-in-an-ifc-object-group) by group GlobalId and the selected membership relationship GlobalId.
-   4. [Group or split rooms](#group-and-split-ifc-room-zones) by room GlobalId and source membership relationship GlobalId. When creating default zones again, supply any user-identified thermal zone GlobalIds that the model does not designate as thermal.
+   4. [Group or split rooms](#group-and-split-ifc-room-zones) by room GlobalId and source membership relationship GlobalId. Use the actual thermal designation and report ambiguous memberships before moving rooms.
    5. [Read the IFC classification and preserve user properties](#read-ifc-classification-and-preserve-user-properties) by the selected object GlobalId.
-5. Rerun the relevant classification on the same model. Inspect the edited names, layer assignments, memberships and user properties by their exact identifiers. Show whether each requested change is still present. For a revised zone, read its feature relationships again and show the feature GlobalIds that the model now links to it.
+5. Rerun the relevant classification on the same model. Inspect the edited names, layer assignments, memberships and user properties by their exact identifiers. Show whether each requested change is still present. For a revised zone, read its feature relationships again and show the feature GlobalIds that the model links to it. Use [the wall-side report](#read-thermal-assignments-on-each-side-of-an-ifc-wall) for class, storey and both rooms' thermal assignments.
 6. Use `model.undo()` or `model.redo()` on the same model when requested. A changed classification can add its own undo step. Read the affected names and assignments after each history operation. When the user redirects an edit, undo the relevant step and apply the revised selection or values. Save a separate IFC only when requested.
 
 ## Assign an IFC object to a storey
@@ -424,28 +424,24 @@ model.redo()
 
 ## Create provisional thermal zones from IFC rooms
 
-1. Use [IFC object search](#find-objects-in-an-ifc-model) to select all rooms in one pass when the source provides a room classification or property. Pass the resulting GlobalIds to the zoning operation as a batch. For spaces whose purpose is ambiguous, review them with the user or use explicitly selected room IDs. An `IfcSpace` can also represent an area or an exterior space.
-2. In the session holding the open IfcOpenShell model, call `room_zone_memberships` to inspect the selected rooms' native zone associations. The result includes `IfcZone` memberships reached through an enclosing zone group and explicit references to an `IfcSpatialZone` of type `THERMAL`.
-3. Give `create_default_room_zones` the selected room IDs. It creates one provisional `IfcZone` for each selected room with no identified thermal zone and returns the new groups. The zone uses the authored room `Name` or `LongName` when present. Its name stays unset when both are absent. Existing memberships are preserved. A source `IfcZone` with `ObjectType` set to `Thermal` or `Thermal zone`, or an explicit spatial reference to an `IfcSpatialZone` of type `THERMAL`, counts as an existing thermal zone. Pass `thermal_zone_ids` for other existing `IfcZone` groups the source or user identifies as thermal.
-4. Review the new groups before saving the IFC. Repeating the operation with the same rooms keeps the existing groups. Zone membership is a relationship between the room and the zone. Existing room boundaries and physical objects stay unchanged.
-5. Keep the same open model for undo and redo. The batch is one native undo step, or part of the existing transaction when the caller owns it. IFC2X3 uses the model's valid IfcOpenShell authoring user and application context. Save separately when requested.
-
-Example for a source that identifies rooms as `ObjectType="Room"`:
-
-```python
-from ifc_architecture import create_default_room_zones, room_zone_memberships, search
-
-selected_room_ids = [room.GlobalId for room in search(model, query='IfcSpace, ObjectType="Room"')]
-existing = room_zone_memberships(model, selected_room_ids)
-created = create_default_room_zones(model, selected_room_ids, thermal_zone_ids=known_thermal_zone_ids)
-```
+1. During confirmed room creation or a requested automatic assignment, select the room GlobalIds in the open IFC4 or IFC4X3 model. Use the authored room purpose or ask the user to confirm ambiguous spaces. Area-only and exterior spaces are outside the room assignment.
+2. Call `assign_model_room_zones(model, room_ids)`. For each room without a thermal assignment, it creates an `IfcSpatialZone` with `PredefinedType=THERMAL` and an `IfcRelReferencedInSpatialStructure` whose `RelatingStructure` is the zone and whose `RelatedElements` contains the room.
+3. Tell the user which zone is assigned to each room and whether the operation created it. Review every reported conflict by room and zone GlobalId. Existing thermal memberships and daylight references stay intact.
+4. Use the same model for undo and redo. Save the authored model when requested.
 
 ## Group and split IFC room zones
 
-1. In the open IFC model, identify the selected rooms by GlobalId. Read each room's `HasAssignments` for direct `IfcRelAssignsToGroup` relationships whose `RelatingGroup` is an `IfcZone`. Use the relationship's GlobalId to distinguish memberships when a zone has several relationships.
-2. Call `regroup_rooms(model, memberships, destination_zone_id=...)` with the selected `(room_id, source_relationship_id)` pairs. Each pair identifies the membership to remove. Specify `None` for the source relationship to add a room while keeping all of its current memberships.
-3. Give the destination zone's GlobalId to group rooms in an existing zone. Omit the destination to define a new zone, including when splitting selected rooms away from their current zone. Pass `name` only when supplying a name for the new zone. The operation returns the destination zone.
-4. Review the resulting room memberships. Existing zone objects remain in the model. An empty membership relationship is removed where the IFC schema allows the zone to remain empty. IFC2X3 requires a membership relationship for each zone, so a move that would empty a zone leaves the model unchanged. Keep the same open model for native undo and redo. Save separately when requested.
+1. Select the rooms and the exact native membership relationships to move by GlobalId. Inspect `model.get_inverse(room)` for an `IfcRelReferencedInSpatialStructure` whose `RelatedElements` contains the room and whose `RelatingStructure` is a thermal spatial zone. Use that relationship's GlobalId. Use the room's `HasAssignments` to identify a direct membership in a designated legacy thermal group.
+2. Call `regroup_model_rooms(model, memberships, destination_zone_id=...)` with the selected `(room_id, source_relationship_id)` pairs. Use `None` as a source relationship for an unassigned room. To split into a new zone, omit the destination GlobalId and provide its name.
+3. When another thermal membership remains, report it and obtain the exact relationship selection before editing. Factored and inherited group relationships stay intact. Ordinary groups, ordered nesting, daylight zones and unrelated members keep their assignments.
+4. Read the resulting room and wall-side assignments in the same model. Keep the same model for undo and redo and save the authored model when requested.
+
+## Read thermal assignments on each side of an IFC wall
+
+1. Call `read_model_zone_assignment(model, wall_global_id)` on the selected object. Report its class and native storey, and review its thermal assignment alongside the `sides` results.
+2. Use each `boundary_global_id` and `room_global_id` to identify the authored side. Tell the user the zone GlobalIds of each room. One shared wall can have a different thermal zone on each side.
+3. Follow the returned connection-geometry STEP ID and room or object placement STEP IDs to the authored geometry and frames. Read the physical/virtual and internal/external flags. When supplied, follow the opposite-side boundary and opening's parent boundary by GlobalId. Missing geometry or relationships are reported as absent on that specific side.
+4. Use [the related feature results](#find-features-related-to-ifc-rooms-or-zones) and the side's exact relationship ID to select the wall or opening in the native model.
 
 ## Find features related to IFC rooms or zones
 

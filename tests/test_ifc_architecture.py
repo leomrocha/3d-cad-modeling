@@ -12,10 +12,11 @@ import unittest
 from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
-    assign_catalogue_material, assign_model_catalogue_material, assign_model_storey, classify, classify_file,
+    assign_catalogue_material, assign_model_catalogue_material, assign_model_room_zones, assign_model_storey,
+    classify, classify_file,
     classify_model_object, create_default_room_zones, edit_object_group, edit_object_tags, main,
     move_object_layer, read_model_construction, read_model_material_scalars, read_object_classification,
-    read_object_tags, regroup_rooms, related_room_features,
+    read_model_zone_assignment, read_object_tags, regroup_model_rooms, regroup_rooms, related_room_features,
     rename_object, room_zone_memberships, search,
 )
 
@@ -2579,6 +2580,176 @@ end Soil;
         edit = partial(regroup_rooms, model, [(first.GlobalId, relation.GlobalId)],
                        destination_zone_id=destination.GlobalId)
         self.assert_interrupted_edit_recovers(model, edit, "ifcopenshell.api.group.assign_group", assign_group)
+
+    def test_model_thermal_zones_keep_exact_room_sides_and_other_assignments(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.guid import new
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, (storey, _), (first, second) = self.building(schema)
+                wall, _ = self.product(model, body, storey, name="Shared wall")
+                opening, _ = self.product(model, body, ifc_class="IfcOpeningElement", name="Opening")
+                run("feature.add_feature", model, feature=opening, element=wall)
+                legacy_room = run("root.create_entity", model, ifc_class="IfcSpace", name="Manual room")
+                run("aggregate.assign_object", model, products=[legacy_room], relating_object=storey)
+                legacy = run("root.create_entity", model, ifc_class="IfcZone", name="Manual zone")
+                legacy.ObjectType = "Thermal zone"
+                legacy_link = run("group.assign_group", model, products=[legacy_room], group=legacy)
+                ordinary = run("root.create_entity", model, ifc_class="IfcGroup", name="Inspection group")
+                factored = model.create_entity("IfcRelAssignsToGroupByFactor", GlobalId=new(),
+                                              RelatedObjects=[first, wall], RelatingGroup=ordinary, Factor=0.5)
+                assembly = run("root.create_entity", model, ifc_class="IfcElementAssembly")
+                parts = [run("root.create_entity", model, ifc_class="IfcBuildingElementPart") for _ in range(2)]
+                nested = model.create_entity("IfcRelNests", GlobalId=new(),
+                                             RelatingObject=assembly, RelatedObjects=parts)
+                daylight = run("root.create_entity", model, ifc_class="IfcSpatialZone",
+                               predefined_type="DAYLIGHTING")
+                daylight_link = run("spatial.reference_structure", model, products=[first, second],
+                                    relating_structure=daylight)
+                props = run("pset.add_pset", model, product=wall, name="User wall information")
+                run("pset.edit_pset", model, pset=props, properties={"Finish": "Brick"})
+
+                for room in (first, second):
+                    run("geometry.edit_object_placement", model, product=room)
+
+                def boundary(room, feature):
+                    point = model.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))
+                    frame = model.create_entity("IfcAxis2Placement3D", Location=point)
+                    face = model.create_entity("IfcPlane", Position=frame)
+                    connection = model.create_entity("IfcConnectionSurfaceGeometry",
+                                                     SurfaceOnRelatingElement=face)
+                    return model.create_entity(
+                        "IfcRelSpaceBoundary2ndLevel", GlobalId=new(), RelatingSpace=room,
+                        RelatedBuildingElement=feature, ConnectionGeometry=connection,
+                        PhysicalOrVirtualBoundary="PHYSICAL", InternalOrExternalBoundary="INTERNAL",
+                    )
+
+                first_side, second_side = (boundary(room, wall) for room in (first, second))
+                first_side.CorrespondingBoundary = second_side
+                second_side.CorrespondingBoundary = first_side
+                opening_side = boundary(first, opening)
+                opening_side.ParentBoundary = first_side
+                unaffected = (first_side, second_side, opening_side, legacy_link, factored,
+                              nested, daylight_link, props)
+                untouched = {item.GlobalId: item.to_string() for item in unaffected}
+
+                for space_type in ("GFA", "EXTERNAL"):
+                    other_space = run("root.create_entity", model, ifc_class="IfcSpace", name=first.Name)
+                    other_space.PredefinedType = space_type
+                    run("aggregate.assign_object", model, products=[other_space], relating_object=storey)
+                    snapshot = model.to_string()
+                    with self.assertRaisesRegex(ValueError, "expected a room"):
+                        assign_model_room_zones(model, [first.GlobalId, other_space.GlobalId])
+                    self.assertEqual(model.to_string(), snapshot)
+                    self.assertFalse(model.history)
+
+                before = model.to_string()
+                report = assign_model_room_zones(model, [first.GlobalId, second.GlobalId, legacy_room.GlobalId])
+                first_zone, = report[first.GlobalId]["thermal_zone_global_ids"]
+                second_zone, = report[second.GlobalId]["thermal_zone_global_ids"]
+                self.assertNotEqual(first_zone, second_zone)
+                self.assertTrue(report[first.GlobalId]["created"])
+                self.assertTrue(report[second.GlobalId]["created"])
+                self.assertEqual(report[legacy_room.GlobalId], {
+                    "thermal_zone_global_ids": (legacy.GlobalId,), "created": False, "issue": None,
+                })
+                after = model.to_string()
+                model.undo()
+                self.assertEqual(model.to_string(), before)
+                model.redo()
+                self.assertEqual(model.to_string(), after)
+                self.assertFalse(assign_model_room_zones(model, [first.GlobalId])[first.GlobalId]["created"])
+                self.assertEqual(model.to_string(), after)
+
+                wall_info = read_model_zone_assignment(model, wall.GlobalId)
+                self.assertEqual(wall_info["ifc_class"], "IfcWall")
+                self.assertEqual(wall_info["storey_global_id"], storey.GlobalId)
+                self.assertIsNone(wall_info["thermal_zone_global_id"])
+                sides = {side["room_global_id"]: side for side in wall_info["sides"]}
+                for entity, opposite, zone in ((first_side, second_side, first_zone),
+                                               (second_side, first_side, second_zone)):
+                    side = sides[entity.RelatingSpace.GlobalId]
+                    self.assertEqual(side["boundary_global_id"], entity.GlobalId)
+                    self.assertEqual(side["thermal_zone_global_ids"], (zone,))
+                    self.assertEqual(side["connection_geometry_id"], entity.ConnectionGeometry.id())
+                    self.assertEqual(side["object_placement_id"], wall.ObjectPlacement.id())
+                    self.assertEqual(side["room_placement_id"], entity.RelatingSpace.ObjectPlacement.id())
+                    self.assertEqual(side["physical_or_virtual"], "PHYSICAL")
+                    self.assertEqual(side["internal_or_external"], "INTERNAL")
+                    self.assertEqual(side["opposite_boundary_global_id"], opposite.GlobalId)
+                    self.assertIn((wall, entity), related_room_features(
+                        model, zone_ids=[zone])[entity.RelatingSpace])
+                self.assertEqual(read_model_zone_assignment(model, opening.GlobalId)["sides"][0][
+                    "parent_boundary_global_id"], first_side.GlobalId)
+
+                old_first, = model.by_guid(first_zone).ReferencesElements
+                competing = run("root.create_entity", model, ifc_class="IfcSpatialZone", predefined_type="THERMAL")
+                competing_link = run("spatial.reference_structure", model, products=[first],
+                                     relating_structure=competing)
+                before_merge = model.to_string()
+                history_size = len(model.history)
+                issue = assign_model_room_zones(model, [first.GlobalId])[first.GlobalId]
+                self.assertEqual(issue["issue"], "multiple native thermal zones")
+                self.assertEqual(set(issue["thermal_zone_global_ids"]), {first_zone, competing.GlobalId})
+                with self.assertRaisesRegex(ValueError, "another thermal membership"):
+                    regroup_model_rooms(model, [(first.GlobalId, old_first.GlobalId)],
+                                        destination_zone_id=second_zone)
+                self.assertEqual(model.to_string(), before_merge)
+                self.assertEqual(len(model.history), history_size)
+                regroup_model_rooms(model, [(first.GlobalId, link.GlobalId)
+                                           for link in (old_first, competing_link)], destination_zone_id=second_zone)
+                common = read_model_zone_assignment(model, wall.GlobalId)
+                self.assertEqual(common["thermal_zone_global_id"], second_zone)
+                self.assertEqual(len(common["sides"]), 2)
+                self.assertTrue(all(side["thermal_zone_global_ids"] == (second_zone,) for side in common["sides"]))
+                merged = model.to_string()
+                model.undo()
+                self.assertEqual(model.to_string(), before_merge)
+                model.redo()
+                self.assertEqual(model.to_string(), merged)
+
+                move = next(rel for rel in model.by_guid(second_zone).ReferencesElements
+                            if first in rel.RelatedElements)
+                split = regroup_model_rooms(model, [(first.GlobalId, move.GlobalId)], name="Separate room zone")
+                self.assertEqual(split.PredefinedType, "THERMAL")
+                self.assertEqual(split.ReferencesElements[0].RelatedElements, (first,))
+                path = Path(directory) / "authored-model.ifc"
+                model.write(str(path))
+                reopened = ifcopenshell.open(str(path))
+                self.assertEqual([reopened.by_guid(key).to_string() for key in untouched], list(untouched.values()))
+                reopened_sides = read_model_zone_assignment(reopened, wall.GlobalId)["sides"]
+                self.assertEqual({side["room_global_id"]: side["thermal_zone_global_ids"]
+                                  for side in reopened_sides},
+                                 {first.GlobalId: (split.GlobalId,), second.GlobalId: (second_zone,)})
+                logger = json_logger()
+                validate(reopened, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+
+    def test_model_thermal_zone_cancellation_recovers_native_history(self):
+        from ifcopenshell.api import run
+        from format_translation.ifc_architecture import _add_model_zone_reference
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema, operation="default"):
+                model, _, _, _, (room, _) = self.building(schema)
+                edit = partial(assign_model_room_zones, model, [room.GlobalId])
+                self.assert_interrupted_edit_recovers(
+                    model, edit, "format_translation.ifc_architecture._add_model_zone_reference",
+                    _add_model_zone_reference,
+                )
+            with self.subTest(schema=schema, operation="split"):
+                model, _, _, _, (room, other) = self.building(schema)
+                zone = run("root.create_entity", model, ifc_class="IfcSpatialZone", predefined_type="THERMAL")
+                reference = run("spatial.reference_structure", model, products=[room, other], relating_structure=zone)
+                edit = partial(regroup_model_rooms, model, [(room.GlobalId, reference.GlobalId)],
+                               name="Separate room zone")
+                self.assert_interrupted_edit_recovers(
+                    model, edit, "format_translation.ifc_architecture._add_model_zone_reference",
+                    _add_model_zone_reference,
+                )
 
     def test_related_zone_features_keep_room_and_relationship_identity(self):
         import ifcopenshell

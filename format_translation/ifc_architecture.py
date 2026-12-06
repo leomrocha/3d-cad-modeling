@@ -1575,6 +1575,201 @@ def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
     return created
 
 
+def _model_thermal_rooms(model, room_ids):
+    if model.schema not in ("IFC4", "IFC4X3"):
+        raise ValueError("Thermal room assignment requires an IFC4 or IFC4X3 model")
+    rooms = tuple(_ifc_objects_by_id(model, room_ids, "IfcSpace"))
+    for room in rooms:
+        if room.PredefinedType in ("GFA", "EXTERNAL"):
+            raise ValueError(f"{room.GlobalId} is an {room.PredefinedType} space, expected a room")
+    return rooms
+
+
+def _model_room_thermal_zones(model, room, excluded=()):
+    zones = {
+        relation.RelatingStructure for relation in model.get_inverse(room)
+        if relation.is_a("IfcRelReferencedInSpatialStructure") and room in relation.RelatedElements
+        and relation not in excluded and _is_thermal_zone(relation.RelatingStructure)
+    }
+    # An authored legacy group may still describe a room's thermal assignment.
+    pending = [room]
+    visited = set()
+    while pending:
+        member = pending.pop()
+        if member in visited:
+            continue
+        visited.add(member)
+        for relation in member.HasAssignments:
+            if relation in excluded or not relation.is_a("IfcRelAssignsToGroup"):
+                continue
+            group = relation.RelatingGroup
+            if group.is_a("IfcZone"):
+                pending.append(group)
+                if _is_thermal_zone(group):
+                    zones.add(group)
+    return zones
+
+
+def _add_model_zone_reference(model, zone, rooms):
+    from ifcopenshell.api.owner import create_owner_history
+    from ifcopenshell.guid import new
+
+    return model.create_entity("IfcRelReferencedInSpatialStructure", GlobalId=new(),
+                               OwnerHistory=create_owner_history(model),
+                               RelatingStructure=zone, RelatedElements=rooms)
+
+
+def assign_model_room_zones(model, room_ids):
+    """Create default thermal spatial zones for selected rooms without a thermal assignment."""
+    from ifcopenshell.api.root import create_entity
+
+    rooms = _model_thermal_rooms(model, room_ids)
+    report = {}
+    unassigned = []
+    for room in rooms:
+        zones = tuple(sorted(map(_identity, _model_room_thermal_zones(model, room))))
+        if not zones:
+            unassigned.append(room)
+        report[room.GlobalId] = {
+            "thermal_zone_global_ids": zones,
+            "created": False,
+            "issue": "multiple native thermal zones" if len(zones) > 1 else None,
+        }
+    if not unassigned:
+        return report
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        for room in unassigned:
+            zone = create_entity(model, ifc_class="IfcSpatialZone", predefined_type="THERMAL",
+                                 name=room.Name or room.LongName)
+            _add_model_zone_reference(model, zone, [room])
+            report[room.GlobalId].update(thermal_zone_global_ids=(zone.GlobalId,), created=True)
+    except BaseException:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return report
+
+
+def regroup_model_rooms(model, memberships, *, destination_zone_id=None, name=None):
+    """Move explicitly selected thermal memberships to a native thermal spatial zone."""
+    from ifcopenshell.api.root import create_entity
+
+    memberships = tuple(memberships)
+    rooms = {room.GlobalId: room for room in _model_thermal_rooms(model, (item[0] for item in memberships))}
+    destination = None
+    if destination_zone_id is not None:
+        destination, = _ifc_objects_by_id(model, (destination_zone_id,), "IfcSpatialZone")
+        if destination.PredefinedType != "THERMAL" or name is not None:
+            raise ValueError("Select an existing thermal spatial zone or supply a name for a new one")
+    else:
+        _validate_ifc_name(name, "IFC thermal zone")
+
+    selected = defaultdict(set)
+    removals = defaultdict(set)
+    for room_id, relation_id in memberships:
+        if relation_id is None:
+            continue
+        room = rooms[room_id]
+        relation, = _ifc_objects_by_id(model, (relation_id,),
+                                        ("IfcRelReferencedInSpatialStructure", "IfcRelAssignsToGroup"))
+        if relation.is_a("IfcRelReferencedInSpatialStructure"):
+            zone, members = relation.RelatingStructure, relation.RelatedElements
+        elif relation.is_a() == "IfcRelAssignsToGroup":
+            zone, members = relation.RelatingGroup, relation.RelatedObjects
+        else:
+            raise ValueError(f"Thermal edit preserves the factored relationship {relation_id!r}")
+        if room not in members or not _is_thermal_zone(zone):
+            raise ValueError(f"Room {room_id!r} has no editable thermal membership in {relation_id!r}")
+        if zone != destination:
+            selected[room].add(relation)
+            removals[relation].add(room)
+
+    additions = []
+    for room in rooms.values():
+        remaining = _model_room_thermal_zones(model, room, selected[room])
+        if remaining - {destination}:
+            raise ValueError(f"Room {room.GlobalId!r} has another thermal membership; select its relationship")
+        if destination not in remaining:
+            additions.append(room)
+    if not removals and not additions:
+        return destination
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        for relation, removed in removals.items():
+            if relation.is_a("IfcRelReferencedInSpatialStructure"):
+                remaining = [member for member in relation.RelatedElements if member not in removed]
+                if remaining:
+                    relation.RelatedElements = remaining
+                else:
+                    model.remove(relation)
+            else:
+                _set_group_members(model, relation, [member for member in relation.RelatedObjects
+                                                     if member not in removed])
+        if destination is None:
+            destination = create_entity(model, ifc_class="IfcSpatialZone", predefined_type="THERMAL", name=name)
+        if additions:
+            _add_model_zone_reference(model, destination, additions)
+    except BaseException:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return destination
+
+
+def read_model_zone_assignment(model, global_id):
+    """Report a model occurrence and its native thermal assignment by room boundary."""
+    if model.schema not in ("IFC4", "IFC4X3"):
+        raise ValueError("Thermal assignment reporting requires an IFC4 or IFC4X3 model")
+    product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
+    report = read_object_classification(model, global_id)
+    storeys = _model_floor_storeys(product)
+    storey_id = next(iter(storeys)).GlobalId if len(storeys) == 1 else None
+    sides = []
+    for boundary in getattr(product, "ProvidesBoundaries", ()):
+        room = boundary.RelatingSpace
+        if not room.is_a("IfcSpace"):
+            continue
+        zone_ids = tuple(sorted(map(_identity, _model_room_thermal_zones(model, room))))
+        connection = boundary.ConnectionGeometry
+        sides.append({
+            "boundary_global_id": boundary.GlobalId,
+            "room_global_id": room.GlobalId,
+            "thermal_zone_global_ids": zone_ids,
+            "connection_geometry_id": connection.id() if connection is not None else None,
+            "room_placement_id": room.ObjectPlacement.id() if room.ObjectPlacement is not None else None,
+            "object_placement_id": product.ObjectPlacement.id() if product.ObjectPlacement is not None else None,
+            "physical_or_virtual": boundary.PhysicalOrVirtualBoundary,
+            "internal_or_external": boundary.InternalOrExternalBoundary,
+            "opposite_boundary_global_id": _identity(boundary.CorrespondingBoundary)
+            if getattr(boundary, "CorrespondingBoundary", None) is not None else None,
+            "parent_boundary_global_id": _identity(boundary.ParentBoundary)
+            if getattr(boundary, "ParentBoundary", None) is not None else None,
+        })
+    # Keep one result per authored boundary, even when both rooms share a zone.
+    unresolved = [issue for issue in report["unresolved"]
+                  if not issue.startswith(("owning storey ", "no owning storey", "multiple native owning storeys"))]
+    if not storey_id:
+        unresolved.append("no unique owning storey")
+    return {**report, "global_id": global_id, "name": product.Name, "storey_global_id": storey_id,
+            "unresolved": tuple(unresolved),
+            "sides": tuple(sorted(sides, key=lambda side: side["boundary_global_id"]))}
+
+
 def _group_relationship_inverse(model, group_class):
     from ifcopenshell import schema_by_name
 
