@@ -324,6 +324,25 @@ from ifc_architecture import read_model_material_scalars
 scalars = read_model_material_scalars(material)
 ```
 
+## Inspect construction in an open IFC model
+
+1. Select the occurrence or element type by GlobalId in the open IFC4 or IFC4X3 model. Call `read_model_construction(model, global_id)` from the [architecture helper](../scripts/ifc_architecture.py). It returns the assignment owner and the existing `IfcRelAssociatesMaterial` relationship. It reads a direct assignment first and follows the assigned type when the occurrence has no direct assignment. It returns `(None, None)` for an unassigned object and reports competing assignments for review. The operation reads the model without creating assignments or history entries.
+2. Read `relationship.RelatingMaterial` in its native IFC form:
+   1. **Occurrence layer usage.** Read the ordered `ForLayerSet.MaterialLayers`. Keep each layer's material, thickness and any `IfcMaterialLayerWithOffsets` axis and offsets. Keep the usage's axis, direction sense, offset and any extent. Interpret the reference line in the occurrence's local frame using its existing `ObjectPlacement`. Read lengths in the project's declared length unit.
+   2. **Type layer stack.** Read the ordered `IfcMaterialLayerSet.MaterialLayers` from the assigned type. Occurrence orientation and offset come from an authored usage relationship when present.
+   3. **Constituents and profiles.** Keep constituent fractions and any profile usage, cardinal point and extent in their native structures. Describe them as constituents or profiles.
+   4. **Parts and single materials.** Follow the existing decomposition relationships and inspect each independently modelled part by its own GlobalId. A single `IfcMaterial` keeps its own assignment.
+3. Use the existing authoring operation for the requested model edit and save the authored model when requested. Preserve its material relationships, construction records and reference frame. Inspect each identified layer material with the [scalar property procedure](#inspect-scalar-properties-of-an-ifc-model-material) and its [source observations](#inspect-material-source-observations-in-an-open-ifc-model) where relevant.
+
+```python
+from ifc_architecture import read_model_construction
+
+owner, relationship = read_model_construction(model, global_id)
+if relationship is not None:
+    construction = relationship.RelatingMaterial
+    print(owner.GlobalId, construction.is_a())
+```
+
 ## Edit membership in an IFC object group
 
 1. Use [IFC object search](#find-objects-in-an-ifc-model) with a selector such as `IfcGroup, Name="Objects"` or the known group GlobalId. Choose the `IfcGroup` result by GlobalId when names repeat.

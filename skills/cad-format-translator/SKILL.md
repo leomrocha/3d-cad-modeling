@@ -24,6 +24,7 @@ For an IFC export request, select and invoke the existing exporter. Give the use
    3. [Group and split IFC room zones](references/conversion.md#group-and-split-ifc-room-zones).
    4. [Edit membership in an IFC object group](references/conversion.md#edit-membership-in-an-ifc-object-group).
    5. [Find features related to IFC rooms or zones](references/conversion.md#find-features-related-to-ifc-rooms-or-zones) using the existing source relationships and the returned feature GlobalIds.
+   6. [Inspect construction in the open IFC model](references/conversion.md#inspect-construction-in-an-open-ifc-model) by object GlobalId. Preserve the selected material assignment, layer order, dimensions and reference frame during model edits.
 6. After qualifying a reusable script or route, ask if the user wants a local contribution preview. Include only shareable code, mappings and fixtures. Show the final diff, commit, destination and branch. Push and open the PR only after separate explicit approval of that exact revision and destination.
 
 ## Source-bound delivery checks

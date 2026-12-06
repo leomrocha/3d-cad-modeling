@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
     assign_catalogue_material, assign_model_catalogue_material, classify, classify_file, create_default_room_zones, edit_object_group, edit_object_tags, main,
-    move_object_layer, read_model_material_scalars, read_object_classification, read_object_tags, regroup_rooms, related_room_features,
+    move_object_layer, read_model_construction, read_model_material_scalars, read_object_classification,
+    read_object_tags, regroup_rooms, related_room_features,
     rename_object, room_zone_memberships, search,
 )
 
@@ -65,6 +66,143 @@ class IFCArchitectureTests(unittest.TestCase):
         transform[:3, 3] = [4.0, -3.0, 0.25]
         run("geometry.edit_object_placement", model, product=product, matrix=transform)
         return product, representation
+
+    def test_native_construction_survives_model_edit_and_reopen(self):
+        import ifcopenshell
+        import numpy as np
+        from ifcopenshell.api import run
+        from ifcopenshell.util.placement import get_local_placement
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, levels, _ = self.building(schema)
+                project, = model.by_type("IfcProject")
+                length, = project.UnitsInContext.Units
+                length.Prefix = "MILLI"
+                wall, _ = self.product(model, body, levels[0], name="Source wall")
+                reversed_wall, _ = self.product(model, body, levels[0], name="Opposite usage")
+                reversed_frame = np.diag([-1.0, -1.0, 1.0, 1.0])
+                reversed_frame[:3, 3] = [-4.0, 3.0, 0.25]
+                run("geometry.edit_object_placement", model, product=reversed_wall, matrix=reversed_frame)
+                inherited_wall, _ = self.product(model, body, levels[0], name="Type only")
+                sibling, _ = self.product(model, body, levels[0], name="Untouched wall")
+                wall_type = run("root.create_entity", model, ifc_class="IfcWallType", name="Source type")
+                model.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(),
+                                    RelatedObjects=[wall, reversed_wall, inherited_wall], RelatingType=wall_type)
+
+                core = model.create_entity("IfcMaterial", Name="Source material")
+                finish = model.create_entity("IfcMaterial", Name="Comparison layer material")
+                density = model.create_entity("IfcPropertySingleValue", Name="MassDensity",
+                                              NominalValue=model.create_entity("IfcMassDensityMeasure", 2250.0))
+                properties = model.create_entity("IfcMaterialProperties", Name="Pset_MaterialCommon",
+                                                 Material=core, Properties=[density])
+                reference = model.create_entity("IfcLibraryReference", Identification="source-core")
+                source_link = model.create_entity("IfcExternalReferenceRelationship", RelatingReference=reference,
+                                                  RelatedResourceObjects=[core])
+                core_layer = model.create_entity("IfcMaterialLayer", Material=core, LayerThickness=150.0)
+                finish_layer = model.create_entity("IfcMaterialLayerWithOffsets", Material=finish,
+                                                   LayerThickness=50.0, OffsetDirection="AXIS3",
+                                                   OffsetValues=[-5.0, 10.0])
+                stack = model.create_entity("IfcMaterialLayerSet", MaterialLayers=[core_layer, finish_layer])
+                usage = model.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=stack,
+                                            LayerSetDirection="AXIS2", DirectionSense="POSITIVE",
+                                            OffsetFromReferenceLine=-25.0, ReferenceExtent=3000.0)
+                reverse = model.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=stack,
+                                              LayerSetDirection="AXIS2", DirectionSense="NEGATIVE",
+                                              OffsetFromReferenceLine=25.0, ReferenceExtent=3000.0)
+
+                def assign(owner, material):
+                    return model.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(),
+                                               RelatedObjects=[owner], RelatingMaterial=material)
+
+                type_relation = assign(wall_type, stack)
+                relations = [(wall, wall, assign(wall, usage)),
+                             (reversed_wall, reversed_wall, assign(reversed_wall, reverse)),
+                             (inherited_wall, wall_type, type_relation),
+                             (wall_type, wall_type, type_relation),
+                             (sibling, sibling, assign(sibling, core))]
+
+                constituent_object, _ = self.product(model, body, levels[0], name="Constituent object")
+                constituents = [model.create_entity("IfcMaterialConstituent", Material=material, Fraction=fraction)
+                                for material, fraction in ((core, 0.75), (finish, 0.25))]
+                constituent_set = model.create_entity("IfcMaterialConstituentSet",
+                                                      MaterialConstituents=constituents)
+                relations.append((constituent_object, constituent_object, assign(constituent_object, constituent_set)))
+
+                profile_object, _ = self.product(model, body, levels[0], "IfcColumn", "Profile object")
+                profile = model.create_entity("IfcRectangleProfileDef", ProfileType="AREA", XDim=150.0, YDim=200.0)
+                material_profile = model.create_entity("IfcMaterialProfile", Material=core, Profile=profile)
+                profile_set = model.create_entity("IfcMaterialProfileSet", MaterialProfiles=[material_profile])
+                profile_usage = model.create_entity("IfcMaterialProfileSetUsage", ForProfileSet=profile_set,
+                                                    CardinalPoint=5, ReferenceExtent=2000.0)
+                relations.append((profile_object, profile_object, assign(profile_object, profile_usage)))
+
+                assembly = run("root.create_entity", model, ifc_class="IfcElementAssembly", name="Assembly")
+                part = run("root.create_entity", model, ifc_class="IfcBuildingElementPart", name="Independent part")
+                decomposition = run("aggregate.assign_object", model, products=[part], relating_object=assembly)
+                relations.append((part, part, assign(part, finish)))
+                expected_entities = [length, core, finish, density, properties, reference, source_link,
+                                     core_layer, finish_layer, stack, usage, reverse,
+                                     *constituents, constituent_set, profile, material_profile, profile_set,
+                                     profile_usage, assembly, part, decomposition, sibling]
+                expected_text = {entity.id(): str(entity) for entity in expected_entities}
+                frames = {element.GlobalId: get_local_placement(element.ObjectPlacement)
+                          for element in (wall, reversed_wall, inherited_wall, sibling)}
+                source = Path(directory) / "authored.ifc"
+                model.write(str(source))
+                original = source.read_bytes()
+                before = model.to_string()
+                self.assertEqual(read_model_construction(model, assembly.GlobalId), (None, None))
+                for target, owner, relation in relations:
+                    self.assertEqual(read_model_construction(model, target.GlobalId), (owner, relation))
+                self.assertEqual(model.to_string(), before)
+                self.assertFalse(model.history)
+
+                rename_object(model, wall.GlobalId, "Edited wall")
+                model.undo()
+                self.assertEqual(model.to_string(), before)
+                model.redo()
+                classify(model)
+                saved = Path(directory) / "model-edit.ifc"
+                model.write(str(saved))
+                reopened = ifcopenshell.open(str(saved))
+                self.assertEqual(reopened.by_guid(wall.GlobalId).Name, "Edited wall")
+                self.assertEqual(source.read_bytes(), original)
+                for target, owner, relation in relations:
+                    resolved_owner, resolved_relation = read_model_construction(reopened, target.GlobalId)
+                    self.assertEqual(resolved_owner.GlobalId, owner.GlobalId)
+                    self.assertEqual(str(resolved_relation), str(relation))
+                _, reopened_relation = read_model_construction(reopened, wall.GlobalId)
+                reopened_usage = reopened_relation.RelatingMaterial
+                self.assertEqual([(layer.Material.Name, layer.LayerThickness)
+                                  for layer in reopened_usage.ForLayerSet.MaterialLayers],
+                                 [("Source material", 150.0), ("Comparison layer material", 50.0)])
+                self.assertEqual((reopened_usage.LayerSetDirection, reopened_usage.DirectionSense,
+                                  reopened_usage.OffsetFromReferenceLine), ("AXIS2", "POSITIVE", -25.0))
+                self.assertEqual({entity_id: str(reopened.by_id(entity_id)) for entity_id in expected_text},
+                                 expected_text)
+                for global_id, expected in frames.items():
+                    np.testing.assert_array_equal(get_local_placement(reopened.by_guid(global_id).ObjectPlacement),
+                                                  expected)
+                logger = json_logger()
+                validate(reopened, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+
+    def test_read_model_construction_rejects_competing_assignments_without_editing(self):
+        import ifcopenshell
+
+        model, body, _, levels, _ = self.building()
+        wall, _ = self.product(model, body, levels[0])
+        for name in ("First assignment", "Second assignment"):
+            material = model.create_entity("IfcMaterial", Name=name)
+            model.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(),
+                                RelatedObjects=[wall], RelatingMaterial=material)
+        before = model.to_string()
+        with self.assertRaisesRegex(ValueError, "multiple material assignments"):
+            read_model_construction(model, wall.GlobalId)
+        self.assertEqual(model.to_string(), before)
+        self.assertFalse(model.history)
 
     def test_model_material_reference_preserves_scope_and_resolves_exact_reviewed_revision(self):
         import ifcopenshell

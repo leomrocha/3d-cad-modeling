@@ -557,6 +557,20 @@ def _material_relations(obj):
     return [relation for relation in obj.HasAssociations if relation.is_a("IfcRelAssociatesMaterial")]
 
 
+def read_model_construction(model, global_id):
+    """Return the native material-assignment owner and relationship, without editing the model."""
+    if model.schema == "IFC2X3":
+        raise ValueError("IFC construction inspection requires IFC4 or IFC4X3")
+    element, = _ifc_objects_by_id(model, (global_id,), ("IfcElement", "IfcElementType"))
+    assignments = [(element, relation) for relation in _material_relations(element)]
+    if not assignments:
+        assignments = [(link.RelatingType, relation) for link in getattr(element, "IsTypedBy", ())
+                       for relation in _material_relations(link.RelatingType)]
+    if len(assignments) > 1:
+        raise ValueError(f"IFC object {global_id} has multiple material assignments")
+    return assignments[0] if assignments else (None, None)
+
+
 def assign_catalogue_material(model, global_id, *, catalogue_directory,
                               source_id, release, resource_id, source_record_id, revision):
     """Assign the first reviewed catalogue material to an existing IFC product."""
