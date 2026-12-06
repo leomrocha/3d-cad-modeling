@@ -47,3 +47,16 @@ Run the standalone command from the installed material-catalogue skill directory
 4. A successful registration reports the stored original path, SHA-256 and manifest path. If registration reports `unregistered` and gives a saved path, correct the reported error and retry `register` with that path and the same source ID, resource ID, release and catalogue directory.
 
 See the [standalone command reference]({{ site.repository_url }}/blob/{{ site.source_branch }}/skills/material-catalogue/references/material-source-download.md) for conflict and retry results.
+
+## Use a reviewed record for IFC assignment
+
+1. Inspect the selected entry from the same local catalogue directory. Use Python 3.12 from the installed material-catalogue skill directory and substitute the five selectors from the reviewed entry.
+
+   ```sh
+   python3 -B scripts/material_catalogue_cli.py inspect-values \
+     --destination "$CATALOGUE_DIRECTORY" --source SOURCE_ID \
+     --resource RESOURCE_ID --release RELEASE --record ENTRY_ID --revision REVISION
+   ```
+
+2. Select the occurrence by GlobalId in the open IFC4 or IFC4X3 model. Pass the same catalogue directory and five selectors to the [IFC material assignment procedure]({{ site.repository_url }}/blob/{{ site.source_branch }}/skills/cad-format-translator/references/conversion.md#assign-a-catalogue-material-to-an-open-ifc-object). The procedure assigns the reviewed material to an unassigned occurrence. An existing different, inherited or layered material assignment stays in place.
+3. Use the same GlobalId when [reviewing or revising the building classification]({{ site.repository_url }}/blob/{{ site.source_branch }}/skills/cad-format-translator/references/conversion.md#review-and-revise-an-ifc-building-classification). For a requested saved-file check, find that GlobalId in the reopened IFC and compare the occurrence's catalogue name, release and entry ID with the reviewed entry.

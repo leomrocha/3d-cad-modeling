@@ -13,6 +13,7 @@
    2. [Export IFC from a CAD application](cad-format-translator/references/conversion.md#export-ifc-from-a-cad-application).
 
 6. [Material catalogue](material-catalogue/SKILL.md) — searches source metadata, registers originals, and compiles, searches and corrects reviewed local records. [Identify material candidates from pictures, records or details](material-catalogue/SKILL.md#identify-material-candidates-from-source-evidence). [Standalone material source download](material-catalogue/references/material-source-download.md).
+   1. [Use a reviewed record for IFC assignment](material-catalogue/SKILL.md#use-a-reviewed-record-for-ifc-assignment).
 
 7. [Assign a reviewed material to a DXF object](cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-to-a-dxf-object) — saves an exact reviewed catalogue assignment on one modelspace DXF `3DSOLID` or `MESH` in a new drawing.
 

@@ -80,6 +80,12 @@ description: Find material data sources for CAD materials by material, grade or 
 4. Present each plausible candidate for user review. Give the target, material name, grade where recorded, catalogue source title, release, source ID, resource ID, entry ID and reviewed revision. Give each supporting observation and its source locator, then explain the link to the entry. Label any catalogue property values separately from the source observations. Keep different plausible records visible. Reconcile clues by target, layer and date. For a conflict that still affects the same target, show each attributed statement and the candidate it supports. When a supplied source is unreadable or inaccessible, identify the affected evidence and use the sources you can inspect. If an observation supports only a family or yields no reviewed candidate, state what the observation supports and where the match stops.
 5. Return the candidates for the user's choice. Material assignment is a separate operation using the reviewed identity the user selects.
 
+## Use a reviewed record for IFC assignment
+
+1. In the job's local catalogue, open the selected entry with `inspect-values --destination DIRECTORY --source SOURCE_ID --resource RESOURCE_ID --release RELEASE --record ENTRY_ID --revision REVISION`. Use the five selectors from that reviewed entry.
+2. For the requested assignment, pass the same catalogue directory and selectors to the `cad-format-translator` procedure **Assign a catalogue material to an open IFC object**. In the open IFC4 or IFC4X3 model, select the occurrence by its GlobalId. The procedure assigns the reviewed material to an unassigned occurrence. An existing different, inherited or layered material assignment stays in place.
+3. Use the same GlobalId in **Review and revise an IFC building classification** in `cad-format-translator`. For a requested saved-file check, find that GlobalId in the reopened IFC and compare the occurrence's catalogue name, release and entry ID with the reviewed entry.
+
 ## Select a reviewed record for DXF assignment
 
 1. Use `inspect-values --destination DIRECTORY --source SOURCE_ID --resource RESOURCE_ID --release RELEASE --record ENTRY_ID --revision REVISION` to review the selected entry. Give the `cad-ocs-engineering` procedure **Assign a reviewed material to a DXF object** the catalogue directory and all five selectors.
