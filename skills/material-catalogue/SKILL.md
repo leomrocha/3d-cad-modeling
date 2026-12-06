@@ -83,7 +83,7 @@ description: Find material data sources for CAD materials by material, grade or 
 ## Use a reviewed record for IFC assignment
 
 1. In the job's local catalogue, open the selected entry with `inspect-values --destination DIRECTORY --source SOURCE_ID --resource RESOURCE_ID --release RELEASE --record ENTRY_ID --revision REVISION`. Use the five selectors from that reviewed entry.
-2. For the requested assignment, pass the same catalogue directory and selectors to the `cad-format-translator` procedure **Assign a catalogue material to an open IFC object**. In the open IFC4 or IFC4X3 model, select the occurrence by its GlobalId. The procedure assigns the reviewed material to an unassigned occurrence. An existing different, inherited or layered material assignment stays in place.
+2. Use the `cad-format-translator` procedure **Assign a catalogue material to an open IFC object** to identify an eligible unassigned object by GlobalId in the open IFC4 or IFC4X3 model. Pass the same catalogue directory and selectors to assign the reviewed material. An existing different, inherited or layered material assignment stays in place.
 3. Use the same GlobalId in **Review and revise an IFC building classification** in `cad-format-translator`. For a requested saved-file check, find that GlobalId in the reopened IFC and compare the occurrence's catalogue name, release and entry ID with the reviewed entry.
 
 ## Select a reviewed record for DXF assignment
