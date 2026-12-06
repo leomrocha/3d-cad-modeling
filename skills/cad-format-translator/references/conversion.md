@@ -138,8 +138,24 @@ python3 "$SKILL_ROOT/scripts/ifc_architecture.py" building.ifc classified.ifc
 3. Use clues present in the model. The command does not infer a shape or colour from rendered geometry. Native names, groups, classifications and property data keep their existing meanings.
 4. To find a room zone by name, use a selector such as `IfcZone, Name="Room A"`. To find it by GlobalId, pass the GlobalId as the selector. Pass that result to the [related-feature command](#find-features-related-to-ifc-rooms-or-zones) or the [rename operation](#rename-an-object-in-an-open-ifc-model).
 5. To find an object group, use the selector in [Edit membership in an IFC object group](#edit-membership-in-an-ifc-object-group). Search for groups and room zones with `--query` alone. Storey and layer searches return products.
+6. To refine a search by assigned IFC type, use `get_type` from `ifcopenshell.util.element` on a matching occurrence in the open model. Read the assigned type's `Name` and `GlobalId` when a type is present. The occurrence class describes the object, for example `IfcWall`. The assigned type is a separate IFC record that can be shared by multiple occurrences.
+7. Use `type="..."` in `--query` or `search(model, query=...)` to match the assigned type's exact name or GlobalId. Use the GlobalId when type names repeat or contain quotation marks. Combine the query with the existing storey and layer filters to narrow the matches.
 
-Example:
+Example in the active Python session:
+
+```python
+from ifc_architecture import search
+from ifcopenshell.util.element import get_type
+
+occurrence = model.by_guid(selected_global_id)
+assigned_type = get_type(occurrence)
+if assigned_type is not None:
+    print(assigned_type.Name, assigned_type.GlobalId)
+    matches = search(model, query=f'type="{assigned_type.GlobalId}"',
+                     storey=storey_global_id, layer=layer_name)
+```
+
+Example on the command line:
 
 ```sh
 python3 "$SKILL_ROOT/scripts/ifc_architecture.py" search building.ifc --query 'IfcWall, Name*="Panel"' --storey "Level 2"
