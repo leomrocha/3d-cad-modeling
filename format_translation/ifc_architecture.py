@@ -192,7 +192,7 @@ def _layer_products(model, assignment):
 
 
 def search(model, *, query=None, storey=None, layer=None):
-    """Find IFC product occurrences by native selector and optional floor/layer."""
+    """Find IFC products by selector, storey or layer, and room zones by selector."""
     if not any(clue and clue.strip() for clue in (query, storey, layer)):
         raise ValueError("Provide an IFC selector, storey or layer to search")
 
@@ -213,9 +213,13 @@ def search(model, *, query=None, storey=None, layer=None):
                 layer_matches.update(_layer_products(model, assignment))
         matches = layer_matches if matches is None else matches & layer_matches
 
+    include_room_zones = matches is not None and storey is None and layer is None
     if matches is None:
         matches = model.by_type("IfcProduct")
-    products = (item for item in matches if item.is_a("IfcProduct"))
+    objects = (
+        item for item in matches
+        if item.is_a("IfcProduct") or (include_room_zones and item.is_a("IfcZone"))
+    )
     if storey is not None:
         def matches_storey(item):
             owners = _owning_storeys(item)
@@ -224,8 +228,8 @@ def search(model, *, query=None, storey=None, layer=None):
             owner, = owners
             return storey in (owner.Name, owner.GlobalId)
 
-        products = filter(matches_storey, products)
-    return sorted(products, key=_identity)
+        objects = filter(matches_storey, objects)
+    return sorted(objects, key=_identity)
 
 
 def _validate_ifc_name(name, label):
@@ -611,8 +615,8 @@ def _search_main(argv):
         matches = search(model, query=options.query, storey=options.storey, layer=options.layer)
     except (OSError, ValueError, RuntimeError, ImportError) as error:
         parser.exit(2, f"{error}\n")
-    for product in matches:
-        print(f"{_identity(product)}\t{product.is_a()}\t{product.Name or ''!r}")
+    for obj in matches:
+        print(f"{_identity(obj)}\t{obj.is_a()}\t{obj.Name or ''!r}")
 
 
 def _related_main(argv):

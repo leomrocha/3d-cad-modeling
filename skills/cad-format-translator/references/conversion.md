@@ -75,6 +75,7 @@ python3 "$SKILL_ROOT/scripts/ifc_architecture.py" building.ifc classified.ifc
    - `--layer` matches the exact name or identifier of a native presentation layer.
 2. Combine these options to narrow the matches. Each result gives the IFC GlobalId, native class and authored name. The command reads the source IFC and writes no file.
 3. Use clues present in the model. The command does not infer a shape or colour from rendered geometry. Native names, groups, classifications and property data keep their existing meanings.
+4. To find a room zone by name, use a selector such as `IfcZone, Name="Room A"`. To find it by GlobalId, pass the GlobalId as the selector. Pass that result to the [related-feature command](#find-features-related-to-ifc-rooms-or-zones) or the [rename operation](#rename-an-object-in-an-open-ifc-model). Storey and layer searches return matching products. Search for an `IfcZone` without these options.
 
 Example:
 
@@ -84,11 +85,10 @@ python3 "$SKILL_ROOT/scripts/ifc_architecture.py" search building.ifc --query 'I
 
 ## Rename an object in an open IFC model
 
-1. For a product, use [IFC object search](#find-objects-in-an-ifc-model) to identify its GlobalId.
-2. For a room zone (`IfcZone`), use [room zone memberships](#create-provisional-thermal-zones-from-ifc-rooms) to identify its GlobalId.
-3. In the Python session holding the open IfcOpenShell model, import `rename_object` from the [installed architecture helper](../scripts/ifc_architecture.py). Pass the open model, exact GlobalId and requested name. A room zone rename preserves its room memberships.
-4. With IfcOpenShell history enabled, a rename has one native undo step. If a transaction is already open, the rename joins that transaction and its caller controls when it ends. Use `model.undo()` and `model.redo()` on the same model instance after ending the transaction. A different edit after undo replaces the old redo choice.
-5. Keep the same open model for the edit and its history. A new process or reopening the IFC starts with empty history. Save the IFC separately when requested.
+1. Use [IFC object search](#find-objects-in-an-ifc-model) to identify the GlobalId of the product or room zone. To find the zones for a known room, use [room zone memberships](#create-provisional-thermal-zones-from-ifc-rooms).
+2. In the Python session holding the open IfcOpenShell model, import `rename_object` from the [installed architecture helper](../scripts/ifc_architecture.py). Pass the open model, exact GlobalId and requested name. A room zone rename preserves its room memberships.
+3. With IfcOpenShell history enabled, a rename has one native undo step. If a transaction is already open, the rename joins that transaction and its caller controls when it ends. Use `model.undo()` and `model.redo()` on the same model instance after ending the transaction. A different edit after undo replaces the old redo choice.
+4. Keep the same open model for the edit and its history. A new process or reopening the IFC starts with empty history. Save the IFC separately when requested.
 
 Example in the active Python session:
 

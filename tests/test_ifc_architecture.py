@@ -335,6 +335,56 @@ class IFCArchitectureTests(unittest.TestCase):
                 self.assertEqual(result.exception.code, 2)
                 self.assertIn(diagnostic, stderr.getvalue())
 
+    def test_search_finds_native_room_zones_and_preserves_product_filters(self):
+        from ifcopenshell.api import run
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, levels, (first, second) = self.building(schema)
+                wall, representation = self.product(model, body, first, name="Panel")
+                layer = run("layer.add_layer", model, name="Review layer")
+                run("layer.assign_layer", model, items=[representation], layer=layer)
+                zones = create_default_room_zones(model, [first.GlobalId, second.GlobalId])
+                group = run("group.add_group", model, name=first.Name)
+                run("group.assign_group", model, products=[wall], group=group)
+                zone = zones[first]
+                snapshot = model.to_string()
+                history = tuple(model.history)
+
+                self.assertEqual(set(search(model, query="IfcZone")), set(zones.values()))
+                self.assertEqual(search(model, query='IfcZone, Name="Room A"'), [zone])
+                self.assertEqual(search(model, query=zone.GlobalId), [zone])
+                self.assertEqual(search(model, query=group.GlobalId), [])
+                self.assertEqual(search(model, query='Name="Room A"'), [first])
+                mixed = f"{zone.GlobalId}, {wall.GlobalId}"
+                self.assertEqual(set(search(model, query=mixed)), {zone, wall})
+                self.assertEqual(search(model, query=mixed, storey=levels[0].GlobalId), [wall])
+                self.assertEqual(search(model, query=mixed, layer=layer.Name), [wall])
+                self.assertNotIn(zone, search(model, storey=levels[0].GlobalId))
+                self.assertEqual(search(model, layer=layer.Name), [wall])
+                self.assertEqual(model.to_string(), snapshot)
+                self.assertEqual(tuple(model.history), history)
+
+                source = Path(directory) / "original.ifc"
+                model.write(str(source))
+                original = source.read_bytes()
+                output = StringIO()
+                with redirect_stdout(output):
+                    main(["search", str(source), "--query", 'IfcZone, Name="Room A"'])
+                self.assertEqual(output.getvalue().split("\t"), [zone.GlobalId, "IfcZone", "'Room A'\n"])
+                selected_id = output.getvalue().split("\t")[0]
+                self.assertEqual(related_room_features(model, zone_ids=[selected_id]), {
+                    first: ((wall, wall.ContainedInStructure[0]),),
+                })
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(list(source.parent.iterdir()), [source])
+
+                rename_object(model, selected_id, "Renamed room zone")
+                self.assertEqual(search(model, query=selected_id), [zone])
+                self.assertEqual(zone.Name, "Renamed room zone")
+                model.undo()
+                self.assertEqual(model.to_string(), snapshot)
+
     def test_search_cli_finds_a_layer_on_a_nested_clipping_operand(self):
         from ifcopenshell.api import run
         from ifcopenshell.util.element import get_layers
