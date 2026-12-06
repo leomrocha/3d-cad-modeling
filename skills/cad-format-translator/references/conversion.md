@@ -206,6 +206,19 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
 5. Rerun the relevant classification on the same model. Inspect the edited names, layer assignments, memberships and user properties by their exact identifiers. Show whether each requested change is still present. For a revised zone, read its feature relationships again and show the feature GlobalIds that the model now links to it.
 6. Use `model.undo()` or `model.redo()` on the same model when requested. A changed classification can add its own undo step. Read the affected names and assignments after each history operation. When the user redirects an edit, undo the relevant step and apply the revised selection or values. Save a separate IFC only when requested.
 
+## Assign an IFC object to a storey
+
+1. In the open IFC4 or IFC4X3 authoring model, identify the occurrence and the confirmed `IfcBuildingStorey` by GlobalId. Two storeys can have the same name. Identify any `IfcSpace` by its actual class and `PredefinedType`, its `ObjectType` when supplied, and its occupancy data when available. An interior room, a `GFA` space recording gross floor area and an `EXTERNAL` space can share a name.
+2. During creation or a requested assignment, call `assign_model_storey(model, object_global_id, storey_global_id)`. Products use primary spatial containment. An `IfcSpace` uses spatial aggregation. An existing room or host relationship that already identifies the confirmed storey stays in place. Explicit references to additional storeys, such as for spanning objects, remain separate.
+3. Tell the user the reported `storey_name`, `storey_global_id`, `floor_layer_id` and any `unresolved` items. The floor display layer uses the storey identity and applies to occurrence-owned representation wrappers. An explicitly assigned presentation layer is a separate display property. A shared representation or independent floor display assignment is preserved and reported. Moving a room to another storey can also move the existing generated floor layer of its dependent objects while keeping their room containment.
+4. Reparenting retains the occurrence's world placement. Save, undo or redo the edit with the same model editor. To move an object between authored display layers, use [the presentation-layer edit](#move-an-ifc-object-between-presentation-layers).
+
+```python
+from ifc_architecture import assign_model_storey
+
+result = assign_model_storey(model, selected_global_id, confirmed_storey_global_id)
+```
+
 ## Classify an IFC model by storey
 
 1. Use the [IFC classification command](../scripts/ifc_architecture.py) with a local Python that imports IfcOpenShell. Pass the authored IFC and a new output path for the requested modelling edit. The command gives each unnamed IFC product a readable name based on its class and identity. It preserves authored names and user property sets. Use the existing exporter for an IFC export request and hand back the file it writes.

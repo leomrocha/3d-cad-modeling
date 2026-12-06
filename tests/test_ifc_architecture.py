@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
-    assign_catalogue_material, assign_model_catalogue_material, classify, classify_file,
+    assign_catalogue_material, assign_model_catalogue_material, assign_model_storey, classify, classify_file,
     classify_model_object, create_default_room_zones, edit_object_group, edit_object_tags, main,
     move_object_layer, read_model_construction, read_model_material_scalars, read_object_classification,
     read_object_tags, regroup_rooms, related_room_features,
@@ -67,6 +67,133 @@ class IFCArchitectureTests(unittest.TestCase):
         transform[:3, 3] = [4.0, -3.0, 0.25]
         run("geometry.edit_object_placement", model, product=product, matrix=transform)
         return product, representation
+
+    def test_model_storey_assignment_preserves_construction_and_manual_layers(self):
+        import ifcopenshell
+        import numpy as np
+        from ifcopenshell.api import run
+        from ifcopenshell.util.element import get_pset
+        from ifcopenshell.util.placement import get_local_placement
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, (lower, upper), (room, _) = self.building(schema)
+                for level, height in ((lower, 0.0), (upper, 3.2)):
+                    matrix = np.identity(4)
+                    matrix[2, 3] = height
+                    run("geometry.edit_object_placement", model, product=level, matrix=matrix)
+                run("geometry.edit_object_placement", model, product=room, matrix=np.identity(4))
+                room.PredefinedType = "INTERNAL"
+                occupancy = run("pset.add_pset", model, product=room, name="Pset_SpaceOccupancyRequirements")
+                run("pset.edit_pset", model, pset=occupancy, properties={"OccupancyType": "Office"})
+                area = run("root.create_entity", model, ifc_class="IfcSpace", predefined_type="GFA", name=room.Name)
+                exterior = run("root.create_entity", model, ifc_class="IfcSpace", predefined_type="EXTERNAL",
+                               name=room.Name)
+                run("aggregate.assign_object", model, products=[area, exterior], relating_object=lower)
+                wall, representation = self.product(model, body, lower, name="Panel")
+                sibling, sibling_rep = self.product(model, body, lower, name="Panel")
+                furnishing, furnishing_rep = self.product(model, body, room, ifc_class="IfcFurnishingElement")
+                new_wall, _ = self.product(model, body, name="New wall")
+                crossing = model.create_entity("IfcRelReferencedInSpatialStructure", GlobalId=ifcopenshell.guid.new(),
+                                               RelatedElements=[wall], RelatingStructure=upper)
+                authored = run("layer.add_layer", model, name="Drafting")
+                detail = run("layer.add_layer", model, name="Detail")
+                run("layer.assign_layer", model, items=[representation, sibling_rep], layer=authored)
+                run("layer.assign_layer", model, items=[sibling_rep], layer=detail)
+                classified = assign_model_storey(model, wall.GlobalId, lower.GlobalId)
+                former_layer = model.by_id(classified["floor_layer_id"])
+                self.assertEqual(assign_model_storey(model, sibling.GlobalId, lower.GlobalId)["floor_layer_id"],
+                                 former_layer.id())
+                world = get_local_placement(wall.ObjectPlacement)
+                sibling_geometry = sibling.Representation.to_string()
+                sibling_frame = sibling.ObjectPlacement.to_string()
+                original = model.to_string()
+
+                self.assertEqual(lower.Name, upper.Name)
+                report = assign_model_storey(model, wall.GlobalId, upper.GlobalId)
+                self.assertEqual(report["storey_global_id"], upper.GlobalId)
+                self.assertEqual(report["storey_name"], upper.Name)
+                self.assertNotEqual(report["floor_layer_id"], former_layer.id())
+                self.assertEqual(wall.ContainedInStructure[0].RelatingStructure, upper)
+                self.assertEqual(len(wall.ContainedInStructure), 1)
+                self.assertEqual(wall.ReferencedInStructures, (crossing,))
+                self.assertEqual(crossing.RelatingStructure, upper)
+                self.assertEqual(set(representation.LayerAssignments), {authored, model.by_id(report["floor_layer_id"])})
+                self.assertEqual(former_layer.AssignedItems, (sibling_rep,))
+                self.assertEqual(sibling.Representation.to_string(), sibling_geometry)
+                self.assertEqual(sibling.ObjectPlacement.to_string(), sibling_frame)
+                np.testing.assert_array_equal(get_local_placement(wall.ObjectPlacement), world)
+                self.assertEqual(wall.ObjectPlacement.PlacementRelTo, upper.ObjectPlacement)
+                self.assertEqual(search(model, query='IfcWall, Name="Panel"', storey=upper.GlobalId), [wall])
+
+                revised = model.to_string()
+                self.assertEqual(assign_model_storey(model, wall.GlobalId, upper.GlobalId), report)
+                self.assertEqual(model.to_string(), revised)
+                model.undo()
+                self.assertEqual(model.to_string(), original)
+                model.redo()
+                self.assertEqual(model.to_string(), revised)
+
+                move_object_layer(model, wall.GlobalId, authored.id(), detail.id())
+                self.assertEqual(read_object_classification(model, wall.GlobalId)["storey_global_id"], upper.GlobalId)
+                self.assertEqual(report["floor_layer_id"], assign_model_storey(model, new_wall.GlobalId,
+                                                                               upper.GlobalId)["floor_layer_id"])
+                same = assign_model_storey(model, furnishing.GlobalId, lower.GlobalId)
+                self.assertEqual(same["storey_global_id"], lower.GlobalId)
+                self.assertEqual(furnishing.ContainedInStructure[0].RelatingStructure, room)
+                furnishing_world = get_local_placement(furnishing.ObjectPlacement)
+                assigned_room = assign_model_storey(model, room.GlobalId, upper.GlobalId)
+                self.assertEqual(assigned_room["storey_global_id"], upper.GlobalId)
+                self.assertEqual(room.Decomposes[0].RelatingObject, upper)
+                self.assertEqual(furnishing.ContainedInStructure[0].RelatingStructure, room)
+                self.assertEqual(furnishing_rep.LayerAssignments, (model.by_id(report["floor_layer_id"]),))
+                np.testing.assert_array_equal(get_local_placement(furnishing.ObjectPlacement), furnishing_world)
+                self.assertEqual(area.Decomposes[0].RelatingObject, lower)
+                self.assertEqual(exterior.Decomposes[0].RelatingObject, lower)
+
+                path = Path(directory) / "authored-storeys.ifc"
+                model.write(str(path))
+                reopened = ifcopenshell.open(str(path))
+                reopened_room = reopened.by_guid(room.GlobalId)
+                self.assertEqual(reopened_room.PredefinedType, "INTERNAL")
+                self.assertEqual(get_pset(reopened_room, "Pset_SpaceOccupancyRequirements", "OccupancyType"), "Office")
+                self.assertEqual(reopened.by_guid(area.GlobalId).PredefinedType, "GFA")
+                self.assertEqual(reopened.by_guid(exterior.GlobalId).PredefinedType, "EXTERNAL")
+                reopened_wall = reopened.by_guid(wall.GlobalId)
+                np.testing.assert_array_equal(get_local_placement(reopened_wall.ObjectPlacement), world)
+                self.assertEqual(reopened_wall.ContainedInStructure[0].RelatingStructure.GlobalId, upper.GlobalId)
+                self.assertEqual(reopened_wall.ReferencedInStructures[0].GlobalId, crossing.GlobalId)
+                logger = json_logger()
+                validate(reopened, logger)
+                self.assertEqual(logger.statements, [])
+
+    def test_model_storey_assignment_isolates_shared_representations_and_authored_overrides(self):
+        from ifcopenshell.api import run
+
+        model, body, _, (lower, upper), _ = self.building()
+        shared, shared_rep = self.product(model, body, lower)
+        sibling, _ = self.product(model, body, lower)
+        sibling.Representation = shared.Representation
+        manual = run("layer.add_layer", model, name="Manual display")
+        run("layer.assign_layer", model, items=[shared_rep], layer=manual)
+        report = assign_model_storey(model, shared.GlobalId, upper.GlobalId)
+        self.assertIn("shared", report["unresolved"][0])
+        self.assertIsNone(report["floor_layer_id"])
+        self.assertEqual(sibling.ContainedInStructure[0].RelatingStructure, lower)
+        self.assertEqual(shared_rep.LayerAssignments, (manual,))
+
+        overridden, rep = self.product(model, body, lower)
+        layout = run("layer.add_layer", model, name="Independent floor display")
+        layout.Identifier = f"3dmodeling:ifc-storey:{upper.GlobalId}"
+        run("layer.assign_layer", model, items=[rep], layer=layout)
+        before = model.to_string()
+        history = tuple(model.history)
+        result = assign_model_storey(model, overridden.GlobalId, lower.GlobalId)
+        self.assertIn("independent floor layer", result["unresolved"][0])
+        self.assertIsNone(result["floor_layer_id"])
+        self.assertEqual(model.to_string(), before)
+        self.assertEqual(tuple(model.history), history)
 
     def test_selected_model_classification_preserves_native_owners_and_history(self):
         import ifcopenshell

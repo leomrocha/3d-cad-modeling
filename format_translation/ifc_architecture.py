@@ -652,6 +652,164 @@ def _ifc_objects_by_id(model, global_ids, ifc_class):
     return objects.values()
 
 
+def _check_storey_placement(product, storey):
+    placement = product.ObjectPlacement
+    if placement is None:
+        return
+    if not placement.is_a("IfcLocalPlacement"):
+        raise ValueError(f"IFC object {_identity(product)} requires a local placement for reassignment")
+    if placement.ReferencedByPlacements and any(owner != product for owner in placement.PlacesObject):
+        raise ValueError(f"IFC object {_identity(product)} shares a placement with dependent objects")
+    for start in (placement, storey.ObjectPlacement):
+        visited = set()
+        relative = start
+        while relative is not None:
+            if not relative.is_a("IfcLocalPlacement"):
+                raise ValueError(f"IFC object {_identity(product)} has a non-local placement chain")
+            if relative in visited or (start != placement and relative == placement):
+                raise ValueError(f"IFC object {_identity(product)} cannot use a cyclic storey placement")
+            visited.add(relative)
+            relative = relative.PlacementRelTo
+    if storey.ObjectPlacement == placement:
+        raise ValueError(f"IFC object {_identity(product)} shares the destination storey placement")
+
+
+def _prepare_floor_layer(model, product, storey, previous_storeys):
+    identifier = _STOREY_LAYER_PREFIX + _identity(storey)
+    former = {_STOREY_LAYER_PREFIX + _identity(item) for item in previous_storeys if item != storey}
+    additions, removals, unresolved = [], defaultdict(list), []
+    layers = [layer for layer in model.by_type("IfcPresentationLayerAssignment") if layer.Identifier == identifier]
+    if len(layers) > 1:
+        raise ValueError(f"Multiple presentation layers identify storey {_identity(storey)}")
+    layer = next(iter(layers), None)
+    for representation, individual in _individual_representations(model, product):
+        if not individual or not representation.Items:
+            unresolved.append(f"representation #{representation.id()} is shared or empty")
+            continue
+        floor_layers = [item for item in representation.LayerAssignments
+                        if (item.Identifier or "").startswith(_STOREY_LAYER_PREFIX)]
+        previous = [item for item in floor_layers if item != layer]
+        if len(previous) > 1 or any(item.Identifier not in former for item in previous):
+            unresolved.append(f"representation #{representation.id()} has an independent floor layer assignment")
+            continue
+        if layer not in floor_layers:
+            additions.append(representation)
+        for item in previous:
+            if item.is_a() != "IfcPresentationLayerAssignment" or model.get_inverse(item):
+                raise ValueError(f"Presentation layer #{item.id()} must be preserved")
+            removals[item].append(representation)
+    if additions and layer is not None and layer.is_a() != "IfcPresentationLayerAssignment":
+        raise ValueError(f"Floor layer #{layer.id()} cannot receive a representation wrapper")
+    if not additions and not unresolved and not any(
+        layer is not None and layer in rep.LayerAssignments
+        for rep, _ in _individual_representations(model, product)
+    ):
+        unresolved.append("no occurrence representation for a floor display layer")
+    return identifier, layer, additions, removals, unresolved
+
+
+def _floor_dependents(product):
+    pending = [product]
+    seen = {product}
+    while pending:
+        parent = pending.pop()
+        children = [child for link in getattr(parent, "ContainsElements", ()) for child in link.RelatedElements]
+        children.extend(child for link in parent.IsDecomposedBy for child in link.RelatedObjects)
+        children.extend(child for link in parent.IsNestedBy for child in link.RelatedObjects)
+        children.extend(link.RelatedOpeningElement for link in getattr(parent, "HasOpenings", ()))
+        children.extend(link.RelatedBuildingElement for link in getattr(parent, "HasFillings", ()))
+        for child in children:
+            if child in seen or not child.is_a("IfcProduct"):
+                continue
+            seen.add(child)
+            owners = [link.RelatingStructure for link in getattr(child, "ContainedInStructure", ())]
+            owners.extend(link.RelatingObject for link in (*child.Decomposes, *child.Nests))
+            owners.extend(_feature_hosts(child))
+            if set(owners) == {parent}:
+                pending.append(child)
+                yield child
+
+
+def assign_model_storey(model, global_id, storey_global_id):
+    """Assign the selected model occurrence and report its native storey and display layer."""
+    from ifcopenshell.api.aggregate import assign_object
+    from ifcopenshell.api.layer import add_layer, assign_layer, unassign_layer
+    from ifcopenshell.api.spatial import assign_container
+
+    if model.schema == "IFC2X3":
+        raise ValueError("IFC model storey assignment requires IFC4 or newer")
+    product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
+    storey, = _ifc_objects_by_id(model, (storey_global_id,), "IfcBuildingStorey")
+    space = product.is_a("IfcSpace")
+    if not space and (product.is_a("IfcSpatialElement") or not hasattr(product, "ContainedInStructure")):
+        raise ValueError(f"IFC product {global_id} is not eligible for storey containment")
+
+    parents = getattr(product, "Decomposes", ())
+    containers = getattr(product, "ContainedInStructure", ())
+    owning = _owning_storeys(product)
+    if len(parents) + len(containers) > 1 or len(owning) > 1:
+        raise ValueError(f"IFC product {global_id} has ambiguous primary spatial assignment")
+    change_storey = owning != {storey}
+    if change_storey:
+        if getattr(product, "Nests", ()) or any(_feature_hosts(product)) or (parents and not space):
+            raise ValueError(f"IFC product {global_id} follows its existing host or decomposition")
+        destination = ([rel for rel in storey.IsDecomposedBy if rel.is_a("IfcRelAggregates")]
+                       if space else storey.ContainsElements)
+        if len(destination) > 1:
+            raise ValueError(f"IFC storey {storey_global_id} has multiple eligible assignment relationships")
+        _check_storey_placement(product, storey)
+
+    identifier, layer, additions, removals, unresolved = _prepare_floor_layer(model, product, storey, owning)
+    if change_storey and owning:
+        previous, = owning
+        former_id = _STOREY_LAYER_PREFIX + _identity(previous)
+        for child in _floor_dependents(product):
+            if not any((item.Identifier or "") == former_id
+                       for rep, _ in _individual_representations(model, child) for item in rep.LayerAssignments):
+                continue
+            _, _, child_additions, child_removals, child_issues = _prepare_floor_layer(model, child, storey, owning)
+            additions.extend(child_additions)
+            for former, representations in child_removals.items():
+                removals[former].extend(representations)
+            unresolved.extend(f"{_identity(child)}: {issue}" for issue in child_issues)
+    if change_storey or additions or removals:
+        if not model.history_size:
+            raise ValueError("The open IFC model has undo history disabled")
+        owns_transaction = model.transaction is None
+        if owns_transaction:
+            model.begin_transaction()
+        try:
+            if change_storey:
+                if space:
+                    assign_object(model, products=[product], relating_object=storey)
+                else:
+                    assign_container(model, products=[product], relating_structure=storey)
+            if additions:
+                if layer is None:
+                    layer = add_layer(model, name=f"{storey.Name} ({_identity(storey)})")
+                    layer.Identifier = identifier
+                assign_layer(model, items=additions, layer=layer)
+            for former, representations in removals.items():
+                unassign_layer(model, items=representations, layer=former)
+        except BaseException:
+            if owns_transaction:
+                model.discard_transaction()
+            raise
+        if owns_transaction:
+            model.end_transaction()
+
+    has_layer = layer is not None and any(
+        layer in rep.LayerAssignments for rep, _ in _individual_representations(model, product)
+    )
+    return {
+        "global_id": global_id,
+        "storey_global_id": storey.GlobalId,
+        "storey_name": storey.Name,
+        "floor_layer_id": layer.id() if has_layer else None,
+        "unresolved": tuple(unresolved),
+    }
+
+
 def _material_relations(obj):
     return [relation for relation in obj.HasAssociations if relation.is_a("IfcRelAssociatesMaterial")]
 
