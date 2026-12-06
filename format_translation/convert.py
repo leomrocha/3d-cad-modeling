@@ -19,7 +19,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def inspect_stl(path):
+def inspect_stl(path, *, include_mesh=False):
     """Read oriented ASCII triangles, check watertight edges, extents and signed volume."""
     # OCCT's ASCII writer can use CRLF and whitespace; each facet has exactly three vertices.
     lines = iter(
@@ -30,6 +30,8 @@ def inspect_stl(path):
     if next(lines, [])[:1] != ["solid"]:
         raise ValueError("Expected an ASCII STL solid")
     edges = Counter()
+    vertex_ids = {}
+    faces = []
     low, high = [math.inf] * 3, [-math.inf] * 3
     count, volume = 0, 0.0
     while True:
@@ -61,6 +63,8 @@ def inspect_stl(path):
         ]
         if not any(cross):
             raise ValueError("Degenerate triangle")
+        if include_mesh:
+            faces.append([vertex_ids.setdefault(point, len(vertex_ids)) for point in points])
         volume += sum(a[i] * cross[i] for i in range(3)) / 6
         edges.update(zip(points, points[1:] + points[:1]))
         count += 1
@@ -68,7 +72,76 @@ def inspect_stl(path):
         raise ValueError("Expected one closed positive-volume STL")
     if any(n != 1 or edges[b, a] != 1 for (a, b), n in edges.items()):
         raise ValueError("Open, duplicated or nonmanifold mesh edges")
-    return dict(triangles=count, bounds_mm=[low, high], signed_volume_mm3=volume)
+    result = dict(triangles=count, bounds_mm=[low, high], signed_volume_mm3=volume)
+    if include_mesh:
+        result.update(vertices=list(vertex_ids), faces=faces)
+    return result
+
+
+def render_scad(source, target, log=None):
+    subprocess.run(
+        ["openscad", "--hardwarnings", "--export-format", "asciistl", "-o", target, source],
+        check=True, stdout=log, stderr=subprocess.STDOUT if log is not None else None,
+    )
+
+
+def export_scad_ifc(source, target, positions, position_id, name, tags, *, trusted=False):
+    """Render one reviewed local-frame SCAD object at an explicit saved position."""
+    from blend_exchange import IFC_TAGS, METRES, write_ifc_mesh
+
+    source, target = Path(source).resolve(), Path(target).absolute()
+    with tempfile.NamedTemporaryFile(mode="w", prefix="scad-ifc-", suffix=".log", delete=False) as log:
+        print(f"OpenSCAD → IFC4: {source} | {name} | {positions} #{position_id} → {target}", file=log)
+        try:
+            if (source.suffix.lower(), target.suffix.lower()) != (".scad", ".ifc"):
+                raise ValueError("Provide a .scad source and a new .ifc destination")
+            if target.exists() or target.is_symlink():
+                raise FileExistsError(f"Destination already exists: {target}")
+            if not trusted:
+                raise ValueError("Review the generator and its dependencies, then pass --trusted-source")
+            if not name.strip() or any(not tags.get(tag, "").strip() for tag in IFC_TAGS):
+                raise ValueError("Provide the object name and authored type, level and thermal-zone tags")
+            record = json.loads(Path(positions).read_text())
+            metres = METRES.get(record["unit"])
+            if metres is None:
+                raise ValueError("Saved positions must declare mm, cm, m, in or ft")
+            matches = [row for row in record["positions"] if row["id"] == position_id]
+            if len(matches) != 1:
+                raise ValueError("Select one saved position by its exact ID")
+            import numpy as np
+
+            transform = matches[0]["world_transform"]
+            world = np.asarray(transform, dtype=float)
+            if world.shape != (4, 4) or not np.isfinite(world).all() or not all(
+                type(value) in (int, float) for row in transform for value in row
+            ):
+                raise ValueError("Saved placement must be a finite 4×4 numeric matrix")
+            rotation = world[:3, :3].copy()
+            # Match the saved position generator's tolerance for unit-scale frames.
+            if not np.allclose(world[3], [0, 0, 0, 1], atol=1e-7, rtol=0) or not np.allclose(
+                rotation.T @ rotation, np.eye(3), atol=1e-7, rtol=0
+            ):
+                raise ValueError("Saved placement must have orthonormal axes and an affine last row")
+            if np.linalg.det(rotation) < 0:
+                rotation[:, 1] *= -1
+            print(f"Placement reference: {record['reference']} | length unit: {record['unit']}", file=log)
+            log.flush()
+            with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+                mesh = Path(temp) / "local.stl"
+                staged = Path(temp) / target.name
+                render_scad(source, mesh, log)
+                geometry = inspect_stl(mesh, include_mesh=True)
+                global_id = write_ifc_mesh(dict(
+                    name=name, navigation_id=position_id, tags=tags, material=None,
+                    metres=metres, matrix=world, rotation=rotation,
+                    vertices=geometry["vertices"], faces=geometry["faces"],
+                ), staged)
+                os.link(staged, target)
+            print(f"Exported IFC object {global_id}", file=log)
+        except Exception as error:
+            print(f"Export failed: {error}", file=log)
+            raise ValueError(f"{error} (export log: {log.name})") from error
+        return global_id, Path(log.name)
 
 
 def cq_shape(workplane):
@@ -255,18 +328,7 @@ def convert(
                 ["openscad", "--version"], capture_output=True, text=True, check=True
             )
             version = (version.stdout + version.stderr).strip()
-            subprocess.run(
-                [
-                    "openscad",
-                    "--hardwarnings",
-                    "--export-format",
-                    "asciistl",
-                    "-o",
-                    out,
-                    source,
-                ],
-                check=True,
-            )
+            render_scad(source, out)
             checks = inspect_stl(out)
         else:
             import cadquery as cq
@@ -313,8 +375,32 @@ def convert(
     return result
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def scad_ifc_main(argv):
+    parser = argparse.ArgumentParser(description="Export one placed OpenSCAD object to IFC4.")
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--positions", required=True, type=Path)
+    parser.add_argument("--position", required=True)
+    parser.add_argument("--object", required=True)
+    parser.add_argument("--type-tag", required=True)
+    parser.add_argument("--level-tag", required=True)
+    parser.add_argument("--thermal-zone-tag", required=True)
+    parser.add_argument("--trusted-source", action="store_true")
+    args = parser.parse_args(argv)
+    tags = {"type": args.type_tag, "level": args.level_tag, "thermal-zone": args.thermal_zone_tag}
+    try:
+        global_id, log = export_scad_ifc(args.source, args.output, args.positions, args.position,
+                                        args.object, tags, trusted=args.trusted_source)
+    except (ImportError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
+    print(f"Exported IFC object {global_id}. Export log: {log}")
+
+
+def main(argv):
+    if argv[:1] == ["scad-ifc"]:
+        return scad_ifc_main(argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     epilog="For IFC4 export, run convert.py scad-ifc --help.")
     parser.add_argument(
         "route", choices=("scad-stl", "scad-python", "python-step", "step-stl", "step-inspect")
     )
@@ -329,7 +415,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--trusted-source", action="store_true")
     parser.add_argument("--analytic-cylinders", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         print(
             json.dumps(
@@ -353,3 +439,7 @@ if __name__ == "__main__":
         subprocess.SubprocessError,
     ) as exc:
         parser.exit(1, f"Conversion failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

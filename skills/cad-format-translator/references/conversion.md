@@ -36,6 +36,21 @@ python3 "$SKILL_ROOT/scripts/convert.py" step-stl plate.step exchange.stl
 4. **STEP solid → STL.** CadQuery imports and triangulates the input. Read back ASCII STL as closed triangles and compare signed volume to the input using a 1% screening threshold. STL units follow the documented millimetre convention. Assemblies with touching surfaces and non-closed outputs need a different qualified route. Functional tolerances must come from the job.
 5. **IFC and other formats.** Use capability discovery. IFC authoring requires semantic inputs even when an existing solid supplies shape. Inspect project, classification, placement and geometry after reopening. [IfcOpenShell geometry creation](https://docs.ifcopenshell.org/ifcopenshell-python/geometry_creation.html).
 
+## Export one placed OpenSCAD object to IFC4
+
+1. Select one reviewed `.scad` source that defines the named object in its local frame. Use a host Python with IfcOpenShell and NumPy and the local OpenSCAD executable.
+2. Select the object's exact saved ID in a `spatial_positions.py` output record. Its declared unit applies to both the source coordinates and the placement translation. Supply the object's authored name and three tags from the job record or model author. The exporter places the rendered mesh using the saved world matrix, retains the position ID as the IFC occurrence identifier and writes the tags as editable IFC properties.
+3. Use a new destination. The result is one generic IFC building element with the rendered mesh and supplied metadata. This route carries geometry and placement for one object. Room boundaries, storey and zone relationships, and catalogue assignments require source routes that supply those records.
+
+```sh
+python3 "$SKILL_ROOT/scripts/convert.py" scad-ifc part.scad part.ifc \
+  --positions positions.json --position P0001 --object "Panel A" \
+  --type-tag "Panel" --level-tag "Ground floor" --thermal-zone-tag "West zone" \
+  --trusted-source
+```
+
+Read the temporary export log for the result. For a separate verification, reopen the IFC and compare the selected position, world-space geometry, occurrence ID and tags with the reviewed source and position record.
+
 ## Export IFC from a CAD application
 
 Use the native IFC exporter in the selected application. The routes below describe publisher documentation for the named releases. Use the export controls available in the installed release.

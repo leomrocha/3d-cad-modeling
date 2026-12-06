@@ -1,4 +1,4 @@
-"""Translate Blender geometry using the local Blender and IFC readers."""
+"""Translate Blender geometry and write IFC4 from a placed mesh."""
 import argparse
 import json
 import math
@@ -72,7 +72,8 @@ def _read_ifc_mesh(argv):
     ), allow_nan=False))
 
 
-def _write_ifc_mesh(data, staged, catalogue_directory):
+def write_ifc_mesh(data, staged, catalogue_directory=None):
+    """Write a source mesh, its world frame and authored tags into one IFC object."""
     import numpy as np
     from ifcopenshell.api import context, geometry, project, root, unit
     if __package__:
@@ -158,7 +159,7 @@ def export_ifc(source, target, name, *, navigation_id=None, catalogue_directory=
                 raise ValueError(failure or "Blender mesh extraction failed")
             with tempfile.TemporaryDirectory(dir=target.parent) as temp:
                 staged = Path(temp) / target.name
-                global_id = _write_ifc_mesh(json.loads(records[0]), staged, catalogue_directory)
+                global_id = write_ifc_mesh(json.loads(records[0]), staged, catalogue_directory)
                 os.link(staged, target)
             print(f"Exported IFC object {global_id}", file=log)
         except Exception as error:
