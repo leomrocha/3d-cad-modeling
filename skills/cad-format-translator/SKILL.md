@@ -7,6 +7,8 @@ description: Convert CAD files, generate a model from trusted CAD source, or tra
 
 Use the [operation selection procedure](references/modeling-operation-selection.md) for component reuse, provider capability checks and job evidence. Apply it to the requested operation. Open the local operation catalogue on first use and after a request to refresh available skills.
 
+For an IFC export request, select and invoke the existing exporter. Give the user the IFC file as written and report any error from the exporter's existing diagnostics. IFC export ends at that handoff. Reopening derivatives in step 4 and the [source-bound delivery checks](#source-bound-delivery-checks) are separate operations that require their own authorization. The model editing procedures also apply to separate requests.
+
 1. Tell the user that source files, derivatives, verification evidence and any new conversion scripts stay in the local job. Ask before contributing improvements.
 2. Identify the source representation and requested deliverable: file conversion, generation from trusted code, or editable source translation. Record units, coordinate frame, destination and properties the user requires. For the conversion and generation routes that require hashes, record the source and dependency hashes. Inspect scripts as text before execution. Preserve originals.
 3. Discover available software locally, including the user's selected MCP connection. Follow the [route and conversion procedure](references/conversion.md). Direct library and CLI commands handle the listed formats. For other capabilities, map the actual tools on that connection without restricting the product name. A format name alone does not establish fidelity.
