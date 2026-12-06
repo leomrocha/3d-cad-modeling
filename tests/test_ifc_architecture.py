@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
     classify, classify_file, create_default_room_zones, edit_object_group, edit_object_tags, main,
-    move_object_layer, read_object_tags, regroup_rooms, related_room_features, rename_object,
-    room_zone_memberships, search,
+    move_object_layer, read_object_classification, read_object_tags, regroup_rooms, related_room_features,
+    rename_object, room_zone_memberships, search,
 )
 
 
@@ -187,20 +187,23 @@ class IFCArchitectureTests(unittest.TestCase):
                     self.assertEqual(model.to_string(), after)
                     self.assertEqual(wall.Name, f"Wall {wall.GlobalId}")
 
-    def test_native_object_tags_read_edit_search_and_reopen(self):
+    def test_native_classification_reads_relationships_and_preserves_user_properties(self):
         import ifcopenshell
         from ifcopenshell.api import run
+        from ifcopenshell.util.element import get_pset
         from ifcopenshell.validate import json_logger, validate
 
-        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+        for schema in ("IFC4", "IFC4X3_ADD2"):
             with self.subTest(schema=schema):
                 model, body, _, (first, second), (room, other_room) = self.building(schema)
                 wall, _ = self.product(model, body, room, name="Panel")
                 wall.Tag = "Original occurrence ID"
                 shared, _ = self.product(model, body, first)
                 other, _ = self.product(model, body, second, name="Panel")
-                room_zones = create_default_room_zones(model, (room.GlobalId, other_room.GlobalId))
-                zone = room_zones[room]
+                zone = run("root.create_entity", model, ifc_class="IfcSpatialZone", predefined_type="THERMAL")
+                other_zone = run("root.create_entity", model, ifc_class="IfcSpatialZone", predefined_type="THERMAL")
+                run("spatial.reference_structure", model, products=[room], relating_structure=zone)
+                run("spatial.reference_structure", model, products=[other_room], relating_structure=other_zone)
                 boundaries = []
                 for bounded_room in (room, other_room):
                     boundary = run("root.create_entity", model, ifc_class="IfcRelSpaceBoundary")
@@ -213,47 +216,46 @@ class IFCArchitectureTests(unittest.TestCase):
                 original_shape = [item.to_string() for item in model.traverse(wall.Representation)]
                 original_pset = run("pset.add_pset", model, product=wall, name="Pset_WallCommon")
                 run("pset.edit_pset", model, pset=original_pset, properties={"IsExternal": False})
+                previous = {"type": "Lining panel", "level": second.GlobalId,
+                            "thermal-zone": other_zone.GlobalId, "finish": "Brick"}
+                previous_set = run("pset.add_pset", model, product=wall, name="CADToolsObjectTags")
+                run("pset.edit_pset", model, pset=previous_set, properties=previous)
+                previous_entities = [entry.to_string() for entry in model.traverse(previous_set)]
 
                 issues = classify(model)
-                expected = {"type": "IfcWall", "level": first.GlobalId, "thermal-zone": zone.GlobalId}
-                self.assertEqual(read_object_tags(model, wall.GlobalId), expected)
-                self.assertEqual(read_object_tags(model, room.GlobalId),
-                                 {**expected, "type": "IfcSpace"})
-                self.assertEqual(read_object_tags(model, shared.GlobalId)["thermal-zone"], None)
+                expected = {"ifc_class": "IfcWall", "storey_global_id": first.GlobalId,
+                            "thermal_zone_global_id": zone.GlobalId, "unresolved": ()}
+                self.assertEqual(read_object_classification(model, wall.GlobalId), expected)
+                self.assertEqual(read_object_classification(model, room.GlobalId),
+                                 {**expected, "ifc_class": "IfcSpace"})
+                self.assertIsNone(read_object_classification(model, shared.GlobalId)["thermal_zone_global_id"])
                 self.assertTrue(any(identity == shared.GlobalId and "multiple native thermal zones" in reason
                                     for identity, reason in issues))
-                self.assertEqual(read_object_tags(model, other.GlobalId)["thermal-zone"], None)
-                self.assertEqual(
-                    search(model, query=f'IfcWall, CADToolsObjectTags."thermal-zone"="{zone.GlobalId}"'),
-                    [wall],
-                )
-                before_edit = model.to_string()
-                read_object_tags(model, wall.GlobalId)
-                self.assertEqual(model.to_string(), before_edit)
-
-                edited = {"type": "Lining panel", "finish": "Brick", "thermal-zone": room_zones[other_room].GlobalId}
-                edit_object_tags(model, wall.GlobalId, edited)
-                after_edit = model.to_string()
-                self.assertEqual(read_object_tags(model, wall.GlobalId), {**expected, **edited})
-                self.assertEqual(search(model, query='IfcWall, CADToolsObjectTags.finish="Brick"',
-                                        storey=first.GlobalId), [wall])
-                issues = classify(model)
-                self.assertIn((wall.GlobalId, f"thermal-zone tag {edited['thermal-zone']!r} "
-                               f"differs from native value {zone.GlobalId!r}"), issues)
-                self.assertEqual(model.to_string(), after_edit)
-                model.undo()
-                self.assertEqual(model.to_string(), before_edit)
-                edit_object_tags(model, wall.GlobalId, {"type": "IfcWall"})
-                self.assertEqual(model.to_string(), before_edit)
-                model.redo()
-                self.assertEqual(model.to_string(), after_edit)
+                self.assertEqual(read_object_classification(model, other.GlobalId), {
+                    **expected, "storey_global_id": second.GlobalId, "thermal_zone_global_id": None,
+                    "unresolved": ("no native thermal zone association",),
+                })
+                self.assertEqual(search(model, query="IfcWall", storey=first.GlobalId),
+                                 sorted((wall, shared), key=lambda product: product.GlobalId))
+                self.assertEqual(room_zone_memberships(model, (room.GlobalId,)), {room: (zone,)})
+                self.assertIn((shared, boundaries[0]), related_room_features(model, room_ids=[room.GlobalId])[room])
+                self.assertEqual(get_pset(wall, previous_set.Name, "finish"), "Brick")
+                self.assertEqual([entry for entry in model.by_type("IfcPropertySet") if entry.Name == previous_set.Name],
+                                 [previous_set])
+                before_read = model.to_string()
+                read_object_classification(model, wall.GlobalId)
+                self.assertEqual(model.to_string(), before_read)
 
                 with TemporaryDirectory() as directory:
-                    path = Path(directory) / "tags.ifc"
+                    path = Path(directory) / "authored-model.ifc"
                     model.write(str(path))
                     reopened = ifcopenshell.open(str(path))
                 reopened_wall = reopened.by_guid(wall.GlobalId)
-                self.assertEqual(read_object_tags(reopened, wall.GlobalId), {**expected, **edited})
+                self.assertEqual(read_object_classification(reopened, wall.GlobalId), expected)
+                self.assertEqual([entry.to_string() for entry in reopened.traverse(
+                    reopened.by_guid(previous_set.GlobalId))], previous_entities)
+                self.assertEqual(read_object_classification(reopened, other.GlobalId)["storey_global_id"],
+                                 second.GlobalId)
                 self.assertEqual(reopened_wall.Tag, "Original occurrence ID")
                 self.assertEqual([item.to_string() for item in reopened.traverse(reopened_wall.Representation)],
                                  original_shape)
@@ -265,7 +267,7 @@ class IFCArchitectureTests(unittest.TestCase):
                 validate(reopened, logger, express_rules=True)
                 self.assertEqual(logger.statements, [])
 
-    def test_ifc_thermal_reference_can_fill_unset_tag(self):
+    def test_ifc_thermal_reference_supplies_native_zone(self):
         from ifcopenshell.api import run
         from ifcopenshell.validate import json_logger, validate
 
@@ -274,7 +276,7 @@ class IFCArchitectureTests(unittest.TestCase):
                 model, body, _, (first, _), (room, other_room) = self.building(schema)
                 wall, _ = self.product(model, body, first)
                 classify(model)
-                self.assertIsNone(read_object_tags(model, wall.GlobalId)["thermal-zone"])
+                self.assertIsNone(read_object_classification(model, wall.GlobalId)["thermal_zone_global_id"])
                 zone = run("root.create_entity", model, ifc_class="IfcSpatialZone", predefined_type="THERMAL")
                 reference = run("spatial.reference_structure", model, products=[wall, room], relating_structure=zone)
                 occupancy_zone = run("root.create_entity", model, ifc_class="IfcSpatialZone",
@@ -284,8 +286,10 @@ class IFCArchitectureTests(unittest.TestCase):
                 validate(model, logger, express_rules=True)
                 self.assertEqual(logger.statements, [])
                 classify(model)
-                self.assertEqual(read_object_tags(model, wall.GlobalId)["thermal-zone"], zone.GlobalId)
-                self.assertEqual(read_object_tags(model, room.GlobalId)["thermal-zone"], zone.GlobalId)
+                self.assertEqual(read_object_classification(model, wall.GlobalId)["thermal_zone_global_id"],
+                                 zone.GlobalId)
+                self.assertEqual(read_object_classification(model, room.GlobalId)["thermal_zone_global_id"],
+                                 zone.GlobalId)
                 self.assertIn(reference, wall.ReferencedInStructures)
                 self.assertEqual(wall.ContainedInStructure[0].RelatingStructure, first)
                 self.assertEqual(room_zone_memberships(model, (room.GlobalId, other_room.GlobalId)),
@@ -325,20 +329,17 @@ class IFCArchitectureTests(unittest.TestCase):
 
                 issues = classify(model)
                 for product in (wall, opening, door, other_opening):
-                    self.assertEqual(read_object_tags(model, product.GlobalId)["level"], first.GlobalId)
+                    self.assertEqual(read_object_classification(model, product.GlobalId)["storey_global_id"],
+                                     first.GlobalId)
                 self.assertEqual(search(model, query="IfcDoor", storey=first.GlobalId), [door])
-                self.assertIsNone(read_object_tags(model, conflicting.GlobalId)["level"])
+                self.assertIsNone(read_object_classification(model, conflicting.GlobalId)["storey_global_id"])
                 self.assertTrue(any(identity == conflicting.GlobalId and "ambiguous owning storeys" in reason
                                     for identity, reason in issues))
                 self.assertEqual(conflicting.ContainedInStructure, (direct,))
                 self.assertEqual(direct.RelatingStructure, second)
                 self.assertEqual([item.to_string() for item in (voids, fills, direct)], original_relationships)
 
-                edit_object_tags(model, door.GlobalId, {"level": "Reviewed source level"})
-                classify(model)
-                self.assertEqual(read_object_tags(model, door.GlobalId)["level"], "Reviewed source level")
-
-    def test_tag_edit_localizes_shared_occurrence_values(self):
+    def test_legacy_exporter_tag_helper_localizes_shared_occurrence_values(self):
         from ifcopenshell.api import run
 
         model, body, _, (first, _), _ = self.building()

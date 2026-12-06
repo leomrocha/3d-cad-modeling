@@ -170,7 +170,7 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
 
 ## Review and revise an IFC building classification
 
-1. Keep the same open IfcOpenShell model with native history enabled. For a review-only request, start with the search and membership inspection in steps 2 and 3. Run [`classify(model)`](#classify-an-ifc-model-by-storey) only when the requested operation authorizes classification. It fills missing object names, assigns storey layers and adds editable object tags. Show the unresolved identifiers and their reported reasons.
+1. Keep the same open IfcOpenShell model with native history enabled. For a review-only request, start with the search and membership inspection in steps 2 and 3. Run [`classify(model)`](#classify-an-ifc-model-by-storey) only when the requested operation authorizes classification. It fills missing names and assigns presentation layers by storey. Show the unresolved identifiers and their reported reasons.
 2. Use `search(model, ...)` for the [IFC search clues](#find-objects-in-an-ifc-model) in the current model. Show the matching names, classes and GlobalIds. Narrow the search with the user before choosing which objects to edit.
 3. Use `room_zone_memberships(model, room_ids)` to show each selected room's current zones. Use `related_room_features` to [find features associated with a room or zone](#find-features-related-to-ifc-rooms-or-zones) through the model's existing relationships. Show the returned feature and relationship GlobalIds so the user can choose the features. If the user requests provisional zones, [create them from the selected rooms](#create-provisional-thermal-zones-from-ifc-rooms).
 4. Confirm the selected identifiers and requested change before editing.
@@ -178,13 +178,13 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
    2. [Move the object between two authored layers](#move-an-ifc-object-between-presentation-layers) by object GlobalId and the layers' STEP entity IDs. Its generated floor layer follows its storey containment.
    3. [Edit object group membership](#edit-membership-in-an-ifc-object-group) by group GlobalId and the selected membership relationship GlobalId.
    4. [Group or split rooms](#group-and-split-ifc-room-zones) by room GlobalId and source membership relationship GlobalId. When creating default zones again, supply any user-identified thermal zone GlobalIds that the model does not designate as thermal.
-   5. [Read or edit object tags](#read-and-edit-ifc-object-tags) by the selected object GlobalId.
-5. Rerun the relevant classification on the same model. Inspect the edited names, layer assignments, memberships and tags by their exact identifiers. Show whether each requested change is still present. For a revised zone, read its feature relationships again and show the feature GlobalIds that the model now links to it.
+   5. [Read the IFC classification and preserve user properties](#read-ifc-classification-and-preserve-user-properties) by the selected object GlobalId.
+5. Rerun the relevant classification on the same model. Inspect the edited names, layer assignments, memberships and user properties by their exact identifiers. Show whether each requested change is still present. For a revised zone, read its feature relationships again and show the feature GlobalIds that the model now links to it.
 6. Use `model.undo()` or `model.redo()` on the same model when requested. A changed classification can add its own undo step. Read the affected names and assignments after each history operation. When the user redirects an edit, undo the relevant step and apply the revised selection or values. Save a separate IFC only when requested.
 
 ## Classify an IFC model by storey
 
-1. Use the [IFC classification command](../scripts/ifc_architecture.py) with a local Python that imports IfcOpenShell. Pass the authored IFC and a new output path. The command keeps authored names, gives each unnamed IFC product a readable name using its native class and identity, and [adds its three editable tags](#read-and-edit-ifc-object-tags).
+1. Use the [IFC classification command](../scripts/ifc_architecture.py) with a local Python that imports IfcOpenShell. Pass the authored IFC and a new output path for the requested modelling edit. The command gives each unnamed IFC product a readable name based on its class and identity. It preserves authored names and user property sets. Use the existing exporter for an IFC export request and hand back the file it writes.
 2. The command follows existing containment and decomposition to the owning storey. For openings and their fillings, it also follows the native host relationships `IfcRelVoidsElement` and `IfcRelFillsElement`. Conflicting storeys are reported. References to other storeys remain separate. The command adds or reuses a native presentation layer identified by the storey and assigns its occurrence-owned representation wrappers. Existing geometry, placements, identifiers, materials and unrelated layers are preserved.
 3. Read the reported unresolved identifiers for objects with no owning storey, multiple owning storeys, shared representations or conflicting storey layers. An IFC presentation layer needs at least one representation or representation item, so a storey with no assignable geometry is reported without an empty layer.
 4. To classify an open model, import `classify` from `ifc_architecture` and call `classify(model)`. With IfcOpenShell history enabled, a changed classification records one undo step. If a transaction is already open, classification joins it and the caller controls when it ends.
@@ -230,23 +230,21 @@ Example on the command line:
 python3 "$SKILL_ROOT/scripts/ifc_architecture.py" search building.ifc --query 'IfcWall, Name*="Panel"' --storey "Level 2"
 ```
 
-## Read and edit IFC object tags
+## Read IFC classification and preserve user properties
 
-1. In the active model, use `read_object_tags(model, object_global_id)` to read the selected product or room's occurrence tags. Classification stores all three names in the native `CADToolsObjectTags` property set. Each tag uses `IfcPropertySingleValue` with an `IfcLabel` value when set.
-   1. `type` uses the native IFC occurrence class.
-   2. `level` uses the GlobalId of the unique owning storey.
-   3. `thermal-zone` uses the GlobalId of the one identified thermal zone from an explicit IFC reference or room membership. The classifier checks the product's enclosing rooms and its physical room boundaries. A product associated with multiple thermal zones has an unset `thermal-zone` tag unless it already has an authored value.
-2. Read unresolved reasons by object GlobalId. When native evidence gives no unique level or zone, the corresponding property exists with an unset value. Classification retains existing text values, including user edits. A subsequent classification can fill an unset tag when the IFC supplies a unique value. After regrouping rooms, review any reported difference between existing tag text and the native zone association.
-3. Use `edit_object_tags(model, object_global_id, tags)` with the user's exact tag names and text values. The user can add named tags and revise any of the three classification tags. The operation changes the selected occurrence's tags. Native room, zone, boundary and storey relationships and the occurrence identifier `IfcElement.Tag` keep their existing values.
-4. Search the tags with a native selector, for example `IfcWall, CADToolsObjectTags.finish="Brick"`. Combine the selector with storey or layer filters when useful. Use `read_object_tags` to confirm the occurrence values for the results the user chooses.
-5. Keep the same open model for undo and redo. An edit joins an existing caller transaction. Repeating the same tag values preserves redo history. Save separately when requested. The zone tag is available to downstream readers as IFC property data.
+1. In the active model, pass the selected product or room's GlobalId to `read_object_classification(model, object_global_id)`. The result contains:
+   1. `ifc_class`: the occurrence class, such as `IfcWall`.
+   2. `storey_global_id`: the unique owning storey reached through native relationships.
+   3. `thermal_zone_global_id`: the unique thermal zone reached through a native IFC reference, enclosing room or physical room boundary.
+   4. `unresolved`: reasons for missing or ambiguous assignments. The corresponding GlobalId is null.
+2. Use a native class selector with the exact storey name or GlobalId. Query the actual room or zone from [room zone memberships](#create-provisional-thermal-zones-from-ifc-rooms). Follow its [feature relationships](#find-features-related-to-ifc-rooms-or-zones) for products on a physical room boundary.
+3. Keep authored properties, including user entries alongside historical classification fields. Use the model editor's ordinary property controls for an authorized user property edit. Confirm the selected occurrence, exact property set and field. If the set is shared, use an occurrence-specific edit to protect other objects. Save or undo through the same model. Classification reads the native relationships for class, storey and thermal zone.
 
 ```python
-from ifc_architecture import edit_object_tags, read_object_tags, search
+from ifc_architecture import read_object_classification, search
 
-matches = search(model, query='IfcWall, CADToolsObjectTags.finish="Brick"')
-print(read_object_tags(model, selected_global_id))
-edit_object_tags(model, selected_global_id, requested_tags)
+matches = search(model, query="IfcWall", storey=storey_global_id)
+print(read_object_classification(model, selected_global_id))
 ```
 
 ## Rename an object in an open IFC model

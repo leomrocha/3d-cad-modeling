@@ -119,6 +119,40 @@ def _product_thermal_zone(product, path, references, room_zones):
     return zone.GlobalId, None if zone.GlobalId else "native thermal zone has no GlobalId"
 
 
+def _thermal_context(model):
+    references = _thermal_references(model)
+    room_zones = {
+        room: {zone for zone in _room_zones(room, references) if _is_thermal_zone(zone)}
+        for room in model.by_type("IfcSpace")
+    }
+    return references, room_zones
+
+
+def read_object_classification(model, global_id):
+    """Read an occurrence's IFC class, storey and thermal zone from the model."""
+    product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
+    path = _containment_path((product,))
+    storeys = _owning_storeys(product, path=path)
+    storey = next(iter(storeys)) if len(storeys) == 1 else None
+    storey_id = storey.GlobalId if storey is not None else None
+    references, room_zones = _thermal_context(model)
+    zone_id, zone_issue = _product_thermal_zone(product, path, references, room_zones)
+    unresolved = []
+    if not storey_id:
+        unresolved.append(
+            "owning storey has no GlobalId" if storey is not None else
+            "multiple native owning storeys" if storeys else "no owning storey"
+        )
+    if zone_issue:
+        unresolved.append(zone_issue)
+    return {
+        "ifc_class": product.is_a(),
+        "storey_global_id": storey_id,
+        "thermal_zone_global_id": zone_id,
+        "unresolved": tuple(unresolved),
+    }
+
+
 def _property_definitions(relation):
     definition = relation.RelatingPropertyDefinition
     if definition is None:
@@ -224,44 +258,6 @@ def _write_object_tags(model, product, pset, properties, values):
         pset.HasProperties = tuple(properties.values())
 
 
-def _automatic_object_tags(model, product, path, storeys, references, room_zones, unresolved):
-    identity = _identity(product)
-    try:
-        pset = _tag_set(product)
-        properties = _tag_properties(pset)
-    except ValueError as error:
-        unresolved.append((identity, str(error)))
-        return
-    storey = next(iter(storeys)) if len(storeys) == 1 else None
-    level = storey.GlobalId if storey else None
-    zone, zone_issue = _product_thermal_zone(product, path, references, room_zones)
-    level_issue = (
-        "owning storey has no GlobalId" if storey else
-        "multiple native owning storeys" if storeys else "no owning storey"
-    )
-    values = {}
-    for name, value, issue in zip(_AUTOMATIC_TAGS, (product.is_a(), level, zone),
-                                  (None, level_issue, zone_issue), strict=True):
-        prop = properties.get(name)
-        if prop is not None:
-            if not _is_label_property(prop):
-                unresolved.append((identity, f"{name} tag is not an IFC label property"))
-                continue
-            if prop.NominalValue is not None:
-                authored = _tag_value(prop)
-                if value is not None and authored != value:
-                    unresolved.append((identity, f"{name} tag {authored!r} differs from native value {value!r}"))
-                elif name == "thermal-zone" and issue is not None:
-                    unresolved.append((identity, f"{name} tag {authored!r}: {issue}"))
-                continue
-        if value is None:
-            unresolved.append((identity, f"{name} tag: {issue}"))
-        if prop is None or value is not None:
-            values[name] = value
-    if values:
-        _write_object_tags(model, product, pset, properties, values)
-
-
 def edit_object_tags(model, global_id, tags):
     """Change named occurrence tags on one open-model product as one native edit."""
     if not isinstance(tags, Mapping):
@@ -326,15 +322,11 @@ def classify(model):
 
 
 def _classify(model):
-    """Assign storey layers, names and object tags and return unresolved assignments."""
+    """Assign storey layers and names and report unresolved native relationships."""
     from ifcopenshell.api.layer import add_layer, assign_layer
 
     products = model.by_type("IfcProduct")
-    references = _thermal_references(model)
-    room_zones = {
-        room: {zone for zone in _room_zones(room, references) if _is_thermal_zone(zone)}
-        for room in model.by_type("IfcSpace")
-    }
+    references, room_zones = _thermal_context(model)
     layers = defaultdict(list)
     for layer in model.by_type("IfcPresentationLayerAssignment"):
         if layer.Identifier and layer.Identifier.startswith(_STOREY_LAYER_PREFIX):
@@ -347,7 +339,10 @@ def _classify(model):
         identity = _identity(product)
         path = _containment_path((product,))
         storeys = _owning_storeys(product, path=path)
-        _automatic_object_tags(model, product, path, storeys, references, room_zones, unresolved)
+        if product.is_a("IfcElement") or product.is_a("IfcSpace"):
+            _, issue = _product_thermal_zone(product, path, references, room_zones)
+            if issue:
+                unresolved.append((identity, issue))
         if len(storeys) != 1:
             if not storeys and product.is_a("IfcSpatialStructureElement") and not product.is_a("IfcSpace"):
                 continue
