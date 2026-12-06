@@ -101,6 +101,22 @@ model.undo()
 model.redo()
 ```
 
+## Assign a catalogue material to an open IFC object
+
+1. Use [IFC object search](#find-objects-in-an-ifc-model) to select the occurrence by GlobalId. Use the reviewed catalogue entry's source ID, release, resource ID, source record ID and revision.
+2. In the Python session holding the open IFC4 or IFC4X3 model, import `assign_catalogue_material` from the [architecture helper](../scripts/ifc_architecture.py). Provide the installed `cad-ocs-engineering` and `material-catalogue` scripts directories through `PYTHONPATH`.
+3. Assign the material to the selected occurrence. The operation adds the native material relationship, catalogue identity, source evidence and supported physical property values. Repeating the exact assignment preserves the model and its redo history. An existing different, inherited or layered material assignment stays in place.
+4. Use the same open model for native undo and redo. An assignment joins the caller's transaction when one is open. After undo or redo, read the current material from the object by GlobalId. Save a separate IFC when requested.
+5. IFC2X3 editing needs project unit mapping for implicit material measures and an authoring owner for the new relationship.
+
+```python
+from ifc_architecture import assign_catalogue_material
+
+assign_catalogue_material(model, selected_global_id, catalogue_directory=catalogue_directory,
+                          source_id=source_id, release=release, resource_id=resource_id,
+                          source_record_id=source_record_id, revision=revision)
+```
+
 ## Edit membership in an IFC object group
 
 1. Use [IFC object search](#find-objects-in-an-ifc-model) with a selector such as `IfcGroup, Name="Objects"` or the known group GlobalId. Choose the `IfcGroup` result by GlobalId when names repeat.

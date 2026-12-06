@@ -296,6 +296,56 @@ def _ifc_objects_by_id(model, global_ids, ifc_class):
     return objects.values()
 
 
+def _material_relations(obj):
+    return [relation for relation in obj.HasAssociations if relation.is_a("IfcRelAssociatesMaterial")]
+
+
+def assign_catalogue_material(model, global_id, *, catalogue_directory,
+                              source_id, release, resource_id, source_record_id, revision):
+    """Assign the first reviewed catalogue material to an existing IFC product."""
+    from ifcopenshell.guid import new
+    from dxf_material_assignment import _resolve_reviewed_material
+
+    if __package__:
+        from .ifc_dxf import _catalogue_material, _matches_catalogue_material
+    else:
+        from ifc_dxf import _catalogue_material, _matches_catalogue_material
+
+    if model.schema == "IFC2X3":
+        raise ValueError("IFC2X3 assignment requires existing project material units and an authoring owner")
+    product, = _ifc_objects_by_id(model, (global_id,), ("IfcElement", "IfcStructuralMember", "IfcPort"))
+    if product.is_a("IfcFeatureElementSubtraction") or product.is_a("IfcVirtualElement"):
+        raise ValueError(f"{product.is_a()} cannot have an IFC material association")
+    if any(_material_relations(relation.RelatingType) for relation in product.IsTypedBy):
+        raise ValueError(f"IFC product {global_id} inherits a material from its type")
+    reference, record = _resolve_reviewed_material(catalogue_directory, {
+        "source_id": source_id, "release": release, "resource_id": resource_id,
+        "source_record_id": source_record_id, "revision": revision,
+    })
+    relations = _material_relations(product)
+    if relations:
+        if len(relations) == 1 and _matches_catalogue_material(relations[0].RelatingMaterial, reference):
+            return relations[0].RelatingMaterial
+        raise ValueError(f"IFC product {global_id} already has a material assignment")
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        material, _ = _catalogue_material(model, reference, record)
+        model.create_entity("IfcRelAssociatesMaterial", GlobalId=new(),
+                            RelatedObjects=[product], RelatingMaterial=material)
+    except BaseException:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return material
+
+
 def move_object_layer(model, global_id, source_layer_id, destination_layer_id):
     """Move one product's directly assigned occurrence representations between authored layers."""
     from ifcopenshell.api.layer import assign_layer, unassign_layer

@@ -432,7 +432,7 @@
     },
     "scripts/dxf_material_assignment.py": {
       "source": "scripts/dxf_material_assignment.py",
-      "sha256": "68e50ee2abd4d1ba2ac5466cb620b9b9381ef6960dd5804ac054cc88f10afa05"
+      "sha256": "7172c325962c733f17fb33e99c293229491e29305fdf2046324049af441111d6"
     },
     "scripts/envelope_job_runner.py": {
       "source": "scripts/envelope_job_runner.py",

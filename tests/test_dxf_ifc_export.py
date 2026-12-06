@@ -1,5 +1,6 @@
 """Verify IFC derivatives using independent reads of native DXF and IFC."""
 
+from functools import partial
 import hashlib
 import importlib.util
 import json
@@ -21,6 +22,7 @@ FIXTURES = ROOT / "tests/fixtures/sat-sab-persistence"
 sys.path[0:0] = [str(TRANSLATION), str(SCRIPTS), str(CATALOGUE_SCRIPTS)]
 
 import dxf_material_assignment
+from format_translation.ifc_architecture import assign_catalogue_material, rename_object
 from ifc_dxf import ExportError, export
 from material_catalogue import load_catalogue
 from material_catalogue_store import review_candidate, stage_manual_candidate
@@ -128,6 +130,119 @@ class DXFIFCExport(unittest.TestCase):
             group, = (item for item in material.HasProperties if item.Name == name)
             properties = group.Properties
         return {item.Name: item.NominalValue for item in properties}
+
+    def test_existing_ifc_object_catalogue_assignment_preserves_model_and_history(self):
+        import ifcopenshell
+        from ifcopenshell.util.element import get_material
+        from ifcopenshell.validate import json_logger, validate
+
+        source, handle, _ = self.drawing()
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                original = self.run_export(source, handle, schema)
+                self.addCleanup(original.unlink, missing_ok=True)
+                baseline = original.read_bytes()
+                model, sibling, sibling_material = self.reopened(original, handle)
+                project, = model.by_type("IfcProject")
+                project_units = project.UnitsInContext
+                wall = model.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(), Name="Original wall")
+                global_id = wall.GlobalId
+                assign = partial(assign_catalogue_material, model, global_id,
+                                 catalogue_directory=self.catalogue, **self.identity)
+                before = model.to_string()
+                material = assign()
+                assigned = model.to_string()
+                self.assertEqual(len(model.history), 1)
+                self.assertEqual(get_material(wall), material)
+                self.assertEqual(get_material(sibling), sibling_material)
+                self.assertEqual(project.UnitsInContext, project_units)
+                model.undo()
+                self.assertEqual(model.to_string(), before)
+                model.redo()
+                self.assertEqual(model.to_string(), assigned)
+
+                rename_object(model, global_id, "Revised wall")
+                model.undo()
+                self.assertEqual(assign(), get_material(wall))
+                self.assertEqual(model.to_string(), assigned)
+                self.assertEqual(len(model.future), 1)
+                model.redo()
+                self.assertEqual(wall.Name, "Revised wall")
+                target = self.directory / f"assigned-{schema}.ifc"
+                model.write(str(target))
+                result = ifcopenshell.open(str(target))
+                logger = json_logger()
+                validate(result, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+                restored = result.by_guid(global_id)
+                self.assertEqual(restored.Name, "Revised wall")
+                material = get_material(restored)
+                evidence = self.material_properties(result, material, "CADToolsMaterialCatalogue")
+                for key, value in self.identity.items():
+                    self.assertEqual(evidence[key].wrappedValue, value)
+                self.assertEqual(evidence["catalogue_name"].wrappedValue,
+                                 load_catalogue().get_source(self.identity["source_id"]).title)
+                self.assertIn("Fixture data", evidence["SourceEvidence1"].wrappedValue)
+                thermal = self.material_properties(result, material, "Pset_MaterialThermal")
+                self.assertEqual(thermal["ThermalConductivity"].wrappedValue, 1.25)
+                density = self.material_properties(result, material, "Pset_MaterialCommon")
+                self.assertEqual(density["MassDensity"].wrappedValue, 2250)
+                self.assertEqual(original.read_bytes(), baseline)
+                original.unlink()
+
+    def test_existing_ifc_assignment_preserves_existing_and_inherited_materials(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+
+        model = ifcopenshell.file(schema="IFC4")
+        wall = run("root.create_entity", model, ifc_class="IfcWall")
+        typed_wall = run("root.create_entity", model, ifc_class="IfcWall")
+        wall_type = run("root.create_entity", model, ifc_class="IfcWallType")
+        run("type.assign_type", model, related_objects=[typed_wall], relating_type=wall_type)
+        material = run("material.add_material", model, name="Existing material")
+        run("material.assign_material", model, products=[wall], material=material)
+        layer_set = run("material.add_material_set", model, set_type="IfcMaterialLayerSet")
+        layer = run("material.add_layer", model, layer_set=layer_set, material=material)
+        layer.LayerThickness = 0.1
+        model.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(),
+                            RelatedObjects=[wall_type], RelatingMaterial=layer_set)
+        opening = run("root.create_entity", model, ifc_class="IfcOpeningElement")
+        before = model.to_string()
+        for product, message in ((wall, "already has"), (typed_wall, "inherits"), (opening, "cannot have")):
+            with self.subTest(product=product), self.assertRaisesRegex(ValueError, message):
+                assign_catalogue_material(model, product.GlobalId, catalogue_directory=self.catalogue, **self.identity)
+        self.assertEqual(model.by_type("IfcMaterial"), [material])
+        self.assertEqual(layer_set.MaterialLayers, (layer,))
+        self.assertEqual(model.to_string(), before)
+        self.assertEqual(model.history, [])
+
+    def test_existing_ifc_assignment_discards_its_transaction_on_cancellation(self):
+        import ifcopenshell
+        from format_translation import ifc_dxf
+
+        model = ifcopenshell.file(schema="IFC4")
+        wall = model.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new())
+        before = model.to_string()
+        create = ifc_dxf._catalogue_material
+
+        def cancel_after_create(*args):
+            create(*args)
+            raise KeyboardInterrupt
+
+        for caller_owns in (False, True):
+            with self.subTest(caller_owns=caller_owns):
+                if caller_owns:
+                    model.begin_transaction()
+                with patch.object(ifc_dxf, "_catalogue_material", side_effect=cancel_after_create):
+                    with self.assertRaises(KeyboardInterrupt):
+                        assign_catalogue_material(
+                            model, wall.GlobalId, catalogue_directory=self.catalogue, **self.identity
+                        )
+                self.assertEqual(model.transaction is not None, caller_owns)
+                if caller_owns:
+                    model.discard_transaction()
+                self.assertEqual(model.to_string(), before)
+                self.assertEqual(model.history, [])
 
     def altered_sweep(self, *, rotate=False, scale=1.0):
         from ezdxf.acis.const import Tags

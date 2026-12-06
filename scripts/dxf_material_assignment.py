@@ -23,6 +23,11 @@ def _validate_fields(data, text_fields):
 
 
 def _resolve_reference(directory, identity):
+    reference, _ = _resolve_reviewed_material(directory, identity)
+    return reference
+
+
+def _resolve_reviewed_material(directory, identity):
     # This package runs independently. The caller supplies the installed catalogue scripts path.
     from material_catalogue import IndexState, RecordIdentity, load_catalogue
     from material_catalogue_store import read_record_index
@@ -43,7 +48,7 @@ def _resolve_reference(directory, identity):
         raise ValueError(index.diagnostics[0])
     if len(index.records) != 1 or index.records[0].identity != selected:
         raise ValueError("Expected one exact reviewed catalogue record")
-    return {"catalogue_name": source.title, **identity}
+    return {"catalogue_name": source.title, **identity}, index.records[0]
 
 
 def _drawing(path):

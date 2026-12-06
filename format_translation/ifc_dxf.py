@@ -16,6 +16,7 @@ _SI_PREFIXES = {
     "Kilometers": "KILO", "Decimeters": "DECI", "Microns": "MICRO",
     "Nanometers": "NANO", "Gigameters": "GIGA",
 }
+_CATALOGUE_PROPERTIES = "CADToolsMaterialCatalogue"
 _PHYSICAL_PROPERTIES = {
     "thermal_conductivity": (
         "Pset_MaterialThermal", "IfcThermalMaterialProperties", "ThermalConductivity",
@@ -236,7 +237,27 @@ def _property(model, name, kind, value, *, unit=None):
                                NominalValue=model.create_entity(kind, value), Unit=unit)
 
 
-def _catalogue_material(model, reference, record, log):
+def _matches_catalogue_material(material, reference):
+    if material is None or not material.is_a("IfcMaterial"):
+        return False
+    records = [group for group in material.HasProperties if group.Name == _CATALOGUE_PROPERTIES]
+    if len(records) != 1:
+        return False
+    identity = {}
+    for prop in records[0].Properties:
+        if prop.Name not in reference:
+            continue
+        kind = "IfcInteger" if prop.Name == "revision" else "IfcText"
+        if prop.Name in identity or not prop.is_a("IfcPropertySingleValue"):
+            return False
+        value = prop.NominalValue
+        if value is None or not value.is_a(kind):
+            return False
+        identity[prop.Name] = value.wrappedValue
+    return identity == reference
+
+
+def _catalogue_material(model, reference, record, log=None):
     from material_catalogue_store import _SCALAR
 
     material = model.create_entity("IfcMaterial", Name=record.material)
@@ -281,7 +302,7 @@ def _catalogue_material(model, reference, record, log):
             continue
         if math.isfinite(number):
             values.setdefault(value.property_id, set()).add(number)
-    _material_properties(model, material, "CADToolsMaterialCatalogue", evidence)
+    _material_properties(model, material, _CATALOGUE_PROPERTIES, evidence)
     groups, legacy, derived = {}, {}, []
     if not values:
         return material, derived
@@ -294,7 +315,8 @@ def _catalogue_material(model, reference, record, log):
     for key, numbers in values.items():
         group, old_type, name, measure, unit_type, _, exponents = _PHYSICAL_PROPERTIES[key]
         if len(numbers) != 1:
-            print(f"{name}: distinct reviewed values retained as source evidence", file=log)
+            if log is not None:
+                print(f"{name}: distinct reviewed values retained as source evidence", file=log)
             continue
         number, = numbers
         unit = model.create_entity("IfcDerivedUnit", UnitType=unit_type, Elements=[
