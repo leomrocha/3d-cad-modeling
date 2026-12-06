@@ -2,13 +2,17 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from format_translation import fusion_exchange
+from format_translation.blend_exchange import MATERIAL_PROPERTY
 from format_translation.fusion_exchange import export_selected_body
 
 
@@ -132,11 +136,120 @@ class FusionIFCAdapter(unittest.TestCase):
                 self.assertFalse(self.target.exists())
         self.assertEqual(self.mesh_requests, 0)
 
-    def test_missing_authored_tag_stops_before_meshing(self):
+    def test_missing_or_empty_attribute_keeps_geometry(self):
+        import ifcopenshell
+        import numpy as np
+        from ifcopenshell.util.element import get_pset
+
         body = solid(self.root, self.mesh)
-        body.attributes = owner_attributes({"type": "Partition", "level": "Floor 2"})
-        with self.assertRaisesRegex(ValueError, "thermal-zone") as error:
-            export_selected_body(self.design, body, GROUP, ATTRIBUTE, self.target)
-        self.assertIn("thermal-zone", self.read_log(str(error.exception)))
-        self.assertFalse(self.target.exists())
+        patterns = (
+            (None, None, None), (GROUP, ATTRIBUTE, None),
+            (GROUP, ATTRIBUTE, ""), (GROUP, ATTRIBUTE, "{}"),
+        )
+        for group, name, value in patterns:
+            with self.subTest(group=group, name=name, value=value):
+                body.attributes = SimpleNamespace(
+                    itemByName=lambda *_: None if value is None else SimpleNamespace(value=value),
+                )
+                message = export_selected_body(self.design, body, group, name, self.target)
+                self.check_ifc(message, body.entityToken, {}, np.array(VERTICES) * .01, np.eye(4))
+                product, = ifcopenshell.open(str(self.target)).by_type("IfcBuildingElementProxy")
+                self.assertIsNone(get_pset(product, "CADToolsObjectTags"))
+                self.target.unlink()
+
+    def test_partial_authored_tags_keep_unset_editable_fields(self):
+        import ifcopenshell
+        import numpy as np
+
+        body = solid(self.root, self.mesh)
+        body.attributes = owner_attributes({"type": "Partition"})
+        message = export_selected_body(self.design, body, GROUP, ATTRIBUTE, self.target)
+        tags = {"type": "Partition", "level": None, "thermal-zone": None}
+        self.check_ifc(message, body.entityToken, tags, np.array(VERTICES) * .01, np.eye(4))
+        model = ifcopenshell.open(str(self.target))
+        pset, = model.by_type("IfcPropertySet")
+        self.assertEqual({prop.Name for prop in pset.HasProperties}, tags.keys())
+        self.assertEqual(self.mesh_requests, 1)
+
+    def test_material_only_attribute_keeps_reviewed_catalogue_record(self):
+        import ifcopenshell
+        from ifcopenshell.util.element import get_material, get_pset
+
+        root = Path(__file__).resolve().parents[1]
+        scripts = root / "skills/material-catalogue/scripts"
+        with patch.object(sys, "path", [str(scripts), *sys.path]):
+            from material_catalogue import load_catalogue
+            from material_catalogue_store import review_candidate, stage_manual_candidate
+
+        catalogue = load_catalogue()
+        directory = self.target.parent / "catalogue"
+        record = {"source_id": "002", "release": "15.0.0", "resource_id": "soil",
+                  "source_record_id": "Soil.Concrete", "revision": 1}
+        manual = self.target.parent / "manual.json"
+        manual.write_text(json.dumps({
+            "identity": record, "material": "Concrete",
+            "values": [{
+                "property_id": "thermal_conductivity", "property_name": "Thermal conductivity",
+                "original_value": "1.1", "original_unit": "W/(m.K)", "evidence_status": "library-default",
+                "source_locator": {"location": "Table 1, concrete row", "publication_title": "Fixture data"},
+            }],
+        }), encoding="utf-8")
+        candidate = stage_manual_candidate(directory, "002", manual, catalogue=catalogue)
+        review_candidate(catalogue, directory, candidate.sha256, "Check material data")
+        body = solid(self.root, self.mesh)
+        body.attributes = owner_attributes({
+            MATERIAL_PROPERTY: {"catalogue_name": catalogue.get_source("002").title, **record},
+        })
+        cad_scripts = root / "skills/cad-ocs-engineering/scripts"
+        pythonpath = os.pathsep.join(filter(None, (str(scripts), str(cad_scripts), os.getenv("PYTHONPATH"))))
+        with patch.dict(os.environ, {"PYTHONPATH": pythonpath}):
+            message = export_selected_body(self.design, body, GROUP, ATTRIBUTE, self.target,
+                                           catalogue_directory=directory, python=sys.executable)
+        self.read_log(message)
+        model = ifcopenshell.open(str(self.target))
+        product, = model.by_type("IfcBuildingElementProxy")
+        self.assertIsNone(get_pset(product, "CADToolsObjectTags"))
+        material = get_material(product)
+        self.assertEqual(material.Name, "Concrete")
+        self.assertEqual(get_pset(material, "CADToolsMaterialCatalogue", "source_record_id"), "Soil.Concrete")
+        self.assertAlmostEqual(get_pset(material, "Pset_MaterialThermal", "ThermalConductivity"), 1.1)
+
+    def test_supplied_malformed_metadata_stops_export(self):
+        body = solid(self.root, self.mesh)
+        for value, expected in (
+            ('{"type":', "Expecting value"), ("[]", "JSON object"),
+            ('{"type":42}', "nonblank text"), ('{"level":" "}', "nonblank text"),
+            (json.dumps({MATERIAL_PROPERTY: "Concrete"}), "invalid catalogue reference"),
+        ):
+            with self.subTest(value=value):
+                body.attributes = SimpleNamespace(itemByName=lambda *_: SimpleNamespace(value=value))
+                with self.assertRaisesRegex(ValueError, expected) as error:
+                    export_selected_body(self.design, body, GROUP, ATTRIBUTE, self.target)
+                self.assertIn(expected, self.read_log(str(error.exception)))
+                self.assertFalse(self.target.exists())
         self.assertEqual(self.mesh_requests, 0)
+
+    def test_python_startup_failure_uses_sanitized_temporary_log(self):
+        body = solid(self.root, self.mesh)
+        missing_converter = self.target.parent / "private-startup-path" / "fusion_exchange.py"
+        with patch.object(fusion_exchange, "__file__", str(missing_converter)):
+            with self.assertRaisesRegex(ValueError, "status 2 before reporting an export log") as error:
+                export_selected_body(self.design, body, GROUP, ATTRIBUTE, self.target, python=sys.executable)
+        message = str(error.exception)
+        log = self.read_log(message)
+        for value in (body.name, body.entityToken, str(self.target), "status 2"):
+            self.assertIn(value, log)
+        self.assertNotIn("private-startup-path", log + message)
+        self.assertFalse(self.target.exists())
+
+    def test_python_launcher_failure_uses_sanitized_temporary_log(self):
+        body = solid(self.root, self.mesh)
+        missing_python = self.target.parent / "private-executable-path"
+        with self.assertRaisesRegex(ValueError, "Could not launch the Fusion IFC writer") as error:
+            export_selected_body(self.design, body, GROUP, ATTRIBUTE, self.target, python=missing_python)
+        message = str(error.exception)
+        log = self.read_log(message)
+        for value in (body.name, body.entityToken, str(self.target), "Could not launch"):
+            self.assertIn(value, log)
+        self.assertNotIn("private-executable-path", log + message)
+        self.assertFalse(self.target.exists())
