@@ -36,6 +36,54 @@ python3 "$SKILL_ROOT/scripts/convert.py" step-stl plate.step exchange.stl
 4. **STEP solid → STL.** CadQuery imports and triangulates the input. Read back ASCII STL as closed triangles and compare signed volume to the input using a 1% screening threshold. STL units follow the documented millimetre convention. Assemblies with touching surfaces and non-closed outputs need a different qualified route. Functional tolerances must come from the job.
 5. **IFC and other formats.** Use capability discovery. IFC authoring requires semantic inputs even when an existing solid supplies shape. Inspect project, classification, placement and geometry after reopening. [IfcOpenShell geometry creation](https://docs.ifcopenshell.org/ifcopenshell-python/geometry_creation.html).
 
+## Export IFC from a CAD application
+
+Use the native IFC exporter in the selected application. The routes below describe publisher documentation for the named releases. Use the export controls available in the installed release.
+
+### Archicad 28
+
+1. Choose `File > Save as`, set an IFC file type and select an export translator. Set `Elements to Export` to the required selection, visible elements or the full project. Review the translator's Model Filter for further limits by element type, story, layer, owner, domain or structural function. Publisher exports visible elements from its views. `File > Interoperability > IFC > Merge to IFC Model` adds content to an existing unopened IFC. [Graphisoft, Export IFC Model from Archicad](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-4.htm) · [Graphisoft, Filter Model at Export](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-45.htm)
+2. Select IFC2x3 or IFC4 for the receiving application. In the export translator, review the type, geometry, property, data and unit conversion presets. Use `Info` to read conflicts with the selected schema or Model View Definition before saving. [Graphisoft, Translators for Export](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-33.htm)
+3. Use Data Conversion to include Building Material properties or classifications where required. Graphisoft documents that IFC2x3 associates this data with the element and IFC4 associates it with the IFC material. A composite can use `IfcMaterialLayerSet` with extruded geometry or `IfcMaterialList` with boundary representation geometry. For IFC2x3, review the Geometry Conversion option for splitting elements to preserve materials. [Graphisoft, Data Conversion for IFC Export](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-42.htm) · [Graphisoft, IFC Data Types](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-48.htm) · [Graphisoft, Geometry Conversion for IFC Export](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-37.htm)
+
+### Revit 2025
+
+1. Choose `File > Export > IFC`. Set the output path and `Current selected setup`, then choose `Export`. Autodesk's optional Revit IFC app uses this interface and replaces the built-in exporter when installed. Read the schema and view definition in the selected setup. The 2025 exporter help lists IFC2x2, IFC2x3 and IFC4 setups, including IFC4 Reference View and Design Transfer View. [Autodesk, Export a Project to IFC](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-DocumentPresent/files/GUID-14037C31-EBAD-41A8-9099-E6DD65BB626E.htm) · [Autodesk, Revit IFC 2025 exporter help](https://up1.autodesk.com/2025/RVT/ADSKIFCExporterHelp_25_2.htm)
+2. Set phase and export scope. Use the current view option when the deliverable calls for visible elements only. Review linked files, parts, coordinate base and whether walls and columns are split by level. Choose common, Revit or user-defined property sets and parameter mapping as required by the receiving workflow. [Autodesk, Revit IFC 2025 exporter help, Options](https://up1.autodesk.com/2025/RVT/ADSKIFCExporterHelp_25_2.htm)
+3. Read the export log in the target folder beside the IFC. [Autodesk, Export a Project to IFC](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-DocumentPresent/files/GUID-14037C31-EBAD-41A8-9099-E6DD65BB626E.htm)
+
+### AutoCAD Architecture 2027 and AutoCAD MEP 2025 toolsets
+
+1. In AutoCAD Architecture 2027, open a drawing from the Constructs, Views or Sheets tab in Project Navigator. Choose `Export > IFC` or run `IFCEXPORT`. Set the destination, select the drawing files, assign IFC structure labels, and review `Options` and `Resource and Assignment` before exporting. [Autodesk, To Export a Drawing From an AutoCAD Architecture 2027 Toolset Project](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-Architecture/files/GUID-4B021E54-BA99-4B4D-8337-0503AD316204.htm)
+2. Autodesk documents `IFCEXPORT` in the AutoCAD MEP 2025 toolset. Use the export settings available in that toolset. [Autodesk, IFC Workflow Enhancements for AutoCAD Architecture and MEP 2025](https://help.autodesk.com/cloudhelp/2025/ENU/AutoCAD-MEP-WhatsNew/files/GUID-2921E23A-D249-4857-9891-41E0233B5FCF.htm)
+3. Verify the installed toolset and selected schema. Autodesk documents IFC2x3 import and export certification and IFC4_ADD1 import and export support for AutoCAD Architecture 2027. Check the receiving application's view definition requirements before choosing IFC4_ADD1. Autodesk lists Reference View and Design Transfer View as examples of unsupported IFC4_ADD1 model view definitions for its Architecture and MEP toolsets. [Autodesk, About Importing and Exporting IFC Files](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-Architecture/files/GUID-39E247EA-AF9E-4BF4-8821-040A405F3778.htm)
+
+### SketchUp 2026
+
+1. Choose `File > Export > 3D Model`. Set the file type to `IFC File (*.ifc)` and open `Options`. Choose IFC2x3 or IFC4 and set the spatial hierarchy, hidden geometry, selection scope and `Tessellation` or `Body` geometry. Choose `Export`. [SketchUp Help, Exporting an IFC File](https://help.sketchup.com/en/importing-and-exporting-ifc-files)
+2. Verify that the source uses the required IFC classifications. SketchUp documents that most IFC class attributes are exported and that some entities may be omitted. On SketchUp 2025 and earlier, IFC2x3 export is Windows-only and IFC4 is the macOS export option. [SketchUp Help, Importing and Exporting IFC Files](https://help.sketchup.com/en/importing-and-exporting-ifc-files)
+
+### FreeCAD BIM and Arch
+
+1. Select the objects to export. The BIM and Arch IFC export includes descendants of the selected objects. Choose `File > Export` and select `Industry Foundation Classes`. [FreeCAD, BIM modeling manual](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Manual_BIM_modeling.md)
+2. Check the installed IfcOpenShell build and IFC export preference. FreeCAD documents IFC2x3 or IFC4 depending on the build. Its Arch IFC page says IfcOpenShell 0.6 or later uses the IFC version in Arch preferences. The FreeCAD 1.0 preferences documentation places NativeIFC options under BIM preferences. [FreeCAD, Arch IFC](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Arch_IFC.md) · [FreeCAD, Import and Export Preferences](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Import_Export_Preferences.md)
+3. Review the objects' `IFC Type` and IFC properties before export. FreeCAD documents export of IFC properties and the use of `IfcBuildingElementProxy` for non-Arch objects. [FreeCAD, Arch IFC](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Arch_IFC.md)
+
+### Autodesk Fusion
+
+Autodesk documents its available `File > Export` formats and subscription-dependent availability. The export lists exclude IFC. [Autodesk, Supported file formats](https://help.autodesk.com/cloudhelp/ENU/Fusion-Designs/files/TPD-SUPPORTED-FILE-FORMATS.htm) · [Autodesk, Export designs](https://help.autodesk.com/view/fusion360/ENU/?contextId=TPD-DESIGN-EXPORT)
+
+### Blender with Bonsai
+
+1. Use the Bonsai IFC project commands when the model is an IFC project in an existing Bonsai installation. Bonsai 0.9.0post1 documents `File > New IFC Project > New Project Wizard` with IFC2X3, IFC4 and IFC4X3 schema choices. Use `File > Save IFC Project` to write the IFC. Blender's `File > Save` writes the `.blend` scene. [Bonsai, Starting a New IFC Project](https://docs.bonsaibim.org/studio/guides/authoring/starting_new_project.html) · [Blender, Importing and Exporting Files](https://docs.blender.org/manual/en/latest/files/import_export/index.html)
+2. Review the IFC material assigned to the selected object. The Bonsai material guide describes single materials, material layer sets with individual thicknesses and IFC4 material properties. Keep render textures in the `.blend` scene. [Bonsai, Material Assignment](https://docs.bonsaibim.org/guides/authoring/advanced_modeling/material_assignment.html)
+
+### Check an export
+
+1. During export, use the checks available in the selected exporter. Write a temporary log with the source model, application and release, export settings and scope, output path and result. Include the relevant exporter message when an export fails and show that message to the user.
+2. Offer a separate source-to-IFC comparison and run it only with the user's agreement. Use an existing source model with known object identities, assigned material and catalogue reference. Read the output IFC and compare the object identity, units, placement, material assignment, catalogue reference and supported physical property values and units with the source.
+3. For a source with construction layers, compare their order, individual thicknesses and reference side. Report the exact data preserved in the resulting IFC for the selected application, exporter settings and schema.
+
 ## Export an assigned DXF solid to IFC
 
 1. Use the CAD application's direct IFC exporter when available. For a DXF file with a reviewed catalogue assignment on a modelspace `3DSOLID`, the [standalone export command](../scripts/ifc_dxf.py) reads the selected solid and writes a new IFC file directly. Choose a local Python with ezdxf and IfcOpenShell. Provide the installed `cad-ocs-engineering` and `material-catalogue` scripts directories through `PYTHONPATH`.
