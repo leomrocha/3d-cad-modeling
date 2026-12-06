@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
-    classify, classify_file, create_default_room_zones, main, move_object_layer, regroup_rooms, related_room_features,
-    rename_object, room_zone_memberships, search,
+    classify, classify_file, create_default_room_zones, edit_object_group, main, move_object_layer, regroup_rooms,
+    related_room_features, rename_object, room_zone_memberships, search,
 )
 
 
@@ -1057,6 +1057,155 @@ class IFCArchitectureTests(unittest.TestCase):
                 self.assertEqual(logger.statements, [])
                 self.assertEqual(room_zone_memberships(result, [first.GlobalId])[result.by_guid(first.GlobalId)],
                                  (result.by_guid(outer.GlobalId),))
+
+    def test_edit_object_group_changes_only_selected_membership(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.guid import new
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, levels, (room, _) = self.building(schema)
+                existing, representation = self.product(model, body, levels[0], name="Existing")
+                added, _ = self.product(model, body, levels[1], name="Added")
+                existing.Tag = "Object reference"
+                material = run("material.add_material", model, name="Existing material")
+                run("material.assign_material", model, products=[existing], type="IfcMaterial", material=material)
+                layer = run("layer.add_layer", model, name="Existing layer")
+                run("layer.assign_layer", model, items=[representation.Items[0]], layer=layer)
+                zone = run("root.create_entity", model, ifc_class="IfcZone", name="Room zone")
+                run("group.assign_group", model, products=[room], group=zone)
+                group = run("group.add_group", model, name="Objects")
+                unrelated = run("group.add_group", model, name=group.Name)
+                run("group.assign_group", model, products=[existing], group=unrelated)
+                if schema != "IFC2X3":
+                    model.create_entity(
+                        "IfcRelAssignsToGroupByFactor", GlobalId=new(),
+                        RelatedObjects=[existing, added], RelatingGroup=group, Factor=0.5,
+                    )
+                    for _ in range(2):
+                        model.create_entity(
+                            "IfcRelAssignsToGroup", GlobalId=new(), RelatedObjects=[existing], RelatingGroup=group,
+                        )
+                    selected = next(relation for relation in group.IsGroupedBy[1:]
+                                    if relation.is_a() == "IfcRelAssignsToGroup")
+                else:
+                    selected = run("group.assign_group", model, products=[existing], group=group)
+                selected.Name = "Selected membership"
+                selected.Description = "Existing notes"
+                if schema != "IFC4X3_ADD2":
+                    selected.RelatedObjectsType = "PRODUCT"
+                classify(model)
+                before = model.to_string()
+                previous_entities = {item.id(): item.to_string() for item in model
+                                     if item != selected and not item.is_a("IfcOwnerHistory")}
+                edit = dict(add_product_ids=[added.GlobalId, added.GlobalId],
+                            remove_product_ids=[existing.GlobalId])
+                with self.assertRaisesRegex(ValueError, "does not belong"):
+                    edit_object_group(model, unrelated.GlobalId, selected.GlobalId, **edit)
+                with self.assertRaisesRegex(ValueError, "expected IfcGroup"):
+                    edit_object_group(model, zone.GlobalId, selected.GlobalId, **edit)
+                with self.assertRaisesRegex(ValueError, "cannot be added and removed"):
+                    edit_object_group(model, group.GlobalId, selected.GlobalId,
+                                      add_product_ids=[added.GlobalId], remove_product_ids=[added.GlobalId])
+                self.assertEqual(model.to_string(), before)
+
+                self.assertEqual(edit_object_group(model, group.GlobalId, selected.GlobalId, **edit), group)
+                self.assertEqual(selected.RelatedObjects, (added,))
+                self.assertEqual(selected.Name, "Selected membership")
+                self.assertEqual(selected.Description, "Existing notes")
+                if schema != "IFC4X3_ADD2":
+                    self.assertEqual(selected.RelatedObjectsType, "PRODUCT")
+                self.assertEqual({key: model.by_id(key).to_string() for key in previous_entities}, previous_entities)
+                after = model.to_string()
+                classify(model)
+                self.assertEqual(model.to_string(), after)
+                model.undo()
+                self.assertEqual(model.to_string(), before)
+                redo = list(model.future)
+                edit_object_group(model, group.GlobalId, selected.GlobalId,
+                                  add_product_ids=[existing.GlobalId], remove_product_ids=[added.GlobalId])
+                self.assertEqual(model.future, redo)
+                model.redo()
+                self.assertEqual(model.to_string(), after)
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+
+    def test_edit_object_group_removes_empty_relationship_only_when_schema_permits(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, _, _, _, (room, _) = self.building(schema)
+                group = run("group.add_group", model, name="Objects")
+                relation = run("group.assign_group", model, products=[room], group=group)
+                relation_id = relation.GlobalId
+                before = model.to_string()
+                arguments = (model, group.GlobalId, relation_id)
+                if schema == "IFC2X3":
+                    with self.assertRaisesRegex(ValueError, "requires a membership relationship"):
+                        edit_object_group(*arguments, remove_product_ids=[room.GlobalId])
+                    self.assertEqual(model.to_string(), before)
+                    self.assertFalse(model.history)
+                    continue
+                self.assertEqual(edit_object_group(*arguments, remove_product_ids=[room.GlobalId]), group)
+                self.assertEqual(group.IsGroupedBy, ())
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+                model.undo()
+                self.assertEqual(model.to_string(), before)
+                self.assertEqual(model.by_guid(relation_id).RelatedObjects, (room,))
+                model.redo()
+                self.assertEqual(group.IsGroupedBy, ())
+
+    def test_edit_object_group_rolls_back_own_transaction_and_preserves_caller_history(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.api.owner import update_owner_history
+
+        for failure in (RuntimeError, KeyboardInterrupt):
+            for caller_owns in (False, True):
+                with self.subTest(failure=failure.__name__, caller_owns=caller_owns):
+                    model, _, _, _, (first, second) = self.building()
+                    group = run("group.add_group", model, name="Objects")
+                    relation = run("group.assign_group", model, products=[first], group=group)
+                    argument_ids = (group.GlobalId, relation.GlobalId)
+                    add_second = dict(add_product_ids=[second.GlobalId])
+                    before = model.to_string()
+                    edit_object_group(model, *argument_ids, **add_second)
+                    previous_edit = model.to_string()
+                    model.undo()
+                    redo = list(model.future)
+                    if caller_owns:
+                        model.begin_transaction()
+                        group.Name = "Caller edit"
+                    previous_transaction = model.transaction
+
+                    def interrupt_after_assignment(file, element):
+                        self.assertEqual(element.RelatedObjects, (first, second))
+                        update_owner_history(file, element=element)
+                        raise failure("Interrupted membership edit")
+
+                    with patch("ifcopenshell.api.owner.update_owner_history", side_effect=interrupt_after_assignment):
+                        with self.assertRaisesRegex(failure, "Interrupted membership edit"):
+                            edit_object_group(model, *argument_ids, **add_second)
+                    self.assertIs(model.transaction, previous_transaction)
+                    self.assertEqual(model.future, redo)
+                    if caller_owns:
+                        self.assertEqual(group.Name, "Caller edit")
+                        model.discard_transaction()
+                    self.assertEqual(model.to_string(), before)
+                    model.redo()
+                    self.assertEqual(model.to_string(), previous_edit)
+                    model.undo()
+                    edit_object_group(model, *argument_ids, **add_second)
+                    self.assertEqual(len(model.history), 1)
+                    model.undo()
+                    self.assertEqual(model.to_string(), before)
+                    model.redo()
+                    self.assertEqual(model.to_string(), previous_edit)
 
     def test_related_zone_features_keep_room_and_relationship_identity(self):
         import ifcopenshell

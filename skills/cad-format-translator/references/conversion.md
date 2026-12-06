@@ -100,6 +100,24 @@ model.undo()
 model.redo()
 ```
 
+## Edit membership in an IFC object group
+
+1. In the open IfcOpenShell model, select an existing `IfcGroup` by GlobalId. Read its `IsGroupedBy` relationships and each relationship's `RelatedObjects` to identify the membership to edit.
+2. Call `edit_object_group` with that group GlobalId and the selected relationship GlobalId. Pass the product GlobalIds to add or remove. The edit changes the selected relationship. Other memberships, layers and room zones keep their current assignments.
+3. If an edit removes the last member, the relationship is removed where the IFC schema allows it. IFC2X3 requires a membership relationship for the group, so an edit that would leave it without one leaves the model unchanged.
+4. Keep the same open model for native undo and redo. Save separately when requested.
+
+Example in the active Python session:
+
+```python
+from ifc_architecture import edit_object_group
+
+edit_object_group(model, group_global_id, relationship_global_id,
+                  add_product_ids=selected_additions, remove_product_ids=selected_removals)
+model.undo()
+model.redo()
+```
+
 ## Move an IFC object between presentation layers
 
 1. In the open IFC model, identify the object by GlobalId and the source and destination presentation layers by their STEP entity IDs. Layer names can repeat.

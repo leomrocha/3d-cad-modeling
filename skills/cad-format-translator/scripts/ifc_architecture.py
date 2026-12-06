@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 
 _STOREY_LAYER_PREFIX = "3dmodeling:ifc-storey:"
+_PRODUCT_GROUP_QUALIFIERS = (None, "NOTDEFINED", "PRODUCT")
 
 
 def _owning_storeys(product):
@@ -445,9 +446,69 @@ def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
     return created
 
 
+def _group_relationship_inverse(model, group_class):
+    from ifcopenshell import schema_by_name
+
+    declaration = schema_by_name(model.schema_identifier).declaration_by_name(group_class)
+    return next(attr for attr in declaration.all_inverse_attributes() if attr.name() == "IsGroupedBy")
+
+
+def _set_group_members(model, relation, members):
+    from ifcopenshell.api.owner import update_owner_history
+
+    if members:
+        relation.RelatedObjects = members
+        update_owner_history(model, element=relation)
+    else:
+        model.remove(relation)
+
+
+def edit_object_group(model, group_id, relationship_id, *, add_product_ids=(), remove_product_ids=()):
+    """Edit a selected IfcGroup relationship and return the group."""
+    group, = _ifc_objects_by_id(model, (group_id,), "IfcGroup")
+    if group.is_a() != "IfcGroup":
+        raise ValueError(f"GlobalId {group_id!r} belongs to {group.is_a()}, expected IfcGroup")
+    relation, = _ifc_objects_by_id(model, (relationship_id,), "IfcRelAssignsToGroup")
+    if relation.RelatingGroup != group:
+        raise ValueError(f"Relationship {relationship_id!r} does not belong to group {group_id!r}")
+
+    additions = _ifc_objects_by_id(model, add_product_ids, "IfcProduct")
+    removals = set(_ifc_objects_by_id(model, remove_product_ids, "IfcProduct"))
+    if any(product in removals for product in additions):
+        raise ValueError("A product cannot be added and removed in the same group edit")
+
+    current = relation.RelatedObjects
+    current_set = set(current)
+    appended = [product for product in additions if product not in current_set]
+    edited = tuple(member for member in current if member not in removals) + tuple(appended)
+    if edited == current:
+        return group
+    if appended and getattr(relation, "RelatedObjectsType", None) not in _PRODUCT_GROUP_QUALIFIERS:
+        raise ValueError(f"Relationship {relationship_id!r} has a member type that excludes IFC products")
+    if not edited:
+        inverse = _group_relationship_inverse(model, group.is_a())
+        minimum = max(1, inverse.bound1()) if inverse.bound1() != 0 else 0
+        if len(group.IsGroupedBy) - 1 < minimum:
+            raise ValueError(f"{model.schema} requires a membership relationship for group {group_id}")
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        _set_group_members(model, relation, edited)
+    except BaseException:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return group
+
+
 def regroup_rooms(model, memberships, *, destination_zone_id=None, name=None):
     """Move selected room memberships into an existing or newly defined IFC zone."""
-    from ifcopenshell import schema_by_name
     from ifcopenshell.api.group import assign_group
     from ifcopenshell.api.owner import create_owner_history, update_owner_history
     from ifcopenshell.api.root import create_entity
@@ -488,12 +549,11 @@ def regroup_rooms(model, memberships, *, destination_zone_id=None, name=None):
     compatible = next((
         rel for rel in destination_relations
         if rel.is_a() == "IfcRelAssignsToGroup"
-        and getattr(rel, "RelatedObjectsType", None) in (None, "NOTDEFINED", "PRODUCT")
+        and getattr(rel, "RelatedObjectsType", None) in _PRODUCT_GROUP_QUALIFIERS
     ), None)
     mixed_membership = None
     if empty_relations or (additions and destination_relations and compatible is None):
-        zone_schema = schema_by_name(model.schema_identifier).declaration_by_name("IfcZone")
-        inverse = next(attr for attr in zone_schema.all_inverse_attributes() if attr.name() == "IsGroupedBy")
+        inverse = _group_relationship_inverse(model, "IfcZone")
         if inverse.bound1() != 0:
             for zone in {relation.RelatingGroup for relation in empty_relations}:
                 # The IFC2X3 inverse is a single required relationship, not a set.
@@ -529,11 +589,7 @@ def regroup_rooms(model, memberships, *, destination_zone_id=None, name=None):
                     recipient.RelatedObjects = [*recipient.RelatedObjects, *additions]
                     update_owner_history(model, element=recipient)
         for relation, remaining in remaining_members.items():
-            if remaining:
-                relation.RelatedObjects = remaining
-                update_owner_history(model, element=relation)
-            else:
-                model.remove(relation)
+            _set_group_members(model, relation, remaining)
     except Exception:
         if owns_transaction:
             model.discard_transaction()
