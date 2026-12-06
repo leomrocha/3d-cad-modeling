@@ -1741,17 +1741,17 @@ def read_model_zone_assignment(model, global_id):
     storey_id = next(iter(storeys)).GlobalId if len(storeys) == 1 else None
     sides = []
     for boundary in getattr(product, "ProvidesBoundaries", ()):
-        room = boundary.RelatingSpace
-        if not room.is_a("IfcSpace"):
-            continue
-        zone_ids = tuple(sorted(map(_identity, _model_room_thermal_zones(model, room))))
+        space = boundary.RelatingSpace
+        room = space if space.is_a("IfcSpace") else None
+        zone_ids = tuple(sorted(map(_identity, _model_room_thermal_zones(model, room)))) if room else ()
+        placement = space.ObjectPlacement
         connection = boundary.ConnectionGeometry
-        sides.append({
+        side = {
             "boundary_global_id": boundary.GlobalId,
-            "room_global_id": room.GlobalId,
+            "room_global_id": room.GlobalId if room else None,
             "thermal_zone_global_ids": zone_ids,
             "connection_geometry_id": connection.id() if connection is not None else None,
-            "room_placement_id": room.ObjectPlacement.id() if room.ObjectPlacement is not None else None,
+            "room_placement_id": placement.id() if room and placement is not None else None,
             "object_placement_id": product.ObjectPlacement.id() if product.ObjectPlacement is not None else None,
             "physical_or_virtual": boundary.PhysicalOrVirtualBoundary,
             "internal_or_external": boundary.InternalOrExternalBoundary,
@@ -1759,7 +1759,13 @@ def read_model_zone_assignment(model, global_id):
             if getattr(boundary, "CorrespondingBoundary", None) is not None else None,
             "parent_boundary_global_id": _identity(boundary.ParentBoundary)
             if getattr(boundary, "ParentBoundary", None) is not None else None,
-        })
+        }
+        if space.is_a("IfcExternalSpatialElement"):
+            side.update(
+                exterior_spatial_element_global_id=space.GlobalId,
+                exterior_placement_id=placement.id() if placement is not None else None,
+            )
+        sides.append(side)
     # Keep one result per authored boundary, even when both rooms share a zone.
     unresolved = [issue for issue in report["unresolved"]
                   if not issue.startswith(("owning storey ", "no owning storey", "multiple native owning storeys"))]

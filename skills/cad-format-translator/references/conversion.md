@@ -439,7 +439,7 @@ model.redo()
 ## Read thermal assignments on each side of an IFC wall
 
 1. Call `read_model_zone_assignment(model, wall_global_id)` on the selected object. Report its class and native storey, and review its thermal assignment alongside the `sides` results.
-2. Use each `boundary_global_id` and `room_global_id` to identify the authored side. Tell the user the zone GlobalIds of each room. One shared wall can have a different thermal zone on each side.
+2. Use each `boundary_global_id` and `room_global_id` to identify the authored side. Tell the user the zone GlobalIds of each room. One shared wall can have a different thermal zone on each side. A side that relates to an `IfcExternalSpatialElement` reports its `exterior_spatial_element_global_id` and `exterior_placement_id`. Its room and thermal-zone fields are empty.
 3. Follow the returned connection-geometry STEP ID and room or object placement STEP IDs to the authored geometry and frames. Read the physical/virtual and internal/external flags. When supplied, follow the opposite-side boundary and opening's parent boundary by GlobalId. Missing geometry or relationships are reported as absent on that specific side.
 4. Use [the related feature results](#find-features-related-to-ifc-rooms-or-zones) and the side's exact relationship ID to select the wall or opening in the native model.
 

@@ -2728,6 +2728,62 @@ end Soil;
                 validate(reopened, logger, express_rules=True)
                 self.assertEqual(logger.statements, [])
 
+    def test_model_thermal_report_retains_authored_exterior_boundary(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.guid import new
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, (storey, _), (room, _) = self.building(schema)
+                wall, _ = self.product(model, body, storey, name="Envelope wall")
+                exterior = run("root.create_entity", model, ifc_class="IfcExternalSpatialElement",
+                               name="Exterior")
+                for spatial_element in (room, exterior):
+                    origin = model.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))
+                    frame = model.create_entity("IfcAxis2Placement3D", Location=origin)
+                    spatial_element.ObjectPlacement = model.create_entity("IfcLocalPlacement",
+                                                                          RelativePlacement=frame)
+                plane = model.create_entity("IfcPlane", Position=exterior.ObjectPlacement.RelativePlacement)
+                connection = model.create_entity("IfcConnectionSurfaceGeometry", SurfaceOnRelatingElement=plane)
+                inside = model.create_entity(
+                    "IfcRelSpaceBoundary", GlobalId=new(), RelatingSpace=room, RelatedBuildingElement=wall,
+                    PhysicalOrVirtualBoundary="PHYSICAL", InternalOrExternalBoundary="EXTERNAL",
+                )
+                outside = model.create_entity(
+                    "IfcRelSpaceBoundary", GlobalId=new(), RelatingSpace=exterior, RelatedBuildingElement=wall,
+                    ConnectionGeometry=connection, PhysicalOrVirtualBoundary="PHYSICAL",
+                    InternalOrExternalBoundary="EXTERNAL",
+                )
+                zone, = assign_model_room_zones(model, [room.GlobalId])[room.GlobalId]["thermal_zone_global_ids"]
+                authored = model.to_string()
+                history = list(model.history)
+                report = read_model_zone_assignment(model, wall.GlobalId)
+                sides = {side["boundary_global_id"]: side for side in report["sides"]}
+                self.assertEqual(set(sides), {inside.GlobalId, outside.GlobalId})
+                self.assertEqual(report["thermal_zone_global_id"], zone)
+                self.assertEqual(sides[inside.GlobalId]["room_global_id"], room.GlobalId)
+                self.assertEqual(sides[inside.GlobalId]["thermal_zone_global_ids"], (zone,))
+                self.assertEqual(sides[outside.GlobalId], {
+                    "boundary_global_id": outside.GlobalId,
+                    "room_global_id": None,
+                    "thermal_zone_global_ids": (),
+                    "connection_geometry_id": connection.id(),
+                    "room_placement_id": None,
+                    "object_placement_id": wall.ObjectPlacement.id(),
+                    "physical_or_virtual": "PHYSICAL",
+                    "internal_or_external": "EXTERNAL",
+                    "opposite_boundary_global_id": None,
+                    "parent_boundary_global_id": None,
+                    "exterior_spatial_element_global_id": exterior.GlobalId,
+                    "exterior_placement_id": exterior.ObjectPlacement.id(),
+                })
+                self.assertEqual(model.to_string(), authored)
+                self.assertEqual(model.history, history)
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+
     def test_model_thermal_zone_cancellation_recovers_native_history(self):
         from ifcopenshell.api import run
         from format_translation.ifc_architecture import _add_model_zone_reference
