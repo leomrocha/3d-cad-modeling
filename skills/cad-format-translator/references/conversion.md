@@ -75,7 +75,8 @@ python3 "$SKILL_ROOT/scripts/ifc_architecture.py" building.ifc classified.ifc
    - `--layer` matches the exact name or identifier of a native presentation layer.
 2. Combine these options to narrow the matches. Each result gives the IFC GlobalId, native class and authored name. The command reads the source IFC and writes no file.
 3. Use clues present in the model. The command does not infer a shape or colour from rendered geometry. Native names, groups, classifications and property data keep their existing meanings.
-4. To find a room zone by name, use a selector such as `IfcZone, Name="Room A"`. To find it by GlobalId, pass the GlobalId as the selector. Pass that result to the [related-feature command](#find-features-related-to-ifc-rooms-or-zones) or the [rename operation](#rename-an-object-in-an-open-ifc-model). Storey and layer searches return matching products. Search for an `IfcZone` without these options.
+4. To find a room zone by name, use a selector such as `IfcZone, Name="Room A"`. To find it by GlobalId, pass the GlobalId as the selector. Pass that result to the [related-feature command](#find-features-related-to-ifc-rooms-or-zones) or the [rename operation](#rename-an-object-in-an-open-ifc-model).
+5. To find an object group, use the selector in [Edit membership in an IFC object group](#edit-membership-in-an-ifc-object-group). Search for groups and room zones with `--query` alone. Storey and layer searches return products.
 
 Example:
 
@@ -102,10 +103,11 @@ model.redo()
 
 ## Edit membership in an IFC object group
 
-1. In the open IfcOpenShell model, select an existing `IfcGroup` by GlobalId. Read its `IsGroupedBy` relationships and each relationship's `RelatedObjects` to identify the membership to edit.
-2. Call `edit_object_group` with that group GlobalId and the selected relationship GlobalId. Pass the product GlobalIds to add or remove. The edit changes the selected relationship. Other memberships, layers and room zones keep their current assignments.
-3. If an edit removes the last member, the relationship is removed where the IFC schema allows it. IFC2X3 requires a membership relationship for the group, so an edit that would leave it without one leaves the model unchanged.
-4. Keep the same open model for native undo and redo. Save separately when requested.
+1. Use [IFC object search](#find-objects-in-an-ifc-model) with a selector such as `IfcGroup, Name="Objects"` or the known group GlobalId. Choose the `IfcGroup` result by GlobalId when names repeat.
+2. In the open IfcOpenShell model, use `model.by_guid(group_global_id)` to read the selected group's `IsGroupedBy` relationships. Review the `RelatedObjects` and GlobalId of each relationship. Two relationships can have the same members and different GlobalIds.
+3. Call `edit_object_group` with that group GlobalId and the selected relationship GlobalId. Pass the product GlobalIds to add or remove. The edit changes the selected relationship. Other memberships, layers and room zones keep their current assignments.
+4. If an edit removes the last member, the relationship is removed where the IFC schema allows it. IFC2X3 requires a membership relationship for the group, so an edit that would leave it without one leaves the model unchanged.
+5. Keep the same open model for native undo and redo. Save separately when requested.
 
 Example in the active Python session:
 

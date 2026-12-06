@@ -192,7 +192,7 @@ def _layer_products(model, assignment):
 
 
 def search(model, *, query=None, storey=None, layer=None):
-    """Find IFC products by selector, storey or layer, and room zones by selector."""
+    """Find IFC products by selector, storey or layer. Find object groups and room zones by selector."""
     if not any(clue and clue.strip() for clue in (query, storey, layer)):
         raise ValueError("Provide an IFC selector, storey or layer to search")
 
@@ -213,12 +213,14 @@ def search(model, *, query=None, storey=None, layer=None):
                 layer_matches.update(_layer_products(model, assignment))
         matches = layer_matches if matches is None else matches & layer_matches
 
-    include_room_zones = matches is not None and storey is None and layer is None
+    include_groups = matches is not None and storey is None and layer is None
     if matches is None:
         matches = model.by_type("IfcProduct")
     objects = (
         item for item in matches
-        if item.is_a("IfcProduct") or (include_room_zones and item.is_a("IfcZone"))
+        if item.is_a("IfcProduct") or (
+            include_groups and (item.is_a() == "IfcGroup" or item.is_a("IfcZone"))
+        )
     )
     if storey is not None:
         def matches_storey(item):

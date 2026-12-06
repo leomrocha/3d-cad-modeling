@@ -355,10 +355,9 @@ class IFCArchitectureTests(unittest.TestCase):
                 self.assertEqual(set(search(model, query="IfcZone")), set(zones.values()))
                 self.assertEqual(search(model, query='IfcZone, Name="Room A"'), [zone])
                 self.assertEqual(search(model, query=zone.GlobalId), [zone])
-                self.assertEqual(search(model, query=group.GlobalId), [])
                 self.assertEqual(search(model, query='Name="Room A"'), [first])
-                mixed = f"{zone.GlobalId}, {wall.GlobalId}"
-                self.assertEqual(set(search(model, query=mixed)), {zone, wall})
+                mixed = f"{zone.GlobalId}, {group.GlobalId}, {wall.GlobalId}"
+                self.assertEqual(set(search(model, query=mixed)), {zone, group, wall})
                 self.assertEqual(search(model, query=mixed, storey=levels[0].GlobalId), [wall])
                 self.assertEqual(search(model, query=mixed, layer=layer.Name), [wall])
                 self.assertNotIn(zone, search(model, storey=levels[0].GlobalId))
@@ -1115,7 +1114,7 @@ class IFCArchitectureTests(unittest.TestCase):
         from ifcopenshell.validate import json_logger, validate
 
         for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
-            with self.subTest(schema=schema):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
                 model, body, _, levels, (room, _) = self.building(schema)
                 existing, representation = self.product(model, body, levels[0], name="Existing")
                 added, _ = self.product(model, body, levels[1], name="Added")
@@ -1129,6 +1128,8 @@ class IFCArchitectureTests(unittest.TestCase):
                 group = run("group.add_group", model, name="Objects")
                 unrelated = run("group.add_group", model, name=group.Name)
                 run("group.assign_group", model, products=[existing], group=unrelated)
+                system = run("root.create_entity", model, ifc_class="IfcSystem", name=group.Name)
+                run("group.assign_group", model, products=[added], group=system)
                 if schema != "IFC2X3":
                     model.create_entity(
                         "IfcRelAssignsToGroupByFactor", GlobalId=new(),
@@ -1148,6 +1149,35 @@ class IFCArchitectureTests(unittest.TestCase):
                     selected.RelatedObjectsType = "PRODUCT"
                 classify(model)
                 before = model.to_string()
+                history = tuple(model.history)
+                future = tuple(model.future)
+                query = 'IfcGroup, Name="Objects"'
+                self.assertEqual(set(search(model, query=query)), {group, unrelated})
+                self.assertEqual(search(model, query=system.GlobalId), [])
+                expected_products = {existing} if schema == "IFC2X3" else {existing, added}
+                self.assertEqual(set(search(model, query=f'group="{group.GlobalId}"')), expected_products)
+                source = Path(directory) / "original.ifc"
+                model.write(str(source))
+                original = source.read_bytes()
+                output = StringIO()
+                with redirect_stdout(output):
+                    main(["search", str(source), "--query", group.GlobalId])
+                group_id, ifc_class, name = output.getvalue().split("\t")
+                self.assertEqual((group_id, ifc_class, name), (group.GlobalId, "IfcGroup", "'Objects'\n"))
+                discovered_group, = search(model, query=group_id)
+                relations_by_id = {rel.GlobalId: rel for rel in discovered_group.IsGroupedBy}
+                if schema != "IFC2X3":
+                    matching_relations = {rel.GlobalId for rel in relations_by_id.values()
+                                          if rel.RelatedObjects == selected.RelatedObjects}
+                    self.assertEqual(len(matching_relations), 2)
+                    self.assertIn(selected.GlobalId, matching_relations)
+                relationship_id = relations_by_id[selected.GlobalId].GlobalId
+                self.assertEqual(model.to_string(), before)
+                self.assertEqual(tuple(model.history), history)
+                self.assertEqual(tuple(model.future), future)
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(list(source.parent.iterdir()), [source])
+
                 previous_entities = {item.id(): item.to_string() for item in model
                                      if item != selected and not item.is_a("IfcOwnerHistory")}
                 edit = dict(add_product_ids=[added.GlobalId, added.GlobalId],
@@ -1161,7 +1191,7 @@ class IFCArchitectureTests(unittest.TestCase):
                                       add_product_ids=[added.GlobalId], remove_product_ids=[added.GlobalId])
                 self.assertEqual(model.to_string(), before)
 
-                self.assertEqual(edit_object_group(model, group.GlobalId, selected.GlobalId, **edit), group)
+                self.assertEqual(edit_object_group(model, group_id, relationship_id, **edit), group)
                 self.assertEqual(selected.RelatedObjects, (added,))
                 self.assertEqual(selected.Name, "Selected membership")
                 self.assertEqual(selected.Description, "Existing notes")
