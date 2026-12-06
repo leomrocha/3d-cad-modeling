@@ -308,6 +308,22 @@ for observation in source_properties.Properties:
     print(observation.Name, fields, conditions, references)
 ```
 
+## Inspect scalar properties of an IFC model material
+
+1. Select the occurrence or element type by GlobalId in the open IFC4 or IFC4X3 model. Read the selected object's `IfcRelAssociatesMaterial.RelatingMaterial`. For an inherited material, inspect the assigned type. For layered or constituent materials, inspect each identified `IfcMaterial` separately.
+2. Read the material with `read_model_material_scalars(material)` from `ifc_architecture`. It returns values by catalogue property ID in SI units:
+   1. `density`: `Pset_MaterialCommon.MassDensity` as `IfcMassDensityMeasure`, in kg/m³.
+   2. `thermal_conductivity`: `Pset_MaterialThermal.ThermalConductivity` as `IfcThermalConductivityMeasure`, in W/(m·K).
+   3. `specific_heat_capacity`: `Pset_MaterialThermal.SpecificHeatCapacity` as `IfcSpecificHeatCapacityMeasure`, in J/(kg·K).
+3. Use the scalar property's explicit `Unit` when present. Otherwise use the applicable unit in `IfcProject.UnitsInContext`. The reader verifies both the dimension exponents and the scale. It reports an invalid explicit unit, such as W/K for conductivity, even if a valid project unit is present.
+4. Compare the returned values with the exact reviewed catalogue record. Use the [source observations](#inspect-material-source-observations-in-an-open-ifc-model) to inspect original literals, evidence status and conditions. An unavailable observation or conflicting value stays in the source evidence. A selected library default retains its source status. An unassigned scalar is absent from the returned values.
+
+```python
+from ifc_architecture import read_model_material_scalars
+
+scalars = read_model_material_scalars(material)
+```
+
 ## Edit membership in an IFC object group
 
 1. Use [IFC object search](#find-objects-in-an-ifc-model) with a selector such as `IfcGroup, Name="Objects"` or the known group GlobalId. Choose the `IfcGroup` result by GlobalId when names repeat.

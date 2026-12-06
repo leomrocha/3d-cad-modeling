@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date
 from importlib import import_module
 import json
@@ -894,45 +895,126 @@ def _existing_model_material_observations(material, record):
     return tuple(actual[name] for name in expected)
 
 
+def _material_unit_dimensions_and_scale(unit, ancestors=()):
+    """Resolve an IFC physical unit to SI dimensions and a multiplicative factor."""
+    from ifcopenshell.util.unit import get_prefix_multiplier, get_si_dimensions
+
+    if unit in ancestors or unit is None:
+        raise ValueError("Incomplete or circular IFC material unit")
+    ancestors = (*ancestors, unit)
+    if unit.is_a("IfcDerivedUnit"):
+        dimensions = [0] * 7
+        scale = 1.0
+        for element in unit.Elements:
+            base, factor = _material_unit_dimensions_and_scale(element.Unit, ancestors)
+            dimensions = [total + value * element.Exponent for total, value in zip(dimensions, base, strict=True)]
+            scale *= factor ** element.Exponent
+        return tuple(dimensions), scale
+    if unit.is_a("IfcSIUnit"):
+        name = unit.Name
+        exponent = 2 if name.startswith("SQUARE_") else 3 if name.startswith("CUBIC_") else 1
+        scale = get_prefix_multiplier(unit.Prefix) ** exponent
+        if name == "GRAM":
+            scale /= 1000  # IFC gram prefixes are interpreted relative to SI kilograms.
+        return get_si_dimensions(name), scale
+    if unit.is_a("IfcConversionBasedUnit"):
+        if getattr(unit, "ConversionOffset", 0):
+            raise ValueError("IFC material units require a multiplicative conversion")
+        dimensions, scale = _material_unit_dimensions_and_scale(unit.ConversionFactor.UnitComponent, ancestors)
+        if tuple(unit.Dimensions) != dimensions:
+            raise ValueError("IFC material unit has inconsistent conversion dimensions")
+        factor = unit.ConversionFactor.ValueComponent.wrappedValue
+        if not math.isfinite(factor) or factor <= 0:
+            raise ValueError("IFC material unit has an invalid conversion factor")
+        return dimensions, scale * factor
+    raise ValueError("Unsupported IFC material unit")
+
+
+def _project_material_unit(model, unit_type):
+    projects = model.by_type("IfcProject")
+    units = [unit for project in projects if project.UnitsInContext for unit in project.UnitsInContext.Units
+             if getattr(unit, "UnitType", None) == unit_type]
+    if len(units) != 1:
+        raise ValueError(f"Expected one applicable IFC project {unit_type}")
+    return units[0]
+
+
+def read_model_material_scalars(material):
+    """Return standard material properties by catalogue property ID in SI units."""
+    if __package__:
+        from .ifc_dxf import _PHYSICAL_PROPERTIES
+    else:
+        from ifc_dxf import _PHYSICAL_PROPERTIES
+
+    definitions = {(group, name): (key, measure, unit_type, (length, mass, time, 0, temperature, 0, 0))
+                   for key, (group, _, name, measure, unit_type, _, (mass, length, time, temperature))
+                   in _PHYSICAL_PROPERTIES.items()}
+    result = {}
+    for group in material.HasProperties:
+        for prop in group.Properties:
+            defined = definitions.get((group.Name, prop.Name))
+            if defined is None:
+                continue
+            key, measure, unit_type, expected_dimensions = defined
+            if key in result:
+                raise ValueError(f"IFC material has competing {prop.Name} properties")
+            value = prop.NominalValue if prop.is_a("IfcPropertySingleValue") else None
+            if value is None or not value.is_a(measure):
+                raise ValueError(f"IFC material {prop.Name} must use {measure}")
+            try:
+                unit = prop.Unit or _project_material_unit(material.file, unit_type)
+                dimensions, factor = _material_unit_dimensions_and_scale(unit)
+            except (TypeError, ValueError, ArithmeticError) as exc:
+                raise ValueError(f"Cannot resolve the unit of IFC material {prop.Name}: {exc}") from exc
+            if dimensions != expected_dimensions or not math.isfinite(factor) or factor <= 0:
+                raise ValueError(f"IFC material {prop.Name} has an invalid unit dimension or scale")
+            number = value.wrappedValue * factor
+            if not math.isfinite(number):
+                raise ValueError(f"IFC material {prop.Name} has a non-finite scalar")
+            result[key] = number
+    return result
+
+
+def _model_scalar_record(record):
+    # Keep every observation on the model. Exclude a source-marked conflict from scalar promotion.
+    conflicts = {value.property_id for value in record.values if "conflict" in value.evidence_status.casefold()}
+    if not conflicts:
+        return record
+    return replace(record, values=tuple(value for value in record.values if value.property_id not in conflicts))
+
+
 def _matches_model_catalogue_material(material, reference, record, has_observations):
     if __package__:
         from . import ifc_dxf
     else:
         import ifc_dxf
 
-    if ifc_dxf._matches_catalogue_material(material, reference, record):
-        return True  # Existing authored models keep their legacy display data.
-    if not has_observations or material.Name != record.material:
+    if material.Name != record.material:
         return False
     schema = material.file.schema_identifier
-    evidence, values = ifc_dxf._catalogue_property_data(reference, record)
+    evidence, _ = ifc_dxf._catalogue_property_data(reference, record)
     identity = {name: (kind, literal, None, ()) for name, (kind, literal) in evidence.items()
-                if name in reference or name == "grade"}
-    expected = {ifc_dxf._CATALOGUE_PROPERTIES: identity}
-    physical_names = defaultdict(set)
-    for key, (group, _, name, kind, unit_type, _, exponents) in ifc_dxf._PHYSICAL_PROPERTIES.items():
-        physical_names[group].add(name)
-        numbers = values.get(key, ())
-        if len(numbers) == 1:
-            number, = numbers
-            expected.setdefault(group, {})[name] = (kind, number, unit_type, exponents)
+                if not has_observations or name in reference or name == "grade"}
     actual = {}
     for group in material.HasProperties:
-        if group.Name == ifc_dxf._CATALOGUE_PROPERTIES:
-            names = expected[group.Name]
-        elif group.Name in physical_names:
-            names = physical_names[group.Name]
-        else:
+        if group.Name != ifc_dxf._CATALOGUE_PROPERTIES:
             continue
         for prop in group.Properties:
-            if prop.Name in names:
-                key = (group.Name, prop.Name)
-                if key in actual:
-                    return False
-                actual[key] = prop
-    required = {(group, name): value for group, properties in expected.items() for name, value in properties.items()}
-    return actual.keys() == required.keys() and all(
-        ifc_dxf._matches_material_property(actual[key], typed, schema) for key, typed in required.items()
+            if prop.Name not in identity:
+                continue
+            if prop.Name in actual:
+                return False
+            actual[prop.Name] = prop
+    if actual.keys() != identity.keys() or any(
+        not ifc_dxf._matches_material_property(actual[name], typed, schema) for name, typed in identity.items()
+    ):
+        return False
+
+    _, values = ifc_dxf._catalogue_property_data(reference, _model_scalar_record(record))
+    expected = {key: next(iter(numbers)) for key, numbers in values.items() if len(numbers) == 1}
+    scalars = read_model_material_scalars(material)
+    return scalars.keys() == expected.keys() and all(
+        math.isclose(scalars[key], number, rel_tol=1e-14) for key, number in expected.items()
     )
 
 
@@ -1005,7 +1087,7 @@ def assign_model_catalogue_material(model, global_id, *, catalogue_directory,
         model.begin_transaction()
     try:
         if material is None:
-            material, _ = _catalogue_material(model, reference, record)
+            material, _ = _catalogue_material(model, reference, _model_scalar_record(record))
             evidence, = (group for group in material.HasProperties if group.Name == _CATALOGUE_PROPERTIES)
             flattened = [prop for prop in evidence.Properties if prop.Name not in reference and prop.Name != "grade"]
             evidence.Properties = [prop for prop in evidence.Properties if prop not in flattened]

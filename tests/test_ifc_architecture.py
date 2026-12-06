@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
     assign_catalogue_material, assign_model_catalogue_material, classify, classify_file, create_default_room_zones, edit_object_group, edit_object_tags, main,
-    move_object_layer, read_object_classification, read_object_tags, regroup_rooms, related_room_features,
+    move_object_layer, read_model_material_scalars, read_object_classification, read_object_tags, regroup_rooms, related_room_features,
     rename_object, room_zone_memberships, search,
 )
 
@@ -456,6 +456,128 @@ class IFCArchitectureTests(unittest.TestCase):
                     reopened.end_transaction()
                     reopened.undo()
                     self.assertEqual(reopened.to_string(), before_caller_edit)
+
+    def test_model_material_scalars_resolve_dimensions_units_and_source_status(self):
+        import ifcopenshell
+        from ifcopenshell.util.element import get_material
+        from ifcopenshell.validate import json_logger, validate
+
+        root = Path(__file__).resolve().parents[1]
+        dependencies = [root / "scripts", root / "skills/material-catalogue/scripts"]
+        with patch.object(sys, "path", [*map(str, dependencies), *sys.path]), TemporaryDirectory() as directory:
+            from material_catalogue import load_catalogue
+            from material_catalogue_store import review_candidate, stage_manual_candidate
+
+            directory = Path(directory)
+            catalogue = load_catalogue()
+            release = catalogue.get_resource("002", "soil").release
+
+            def observation(property_id, value, unit, status, row):
+                return {"property_id": property_id, "property_name": property_id, "original_value": value,
+                        "original_unit": unit, "evidence_status": status, "source_locator": {
+                            "publication_title": "Fixture material measurements", "location": f"row {row}",
+                        }}
+
+            def review(record_id, values):
+                identity = {"source_id": "002", "release": release, "resource_id": "soil",
+                            "source_record_id": record_id, "revision": 1}
+                source = directory / f"{record_id}.json"
+                source.write_text(json.dumps({"identity": identity, "material": record_id, "values": values}),
+                                  encoding="utf-8")
+                staged = stage_manual_candidate(directory, identity["source_id"], source, catalogue=catalogue)
+                record, = review_candidate(catalogue, directory, staged.sha256, "Review authored scalar fixture")
+                return identity, record
+
+            identity, record = review("Fixture.thermal-scalar", [
+                observation("thermal_conductivity", "0.3", "W/(m·K)", "measured", 1),
+                observation("thermal_conductivity", "1.2", "W/K", "measured", 2),
+                observation("specific_heat_capacity", "0.9", "kJ/(kg·K)", "library-default", 3),
+                observation("density", "1200.0", "kg/m³", "measured", 4),
+                observation("density", "1200", "kg/m3", "measured", 5),
+            ])
+            unresolved_identity, unresolved_record = review("Fixture.thermal-evidence", [
+                observation("thermal_conductivity", "0.4", "W/(m·K)", "measured (source conflict)", 6),
+                observation("specific_heat_capacity", None, None, "unavailable", 7),
+                observation("density", "1200", "kg/m³", "measured", 8),
+                observation("density", "1400", "kg/m³", "measured", 9),
+            ])
+
+            for schema in ("IFC4", "IFC4X3_ADD2"):
+                with self.subTest(schema=schema):
+                    model, body, _, levels, _ = self.building(schema)
+                    product, _ = self.product(model, body, levels[0])
+                    second, _ = self.product(model, body, levels[0])
+                    global_id = product.GlobalId
+                    second_id = second.GlobalId
+                    material = assign_model_catalogue_material(model, global_id, catalogue_directory=directory,
+                                                               **identity)
+                    assign_model_catalogue_material(model, second_id, catalogue_directory=directory,
+                                                    **unresolved_identity)
+                    properties = {(group.Name, prop.Name): prop for group in material.HasProperties
+                                  for prop in group.Properties}
+                    conductivity = properties["Pset_MaterialThermal", "ThermalConductivity"]
+                    heat = properties["Pset_MaterialThermal", "SpecificHeatCapacity"]
+                    density = properties["Pset_MaterialCommon", "MassDensity"]
+                    self.assertTrue(conductivity.NominalValue.is_a("IfcThermalConductivityMeasure"))
+                    self.assertTrue(heat.NominalValue.is_a("IfcSpecificHeatCapacityMeasure"))
+                    self.assertTrue(density.NominalValue.is_a("IfcMassDensityMeasure"))
+                    expected = {"thermal_conductivity": 0.3, "specific_heat_capacity": 900.0, "density": 1200.0}
+                    self.assertEqual(read_model_material_scalars(material), expected)
+
+                    project_units = model.by_type("IfcProject")[0].UnitsInContext
+                    kilojoule = model.create_entity("IfcSIUnit", UnitType="ENERGYUNIT", Prefix="KILO", Name="JOULE")
+                    kilograms, = (part.Unit for part in density.Unit.Elements if part.Unit.UnitType == "MASSUNIT")
+                    basis = [model.create_entity("IfcDerivedUnitElement", Unit=kilojoule, Exponent=1),
+                             model.create_entity("IfcDerivedUnitElement", Unit=kilograms, Exponent=-1)]
+                    basis.extend(part for part in heat.Unit.Elements
+                                 if part.Unit.UnitType == "THERMODYNAMICTEMPERATUREUNIT")
+                    project_heat = model.create_entity("IfcDerivedUnit", UnitType="SPECIFICHEATCAPACITYUNIT",
+                                                       Elements=basis)
+                    project_units.Units = [*project_units.Units, project_heat, conductivity.Unit]
+                    self.assertEqual(read_model_material_scalars(material), expected)  # Explicit J unit takes precedence.
+                    heat.Unit = None
+                    heat.NominalValue = model.create_entity("IfcSpecificHeatCapacityMeasure", 0.9)
+                    self.assertEqual(read_model_material_scalars(material), expected)   # Project kJ fallback.
+
+                    valid_unit = conductivity.Unit
+                    parts = [model.create_entity("IfcDerivedUnitElement", Unit=part.Unit,
+                                                 Exponent=2 if part.Unit.UnitType == "LENGTHUNIT" else part.Exponent)
+                             for part in valid_unit.Elements]
+                    wrong_unit = model.create_entity("IfcDerivedUnit", UnitType="THERMALCONDUCTANCEUNIT",
+                                                     Elements=parts)
+                    conductivity.Unit = wrong_unit
+                    with self.assertRaisesRegex(ValueError, "ThermalConductivity.*unit dimension"):
+                        read_model_material_scalars(material)  # W/K cannot use the valid project fallback.
+                    conductivity.Unit = valid_unit
+                    model.remove(wrong_unit)
+                    for part in parts:
+                        model.remove(part)
+
+                    path = directory / f"authored-material-scalars-{schema}.ifc"
+                    model.write(str(path))
+                    reopened = ifcopenshell.open(str(path))
+                    for object_id, expected_record, expected_scalars in (
+                        (global_id, record, expected), (second_id, unresolved_record, {}),
+                    ):
+                        assigned = get_material(reopened.by_guid(object_id))
+                        self.assertEqual(read_model_material_scalars(assigned), expected_scalars)
+                        observation_group, = [group for group in assigned.HasProperties
+                                              if group.Name == "Catalogue source observations"]
+                        self.assertEqual(len(observation_group.Properties), len(expected_record.values))
+                        for item, value in zip(observation_group.Properties, expected_record.values, strict=True):
+                            literals = {prop.Name: prop.NominalValue.wrappedValue for prop in item.HasProperties
+                                        if prop.is_a("IfcPropertySingleValue")}
+                            self.assertEqual(literals["Evidence status"], value.evidence_status)
+                            self.assertEqual(literals.get("Original value"), value.original_value)
+                            self.assertEqual(literals.get("Original unit"), value.original_unit)
+                        before = reopened.to_string()
+                        self.assertEqual(assign_model_catalogue_material(
+                            reopened, object_id, catalogue_directory=directory, **vars(expected_record.identity),
+                        ), assigned)
+                        self.assertEqual(reopened.to_string(), before)
+                    logger = json_logger()
+                    validate(reopened, logger, express_rules=True)
+                    self.assertEqual(logger.statements, [])
 
     def test_native_roundtrip_keeps_geometry_names_materials_and_spatial_links(self):
         import ifcopenshell
