@@ -171,7 +171,7 @@ The file, index and DXF command-line helpers can be run from a terminal. Constru
 
 ## Translator-only helpers
 
-1. [Operation planner](../translator/translator.py) validates a documented mapping against a captured tool inventory and selected connection.
+1. [Operation planner](../translator/translator.py) validates a documented mapping against a captured tool inventory and selected connection. [Save and reuse a job-local tool snapshot](../skills/cad-mcp-translator/references/operations.md#bootstrap).
 2. [Local state ledger](../translator/state.py) stores verified revisions and unresolved native write intents.
 3. [Bore fixture checker](../translator/bore_check.py) checks the fixture’s bore rims and wall against ASCII STL triangles.
 4. [Installed package checker](../translator/package_check.py) checks the translator’s complete file inventory and hashes.

@@ -16,6 +16,14 @@
 python3 "$SKILL_ROOT/scripts/translator.py" --application freecad --bridge yonosoft/freecad-mcp --operation edit-bore-diameter --connection local-A --snapshot inventory.json
 ```
 
+After the configured client captures and sanitizes all pages, pass the snapshot JSON on standard input and add `--capture-snapshot` to save it at the explicit `--snapshot` path in the existing job folder. The planner validates the capture before saving. If a snapshot already exists at that path, the planner reads it without reading standard input. A capture leaves existing files in place, including a file saved by another process during the capture.
+
+```sh
+python3 "$SKILL_ROOT/scripts/translator.py" --application freecad --bridge yonosoft/freecad-mcp \
+  --operation edit-bore-diameter --connection local-A --snapshot inventory.json --capture-snapshot \
+  < captured-inventory.json
+```
+
 Use the snapshot for the binding indicated by the connection, workspace, document, privileges, units, settings and tool list. A stale binding, incomplete inventory or changed generation invalidates the pending plan. If no suitable snapshot covers the changed binding, repeat bounded read-only discovery when the client is connected. Missing versions restrict evidence to the current session. Confirm workspace and document identity using independent host state before mutations. Use the negotiated protocol version's rules for paging and tool errors. [MCP discovery](https://modelcontextprotocol.io/specification/latest/server/tools).
 
 ## Adapt and verify

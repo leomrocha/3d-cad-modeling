@@ -36,7 +36,7 @@
     },
     "references/operations.md": {
       "source": "references/operations.md",
-      "sha256": "efc0367a29488dd02f1b04fed24c2783ec4b5eb1c114508177925411bbdfef2c"
+      "sha256": "b2e73fafe1377e4e732601352f0ca975f445f3cdde7f9e49b76848d439e650fb"
     },
     "requirements.txt": {
       "source": "requirements.txt",
@@ -88,7 +88,7 @@
     },
     "scripts/translator.py": {
       "source": "scripts/translator.py",
-      "sha256": "3d5b06ed65513939ad1a12296b22a3354f7a2e5871d886861bf245c17f56ac14"
+      "sha256": "08d74160e062821b4bd5f0e61423efd8fc5ea1bf63c8eb857fad4486c3aaa71f"
     }
   }
 }

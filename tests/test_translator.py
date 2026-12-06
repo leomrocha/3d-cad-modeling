@@ -1,9 +1,14 @@
 """Exercise mapping scope and discovery without starting a CAD application."""
 import copy
 import importlib.util
+import io
 import json
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / 'skills/cad-mcp-translator'
@@ -82,6 +87,67 @@ class OfflineDiscovery(unittest.TestCase):
         second['generation'] = 'epoch-2'
         with self.assertRaises(ValueError):
             self.observe()
+
+    def test_capture_cli_saves_complete_pages_and_reuses_local_snapshot(self):
+        first_page = self.snapshot['pages'][0]
+        first_page['nextCursor'] = 'page-2'
+        self.snapshot['pages'].append(dict(cursor='page-2', generation='epoch-1',
+                                           tools=[first_page['tools'].pop()]))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'inventory.json'
+            command = [sys.executable, '-B', str(ROOT / 'translator/translator.py'),
+                       '--application', self.selection[0], '--bridge', self.selection[1],
+                       '--operation', self.selection[2], '--mapping', str(PACKAGE / 'mappings/freecad.json'),
+                       '--connection', 'fixture-A', '--snapshot', str(path)]
+            created = subprocess.run([*command, '--capture-snapshot'], input=json.dumps(self.snapshot),
+                                     capture_output=True, text=True, check=True)
+            original = path.read_bytes()
+            self.assertEqual(json.loads(original), self.snapshot)
+            self.assertEqual(json.loads(created.stdout)['status'], 'SCHEMA_OBSERVED')
+            reused = subprocess.run([*command, '--capture-snapshot'], input='invalid JSON',
+                                    capture_output=True, text=True, check=True)
+            planned = subprocess.run(command, capture_output=True, text=True, check=True)
+            self.assertEqual(reused.stdout, created.stdout)
+            self.assertEqual(planned.stdout, created.stdout)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_capture_rejects_invalid_input_and_preserves_existing_snapshot(self):
+        def make_plan(snapshot):
+            return mapper.plan(self.mapping, *self.selection, snapshot=snapshot, connection='fixture-A')
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'inventory.json'
+            for value in (None, dict(self.snapshot, changed=True), dict(self.snapshot, connection='other')):
+                encoded = json.dumps(value)
+                with self.subTest(snapshot=encoded):
+                    with self.assertRaises(ValueError):
+                        mapper.capture_snapshot(path, io.StringIO(encoded), make_plan)
+                    self.assertFalse(path.exists())
+                    path.write_text(encoded, encoding='utf-8')
+                    capture = io.StringIO(json.dumps(self.snapshot))
+                    with self.assertRaises(ValueError):
+                        mapper.capture_snapshot(path, capture, make_plan)
+                    self.assertEqual(capture.tell(), 0)
+                    self.assertEqual(path.read_text(encoding='utf-8'), encoded)
+                    path.unlink()
+
+    def test_capture_does_not_replace_a_concurrently_saved_snapshot(self):
+        def make_plan(snapshot):
+            return mapper.plan(self.mapping, *self.selection, snapshot=snapshot, connection='fixture-A')
+
+        other = json.dumps(dict(self.snapshot, document='other-document'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'inventory.json'
+
+            def publish_first(staged, destination):
+                destination.write_text(other, encoding='utf-8')
+                raise FileExistsError(destination)
+
+            with patch.object(mapper.os, 'link', side_effect=publish_first):
+                with self.assertRaisesRegex(ValueError, 'during capture'):
+                    mapper.capture_snapshot(path, io.StringIO(json.dumps(self.snapshot)), make_plan)
+            self.assertEqual(path.read_text(encoding='utf-8'), other)
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
 
 class ContributionChoices(unittest.TestCase):

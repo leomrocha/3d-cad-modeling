@@ -2,7 +2,10 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
+import sys
+from tempfile import NamedTemporaryFile
 
 
 def digest(value):
@@ -108,6 +111,38 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def capture_snapshot(path, capture, make_plan):
+    """Plan from a saved snapshot or publish one complete host capture."""
+    try:
+        snapshot = read_json(path)
+        captured = False
+    except FileNotFoundError:
+        if not path.parent.is_dir() or path.is_symlink():
+            raise ValueError(f"Snapshot needs a file path in an existing job directory: {path}")
+        snapshot = json.load(capture)
+        captured = True
+
+    if not isinstance(snapshot, dict):
+        raise ValueError("Expected an MCP snapshot object")
+    result = make_plan(snapshot)
+    if not captured:
+        return result
+    if result["status"] == "STALE_BINDING":
+        raise ValueError("Captured snapshot differs from the selected previous binding")
+    content = json.dumps(snapshot, indent=2, allow_nan=False) + "\n"
+    pending = NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
+    try:
+        with pending:
+            pending.write(content)
+        try:
+            os.link(pending.name, path)
+        except FileExistsError as error:
+            raise ValueError(f"A snapshot appeared at {path} during capture. Retry to read it.") from error
+    finally:
+        Path(pending.name).unlink()
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--application", required=True)
@@ -115,9 +150,13 @@ def main():
     parser.add_argument("--operation", required=True)
     parser.add_argument("--mapping", type=Path, help="Explicit job-local candidate mapping")
     parser.add_argument("--snapshot", type=Path, help="Locally captured, sanitized MCP inventory")
+    parser.add_argument("--capture-snapshot", action="store_true",
+                        help="On a --snapshot cache miss, save one sanitized capture from standard input")
     parser.add_argument("--connection", help="Selected local connection ID, required with an inventory")
     parser.add_argument("--previous-binding", help="Check against an earlier local binding digest")
     args = parser.parse_args()
+    if args.capture_snapshot and (args.snapshot is None or not args.connection):
+        parser.error("--capture-snapshot requires --snapshot and --connection")
     try:
         if args.mapping:
             mapping = read_json(args.mapping)
@@ -127,8 +166,14 @@ def main():
             if args.application not in bundled:
                 parser.error("Supply a job-local --mapping for the selected application")
             mapping = read_json(bundled[args.application])
-        result = plan(mapping, args.application, args.bridge, args.operation,
-                      read_json(args.snapshot) if args.snapshot else None, args.previous_binding, args.connection)
+        def make_plan(snapshot):
+            return plan(mapping, args.application, args.bridge, args.operation,
+                        snapshot, args.previous_binding, args.connection)
+
+        if args.capture_snapshot:
+            result = capture_snapshot(args.snapshot, sys.stdin, make_plan)
+        else:
+            result = make_plan(read_json(args.snapshot) if args.snapshot else None)
         print(json.dumps(result, indent=2, allow_nan=False))
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
         parser.exit(2, f"Mapping error: {error}\n")
