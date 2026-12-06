@@ -48,6 +48,22 @@ Run the standalone command from the installed material-catalogue skill directory
 
 See the [standalone command reference]({{ site.repository_url }}/blob/{{ site.source_branch }}/skills/material-catalogue/references/material-source-download.md) for conflict and retry results.
 
+## Assign a reviewed material in the source CAD model
+
+1. Select the reviewed catalogue entry for the object. A search match is a candidate for selection. The assignment is the reference stored on the selected object.
+2. Open that entry in the local catalogue used for the job. Pass the same catalogue directory and five values to the assignment procedure.
+   - Source ID.
+   - Resource ID.
+   - Release.
+   - Source record ID (`ENTRY_ID` in the commands).
+   - Reviewed revision.
+3. Use the existing procedure for the source model.
+   - **OpenCADStudio.** Use the current drawing ID and observed Model Space entity handle. The procedure stores the reference in the entity's extended data (XDATA). [OpenCADStudio assignment]({{ site.repository_url }}/blob/{{ site.source_branch }}/skills/cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-in-opencadstudio)
+   - **DXF file.** Use the modelspace object handle and a distinct output DXF path. The procedure stores the reference in the object's XDATA. [DXF assignment]({{ site.repository_url }}/blob/{{ site.source_branch }}/skills/cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-to-a-dxf-object)
+   - **Blender.** Use the local mesh object's exact name in the active scene and its navigation ID when available. The procedure stores the reference in a property on the Object. [Blender assignment]({{ site.repository_url }}/blob/{{ site.source_branch }}/skills/cad-model-repair/SKILL.md#assign-a-reviewed-material-to-a-blender-mesh-object)
+4. For a requested source-model persistence check, use a saved native model and inspect the same object after reopen. Compare the stored catalogue name and all five values with the selected entry. To check a layer or collection move, move that object through the CAD application's existing operation, then compare the same reference again after saving and reopening. The placement on a layer or in a collection is separate from the material reference.
+5. Local project application checks cover FreeCAD, OpenCADStudio and OpenSCAD where the relevant operation exists. The Blender save/reopen and collection move are retained fixture evidence. For an application unavailable locally, use the official documentation for the selected release. Record the documented object property and save procedure separately from an observed reopen. These checks concern the authored CAD model. An IFC export ends with the file written by the selected exporter.
+
 ## Use a reviewed record for IFC assignment
 
 1. Inspect the selected entry from the same local catalogue directory. Use Python 3.12 from the installed material-catalogue skill directory and substitute the five selectors from the reviewed entry.
