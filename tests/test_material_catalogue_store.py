@@ -17,6 +17,7 @@ from unittest.mock import patch
 SKILL_SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "material-catalogue" / "scripts"
 sys.path.insert(0, str(SKILL_SCRIPTS))
 
+import material_catalogue_download as download
 import material_catalogue_store as store
 from material_catalogue import IndexState, MaterialRecord, PropertyValue, RecordIdentity, SourceLocator, load_catalogue
 from material_catalogue_download import AcquisitionStatus, DownloadError, register_original
@@ -118,6 +119,40 @@ end BaseClasses;
         result = store.validate_candidate(self.catalogue, self.destination, candidate)
         self.assertTrue(any("original sha-256" in error.lower() for error in result.errors))
         self.assertEqual(store.read_record_index(self.destination).records[0].values[0], value)
+
+    def test_extract_verifies_only_dependencies_relevant_to_the_selected_release(self):
+        artifact = self.modelica()
+        base = self.base_classes()
+        older_file = self.root / "older-base.mo"
+        older_file.write_bytes(base.path.read_bytes() + b"// Earlier publisher release\n")
+        release = "14.0.0"
+        resource = replace(
+            self.catalogue.get_resource("002", "base-classes"), release=release,
+            url=f"https://publisher.example/{release}/{older_file.name}",
+            filename=older_file.name, size_bytes=older_file.stat().st_size,
+        )
+        older = register_original(
+            source_id="002", resource=resource, release=release, destination=self.destination, file=older_file,
+        )
+        self.assertEqual(older.status, AcquisitionStatus.REGISTERED)
+        older.path.write_text("damaged dependency", encoding="utf-8")
+        selection = dict(source_id="002", artifact_sha256=artifact.sha256)
+        with patch.object(download, "_inspect_file", wraps=download._inspect_file) as inspect_file:
+            candidate = store.extract_candidate(self.catalogue, self.destination, **selection)
+        self.assertEqual({call.args[0] for call in inspect_file.call_args_list}, {artifact.path, base.path})
+        self.assertEqual([manifest.sha256 for manifest in candidate.manifests], [artifact.sha256, base.sha256])
+        with self.assertRaisesRegex(store.StoreError, "Original SHA-256 or size differs"):
+            store.extract_candidate(self.catalogue, self.destination, dependency_sha256=older.sha256, **selection)
+
+        manifest_data = older.manifest_path.read_text(encoding="utf-8")
+        older.manifest_path.write_text(json.dumps({**json.loads(manifest_data), "release": []}), encoding="utf-8")
+        with self.assertRaisesRegex(store.StoreError, rf"{older.sha256}: Invalid publisher release in catalogue manifest"):
+            store.extract_candidate(self.catalogue, self.destination, **selection)
+        older.manifest_path.write_text(manifest_data, encoding="utf-8")
+
+        base.path.write_text("damaged selected dependency", encoding="utf-8")
+        with self.assertRaisesRegex(store.StoreError, rf"{base.sha256}: Original SHA-256 or size differs"):
+            store.extract_candidate(self.catalogue, self.destination, **selection)
 
     def test_alternate_releases_keep_provenance_across_source_directory_changes(self):
         cases = (

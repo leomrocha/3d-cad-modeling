@@ -200,32 +200,47 @@ def resolve_original_path(destination: Path, manifest: ArtifactManifest) -> Path
     return _confined(destination, destination / path)
 
 
-def _load_manifest(path: Path, destination: Path, source_id: str, resource_id: str, sha256: str,
-                   *, pending: bool = False) -> ArtifactManifest:
+def _load_manifest_metadata(path: Path, source_id: str, resource_id: str, sha256: str) -> ArtifactManifest:
     try:
         if not path.is_file():
             raise DownloadError(f"Manifest is missing or is not a regular file: {path}")
         manifest = ArtifactManifest(**json.loads(path.read_text(encoding="utf-8")))
         if (manifest.source_id, manifest.resource_id, manifest.sha256) != (source_id, resource_id, sha256):
             raise DownloadError(f"Manifest identity does not match {source_id}/{resource_id}/{sha256}")
-        if pending and manifest.local_path == "":
-            return manifest
-        original = resolve_original_path(destination, manifest)
-        if _inspect_file(original) != (sha256, manifest.size_bytes):
-            raise DownloadError(f"Original SHA-256 or size differs from the manifest: {original}")
     except (OSError, TypeError, ValueError) as exc:
         raise DownloadError(f"Cannot read catalogue manifest {path}: {exc}") from exc
     return manifest
 
 
-def read_manifest(*, destination: Path, source_id: str, resource_id: str, sha256: str) -> ArtifactManifest:
-    """Verify the original bytes and return the manifest with its stored local path."""
+def _verify_manifest_original(path: Path, destination: Path, manifest: ArtifactManifest) -> None:
+    try:
+        original = resolve_original_path(destination, manifest)
+        if _inspect_file(original) != (manifest.sha256, manifest.size_bytes):
+            raise DownloadError(f"Original SHA-256 or size differs from the manifest: {original}")
+    except (OSError, TypeError, ValueError) as exc:
+        raise DownloadError(f"Cannot read catalogue manifest {path}: {exc}") from exc
+
+
+def _load_manifest(path: Path, destination: Path, source_id: str, resource_id: str, sha256: str,
+                   *, pending: bool = False) -> ArtifactManifest:
+    manifest = _load_manifest_metadata(path, source_id, resource_id, sha256)
+    if not (pending and manifest.local_path == ""):
+        _verify_manifest_original(path, destination, manifest)
+    return manifest
+
+
+def _manifest_path(destination: Path, source_id: str, resource_id: str, sha256: str) -> Path:
     _validate_id(source_id)
     _validate_id(resource_id)
     if not _SHA256.fullmatch(sha256):
         raise DownloadError(f"Invalid local SHA-256: {sha256!r}")
+    return _record_path(destination, "manifests", source_id, resource_id, sha256)
+
+
+def read_manifest(*, destination: Path, source_id: str, resource_id: str, sha256: str) -> ArtifactManifest:
+    """Verify the original bytes and return the manifest with its stored local path."""
     destination = destination.resolve()
-    path = _record_path(destination, "manifests", source_id, resource_id, sha256)
+    path = _manifest_path(destination, source_id, resource_id, sha256)
     return _load_manifest(path, destination, source_id, resource_id, sha256)
 
 
@@ -269,7 +284,7 @@ def _read_release(marker: Path, release: str) -> dict:
 def resolve_release_observation(
     destination: Path, manifest: ArtifactManifest, release: str,
 ) -> ArtifactManifest | None:
-    """Resolve release evidence for the original already verified against its manifest."""
+    """Find publisher evidence for the manifest digest at the requested release."""
     marker = _release_path(destination.resolve(), manifest, release)
     if not marker.exists():
         return None
@@ -284,6 +299,21 @@ def resolve_release_observation(
         acquisition="release-observation", checksum_algorithm=None, checksum=None,
         response_url=None, response_headers=None, conflict=None,
     )
+
+
+def read_manifest_for_release(*, destination: Path, source_id: str, resource_id: str,
+                              sha256: str, release: str) -> ArtifactManifest | None:
+    """Return a verified match and skip byte checks for known unrelated releases."""
+    destination = destination.resolve()
+    path = _manifest_path(destination, source_id, resource_id, sha256)
+    manifest = _load_manifest_metadata(path, source_id, resource_id, sha256)
+    recorded_release = manifest.release
+    if recorded_release is not None and not isinstance(recorded_release, str):
+        raise DownloadError(f"Invalid publisher release in catalogue manifest: {path}")
+    matching = manifest if recorded_release == release else resolve_release_observation(destination, manifest, release)
+    if matching is not None or not (recorded_release and recorded_release.strip()):
+        _verify_manifest_original(path, destination, manifest)
+    return matching
 
 
 def _record_release(destination: Path, manifest: ArtifactManifest) -> str | None:

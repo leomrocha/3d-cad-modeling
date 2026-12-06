@@ -19,12 +19,16 @@ if __package__:
     from .material_catalogue import Catalogue, IndexState, MaterialRecord, PropertyValue, RecordIdentity, RecordIndex, SourceLocator, load_catalogue
     from .material_catalogue_adapters.hannover import extract_hannover
     from .material_catalogue_adapters.modelica import extract_modelica
-    from .material_catalogue_download import ArtifactManifest, DownloadError, read_manifest, resolve_release_observation
+    from .material_catalogue_download import (
+        ArtifactManifest, DownloadError, read_manifest, read_manifest_for_release, resolve_release_observation,
+    )
 else:
     from material_catalogue import Catalogue, IndexState, MaterialRecord, PropertyValue, RecordIdentity, RecordIndex, SourceLocator, load_catalogue
     from material_catalogue_adapters.hannover import extract_hannover
     from material_catalogue_adapters.modelica import extract_modelica
-    from material_catalogue_download import ArtifactManifest, DownloadError, read_manifest, resolve_release_observation
+    from material_catalogue_download import (
+        ArtifactManifest, DownloadError, read_manifest, read_manifest_for_release, resolve_release_observation,
+    )
 
 
 _VERSION = 1
@@ -187,6 +191,7 @@ def _resolve_original(
 ) -> ArtifactManifest:
     if sha256 is not None:
         _check_digest(sha256)
+    automatic_release = matching_release if sha256 is None else None
     matches = []
     rejected = []
     for resource_id in resources:
@@ -196,11 +201,21 @@ def _resolve_original(
             if not path.exists():
                 continue
             try:
-                manifest = _verified_manifest(
-                    catalogue, destination, source_id, resource_id, path.stem, dependency_release=matching_release,
-                )
+                if automatic_release is not None:
+                    if catalogue.get_resource(source_id, resource_id) is None:
+                        raise StoreError(f"Unknown catalogue resource {source_id}/{resource_id}")
+                    manifest = read_manifest_for_release(
+                        destination=destination, source_id=source_id, resource_id=resource_id,
+                        sha256=path.stem, release=automatic_release,
+                    )
+                else:
+                    manifest = _verified_manifest(
+                        catalogue, destination, source_id, resource_id, path.stem, dependency_release=matching_release,
+                    )
             except (DownloadError, StoreError) as exc:
                 rejected.append(f"{resource_id}/{path.stem}: {exc}")
+                continue
+            if manifest is None:
                 continue
             if matching_release is None or manifest.release == matching_release:
                 matches.append(manifest)
