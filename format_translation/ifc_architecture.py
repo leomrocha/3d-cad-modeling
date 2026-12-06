@@ -17,9 +17,16 @@ _OBJECT_TAG_SET = "CADToolsObjectTags"
 _AUTOMATIC_TAGS = ("type", "level", "thermal-zone")
 
 
-def _containment_path(product):
+def _feature_hosts(product):
+    for relation in getattr(product, "VoidsElements", ()):
+        yield relation.RelatingBuildingElement
+    for relation in getattr(product, "FillsVoids", ()):
+        yield relation.RelatingOpeningElement
+
+
+def _containment_path(products, *, follow_hosts=False):
     """Follow the explicit containment and decomposition paths up to a storey."""
-    pending = [product]
+    pending = list(products)
     visited = set()
     while pending:
         current = pending.pop()
@@ -31,11 +38,18 @@ def _containment_path(product):
         pending.extend(rel.RelatingStructure for rel in getattr(current, "ContainedInStructure", ()))
         for attribute in ("Decomposes", "Nests"):
             pending.extend(rel.RelatingObject for rel in getattr(current, attribute, ()))
+        if follow_hosts:
+            pending.extend(_feature_hosts(current))
     return visited
 
 
-def _owning_storeys(product):
-    return {item for item in _containment_path(product) if item.is_a("IfcBuildingStorey")}
+def _owning_storeys(product, *, path=None):
+    if path is None:
+        path = _containment_path((product,), follow_hosts=True)
+    else:
+        hosts = (host for item in path for host in _feature_hosts(item))
+        path = path | _containment_path(hosts, follow_hosts=True)
+    return {item for item in path if item.is_a("IfcBuildingStorey")}
 
 
 def _individual_representations(model, product):
@@ -79,6 +93,10 @@ def _thermal_references(model):
             for product in relation.RelatedElements:
                 references[product].add(zone)
     return references
+
+
+def _room_zones(room, references):
+    return _enclosing_room_zones(room) | references.get(room, set())
 
 
 def _product_thermal_zone(product, path, references, room_zones):
@@ -314,7 +332,7 @@ def _classify(model):
     products = model.by_type("IfcProduct")
     references = _thermal_references(model)
     room_zones = {
-        room: references.get(room, set()) | {zone for zone in _enclosing_room_zones(room) if _is_thermal_zone(zone)}
+        room: {zone for zone in _room_zones(room, references) if _is_thermal_zone(zone)}
         for room in model.by_type("IfcSpace")
     }
     layers = defaultdict(list)
@@ -327,8 +345,8 @@ def _classify(model):
     for product in products:
         _fill_name(product)
         identity = _identity(product)
-        path = _containment_path(product)
-        storeys = {item for item in path if item.is_a("IfcBuildingStorey")}
+        path = _containment_path((product,))
+        storeys = _owning_storeys(product, path=path)
         _automatic_object_tags(model, product, path, storeys, references, room_zones, unresolved)
         if len(storeys) != 1:
             if not storeys and product.is_a("IfcSpatialStructureElement") and not product.is_a("IfcSpace"):
@@ -657,10 +675,14 @@ def _enclosing_room_zones(room):
 
 
 def room_zone_memberships(model, room_ids):
-    """Return existing IFC zones for explicitly identified rooms, including outer zones."""
+    """Return existing grouped zones and explicit thermal spatial references for selected rooms."""
+    rooms = tuple(_ifc_objects_by_id(model, room_ids, "IfcSpace"))
+    if not rooms:
+        return {}
+    references = _thermal_references(model)
     return {
-        room: tuple(sorted(_enclosing_room_zones(room), key=_identity))
-        for room in _ifc_objects_by_id(model, room_ids, "IfcSpace")
+        room: tuple(sorted(_room_zones(room, references), key=_identity))
+        for room in rooms
     }
 
 

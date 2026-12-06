@@ -267,19 +267,76 @@ class IFCArchitectureTests(unittest.TestCase):
 
     def test_ifc_thermal_reference_can_fill_unset_tag(self):
         from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
 
         for schema in ("IFC4", "IFC4X3_ADD2"):
             with self.subTest(schema=schema):
-                model, body, _, (first, _), _ = self.building(schema)
+                model, body, _, (first, _), (room, other_room) = self.building(schema)
                 wall, _ = self.product(model, body, first)
                 classify(model)
                 self.assertIsNone(read_object_tags(model, wall.GlobalId)["thermal-zone"])
                 zone = run("root.create_entity", model, ifc_class="IfcSpatialZone", predefined_type="THERMAL")
-                reference = run("spatial.reference_structure", model, products=[wall], relating_structure=zone)
+                reference = run("spatial.reference_structure", model, products=[wall, room], relating_structure=zone)
+                occupancy_zone = run("root.create_entity", model, ifc_class="IfcSpatialZone",
+                                     predefined_type="OCCUPANCY")
+                run("spatial.reference_structure", model, products=[other_room], relating_structure=occupancy_zone)
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
                 classify(model)
                 self.assertEqual(read_object_tags(model, wall.GlobalId)["thermal-zone"], zone.GlobalId)
+                self.assertEqual(read_object_tags(model, room.GlobalId)["thermal-zone"], zone.GlobalId)
                 self.assertIn(reference, wall.ReferencedInStructures)
                 self.assertEqual(wall.ContainedInStructure[0].RelatingStructure, first)
+                self.assertEqual(room_zone_memberships(model, (room.GlobalId, other_room.GlobalId)),
+                                 {room: (zone,), other_room: ()})
+                before_default_zoning = model.to_string()
+                self.assertEqual(create_default_room_zones(model, (room.GlobalId,)), {})
+                self.assertEqual(model.to_string(), before_default_zoning)
+                created = create_default_room_zones(model, (room.GlobalId, other_room.GlobalId))
+                self.assertEqual(set(created), {other_room})
+                self.assertEqual(room_zone_memberships(model, (room.GlobalId, other_room.GlobalId)),
+                                 {room: (zone,), other_room: (created[other_room],)})
+
+    def test_native_host_relationships_supply_unique_storey(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, (first, second), _ = self.building(schema)
+                wall, _ = self.product(model, body, first)
+                opening, _ = self.product(model, body, ifc_class="IfcOpeningElement")
+                door, _ = self.product(model, body, ifc_class="IfcDoor")
+                voids = run("feature.add_feature", model, feature=opening, element=wall)
+                fills = run("feature.add_filling", model, opening=opening, element=door)
+                other_opening, _ = self.product(model, body, ifc_class="IfcOpeningElement")
+                conflicting, _ = self.product(model, body, ifc_class="IfcDoor")
+                run("feature.add_feature", model, feature=other_opening, element=wall)
+                conflicting_fills = run("feature.add_filling", model, opening=other_opening, element=conflicting)
+                if schema == "IFC2X3":
+                    for relationship in (fills, conflicting_fills):
+                        relationship.OwnerHistory = run("owner.create_owner_history", model)
+                direct = run("spatial.assign_container", model, products=[conflicting], relating_structure=second)
+                original_relationships = [item.to_string() for item in (voids, fills, direct)]
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+
+                issues = classify(model)
+                for product in (wall, opening, door, other_opening):
+                    self.assertEqual(read_object_tags(model, product.GlobalId)["level"], first.GlobalId)
+                self.assertEqual(search(model, query="IfcDoor", storey=first.GlobalId), [door])
+                self.assertIsNone(read_object_tags(model, conflicting.GlobalId)["level"])
+                self.assertTrue(any(identity == conflicting.GlobalId and "ambiguous owning storeys" in reason
+                                    for identity, reason in issues))
+                self.assertEqual(conflicting.ContainedInStructure, (direct,))
+                self.assertEqual(direct.RelatingStructure, second)
+                self.assertEqual([item.to_string() for item in (voids, fills, direct)], original_relationships)
+
+                edit_object_tags(model, door.GlobalId, {"level": "Reviewed source level"})
+                classify(model)
+                self.assertEqual(read_object_tags(model, door.GlobalId)["level"], "Reviewed source level")
 
     def test_tag_edit_localizes_shared_occurrence_values(self):
         from ifcopenshell.api import run
