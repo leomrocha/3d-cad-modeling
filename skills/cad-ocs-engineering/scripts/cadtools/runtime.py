@@ -141,7 +141,7 @@ class Client:
             raise CadError(str(response.get("error", response.get("code"))))
         return response
 
-    def mutate(self, label, op, allow_wait=False, **fields):
+    def mutate(self, label, op, allow_wait=False, *, expected_revision=None, **fields):
         if not self.allow_write:
             raise CadError("Mutation requires explicit --allow-write and task authorisation")
         key = self.namespace + ":" + label
@@ -152,8 +152,13 @@ class Client:
         state = self.read("state")
         if state.get("document_id") != self.document_id:
             raise CadError("Active document changed; mutation not sent")
+        revision = state["revision"]
+        if expected_revision is not None:
+            if revision != expected_revision:
+                raise CadError(f"Drawing revision changed from {expected_revision} to {revision}; mutation not sent")
+            revision = expected_revision
         payload = dict(op=op, document_id=self.document_id,
-                       revision=state["revision"], request_id=key, **fields)
+                       revision=revision, request_id=key, **fields)
         json.dumps(payload, allow_nan=False)
         self.journal.intent(payload, {"session_id": self.descriptor["session_id"],
                                      "document_id": self.document_id})

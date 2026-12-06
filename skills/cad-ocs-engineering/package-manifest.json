@@ -384,7 +384,7 @@
     },
     "scripts/cadtools/runtime.py": {
       "source": "scripts/cadtools/runtime.py",
-      "sha256": "0a972b19b36742450c12422a6d84fb3f1be40f1de4a4f5f20730c7ece7616663"
+      "sha256": "3d8982acdc480a98ca3e1eb0f6005411a3c88ee5fa21c17e479c80ed8126108a"
     },
     "scripts/cadtools/verification.py": {
       "source": "scripts/cadtools/verification.py",
@@ -548,7 +548,7 @@
     },
     "scripts/ocs_material_assignment.py": {
       "source": "scripts/ocs_material_assignment.py",
-      "sha256": "f2208126bb4731e0270dad106a4625344a374b14669e960da7e8562a346d86f0"
+      "sha256": "597a3d953654b77b4348ce627936c3fa613989946ebd72564b486a5883f311db"
     },
     "scripts/opencv_probe.py": {
       "source": "scripts/opencv_probe.py",

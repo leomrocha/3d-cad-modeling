@@ -73,7 +73,8 @@ def assign(client, handle, *, catalogue_directory,
                     raise ValueError("Use a new path distinct from the existing drawing")
                 if source.suffix.lower() != path.suffix.lower():
                     raise ValueError("Use the existing drawing's native format for the output")
-            saved = _mutate(writer, "save", "save", path=str(path), target_format=path.suffix[1:].lower())
+            saved = _mutate(writer, "save", "save", path=str(path), target_format=path.suffix[1:].lower(),
+                            expected_revision=state["revision"])
         except (CadError, OSError, ValueError) as error:
             raise CadError(f"Assignment completed in request {result['request_id']}. Save: {error}") from error
         result["save"] = {"request_id": saved["request_id"], **saved["result"]}

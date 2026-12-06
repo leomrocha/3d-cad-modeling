@@ -32,6 +32,7 @@ class NativeTransport:
         self.accept_save = False
         self.lose_assign_reply = False
         self.state_after_assign = None
+        self.source_after_assign = None
         self.pending = {}
         self.record = None
         self.calls = []
@@ -58,6 +59,9 @@ class NativeTransport:
             response = self.completed(payload, {"updated": self.updated, "app": payload["app"]})
             if self.state_after_assign is not None:
                 self.document_id = self.state_after_assign
+            if self.source_after_assign is not None:
+                self.source = self.source_after_assign
+                self.revision += 1
             if self.lose_assign_reply:
                 self.pending[payload["request_id"]] = response
                 raise TimeoutError
@@ -181,6 +185,15 @@ class OCSMaterialAssignment(unittest.TestCase):
         with self.assertRaisesRegex(CadError, "Active document changed"):
             self.assign(prefix="switched", save_as=self.directory / "output.dwg")
         self.assertEqual(self.operations(), ["state", "state", "xdata_set", "state"])
+
+    def test_save_does_not_follow_a_newer_revision_of_the_assigned_document(self):
+        self.transport.source = str(self.directory / "original.dwg")
+        self.transport.source_after_assign = str(self.directory / "concurrent.dxf")
+        with self.assertRaisesRegex(CadError, "Assignment completed in request fixture:assign.*"
+                                              "revision changed from 4 to 5; mutation not sent"):
+            self.assign(save_as=self.directory / "output.dwg")
+        self.assertEqual(self.operations(), ["state", "state", "xdata_set", "state"])
+        self.assertEqual(set(self.client().journal.requests), {"fixture:assign"})
 
     def test_unavailable_assignment_reply_is_recovered_without_replay(self):
         self.transport.lose_assign_reply = True
