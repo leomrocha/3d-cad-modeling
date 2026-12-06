@@ -49,9 +49,74 @@ def _linear_determinant(matrix):
     return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
 
 
+def _boundary_vertices(loop):
+    coedges = loop.coedges()
+    if not coedges or coedges[-1].next_coedge is not coedges[0]:
+        raise ExportError("The ACIS reader needs each face to have a closed planar boundary")
+    vertices, ends = [], []
+    try:
+        for coedge in coedges:
+            edge = coedge.edge
+            if edge.curve.type != "straight-curve":
+                raise ExportError("The ACIS reader needs straight edges on every face boundary")
+            start = edge.start_vertex.point.location
+            end = edge.end_vertex.point.location
+            if coedge.sense:
+                start, end = end, start
+            vertices.append(start)
+            ends.append(end)
+    except AttributeError as error:
+        raise ExportError("The ACIS reader returned an incomplete face boundary") from error
+    if (len(vertices) < 3 or len(set(vertices)) != len(vertices)
+            or vertices[1:] + vertices[:1] != ends
+            or not all(math.isfinite(number) for point in vertices for number in point)):
+        raise ExportError("The ACIS reader returned an invalid face boundary")
+    return vertices
+
+
+def _face_boundaries(face):
+    from ezdxf.math import Vec2, is_point_in_polygon_2d
+    from ezdxf.math.construct3d import PLANE_EPSILON
+
+    loops = face.loops()
+    if face.surface.type != "plane-surface" or face.double_sided or not face.subshell.is_none or not loops:
+        raise ExportError("The ACIS reader needs each face to have a closed planar boundary")
+    rings = [_boundary_vertices(loop) for loop in loops]
+    if len(rings) == 1:
+        return rings
+
+    # Project onto the most stable coordinate plane. A planar face's enclosing
+    # loop has the largest absolute area, with the opposite winding to its holes.
+    normal = face.surface.normal
+    if normal.is_null or not all(map(math.isfinite, normal)):
+        raise ExportError("The ACIS reader returned an invalid face plane")
+    axis = max(range(3), key=lambda index: abs(normal[index]))
+    x, y = (axis + 1) % 3, (axis + 2) % 3
+    origin = rings[0][0]
+    normal = normal.normalize()
+    offsets = [[point - origin for point in ring] for ring in rings]
+    if any(abs(point.dot(normal)) > PLANE_EPSILON for ring in offsets for point in ring):
+        raise ExportError("The ACIS face boundaries do not lie on one plane")
+    projections = [[Vec2(point[x], point[y]) for point in ring] for ring in offsets]
+    areas = [
+        math.fsum((start - ring[0]).det(end - ring[0]) for start, end in zip(ring, ring[1:] + ring[:1]))
+        for ring in projections
+    ]
+    outer = max(range(len(rings)), key=lambda index: abs(areas[index]))
+    holes = [index for index in range(len(rings)) if index != outer]
+    if any(
+        not area or not math.isfinite(area) for area in areas
+    ) or any(
+        (areas[index] > 0) == (areas[outer] > 0)
+        or is_point_in_polygon_2d(projections[index][0], projections[outer], abs_tol=0.0) != 1
+        for index in holes
+    ):
+        raise ExportError("The ACIS reader needs one enclosing boundary and oppositely wound face openings")
+    return [rings[index] for index in (outer, *holes)]
+
+
 def _bodies(entity):
     from ezdxf.acis.dxf import load_dxf
-    from ezdxf.acis.mesh import flat_polygon_faces_from_body
 
     try:
         bodies = load_dxf(entity)
@@ -61,36 +126,41 @@ def _bodies(entity):
     if not bodies:
         raise ExportError("The selected DXF solid has no readable ACIS body")
     for body in bodies:
-        determinant = 1 if body.transform.is_none else _linear_determinant(body.transform.matrix)
+        matrix = None if body.transform.is_none else body.transform.matrix
+        determinant = 1 if matrix is None else _linear_determinant(matrix)
         if determinant == 0:
             raise ExportError("The ACIS body transform collapses the solid")
         lumps = body.lumps()
         if not lumps or not body.wire.is_none:
             raise ExportError("The ACIS body needs closed planar shells without wire geometry")
-        for lump, polygons in zip(lumps, flat_polygon_faces_from_body(body), strict=True):
+        for lump in lumps:
             shells = lump.shells()
             if len(shells) != 1 or not shells[0].subshell.is_none or not shells[0].wire.is_none:
                 raise ExportError("The ACIS reader needs one complete shell per component")
             faces = shells[0].faces()
-            if not faces or len(faces) != len(polygons) or any(
-                face.double_sided or not face.subshell.is_none or len(face.loops()) != 1
-                for face in faces
-            ):
-                raise ExportError("The ACIS reader needs every face to have one closed planar boundary")
-            rings = [tuple(tuple(point) for point in polygon) for polygon in polygons]
+            if not faces:
+                raise ExportError("The ACIS reader needs each face to have a closed planar boundary")
+            boundaries = []
             edges = Counter()
-            for ring in rings:
-                if len(ring) < 3 or len(set(ring)) != len(ring) or not all(
-                    math.isfinite(number) for point in ring for number in point
-                ):
-                    raise ExportError("The ACIS reader returned an invalid face boundary")
-                edges.update(zip(ring, ring[1:] + ring[:1]))
+            for face in faces:
+                rings = []
+                for vertices in _face_boundaries(face):
+                    ring = tuple(tuple(point) for point in (
+                        vertices if matrix is None else matrix.transform_vertices(vertices)
+                    ))
+                    if len(set(ring)) != len(ring) or not all(
+                        math.isfinite(number) for point in ring for number in point
+                    ):
+                        raise ExportError("The ACIS reader returned an invalid face boundary")
+                    # The reader returns oriented loops. A reflected body transform flips each loop.
+                    if determinant < 0:
+                        ring = ring[::-1]
+                    edges.update(zip(ring, ring[1:] + ring[:1]))
+                    rings.append(ring)
+                boundaries.append(rings)
             if any(count != 1 or edges[end, start] != 1 for (start, end), count in edges.items()):
                 raise ExportError("The ACIS reader did not return a closed, consistently oriented shell")
-            # The reader returns oriented loops. A reflected body transform flips them.
-            if determinant < 0:
-                rings = [ring[::-1] for ring in rings]
-            yield rings
+            yield boundaries
 
 
 def _length_unit(model, drawing_unit, metres_per_unit):
@@ -262,14 +332,18 @@ def _model(schema, doc, solid, reference, record, metres_per_unit, log):
                             "IfcUnitAssignment", Units=[length, *derived]
                         ))
     solids = []
-    for rings in _bodies(solid):
+    for boundaries in _bodies(solid):
         points = {point: model.create_entity("IfcCartesianPoint", point)
-                  for point in dict.fromkeys(point for ring in rings for point in ring)}
-        faces = [model.create_entity("IfcFace", Bounds=[model.create_entity(
-            "IfcFaceOuterBound", Orientation=True, Bound=model.create_entity(
-                "IfcPolyLoop", Polygon=[points[point] for point in ring]
-            )
-        )]) for ring in rings]
+                  for point in dict.fromkeys(point for rings in boundaries for ring in rings for point in ring)}
+        faces = []
+        for rings in boundaries:
+            bounds = [model.create_entity(
+                "IfcFaceOuterBound" if index == 0 else "IfcFaceBound",
+                Orientation=True, Bound=model.create_entity(
+                    "IfcPolyLoop", Polygon=[points[point] for point in ring]
+                ),
+            ) for index, ring in enumerate(rings)]
+            faces.append(model.create_entity("IfcFace", Bounds=bounds))
         solids.append(model.create_entity("IfcFacetedBrep", Outer=model.create_entity("IfcClosedShell", CfsFaces=faces)))
     representation = model.create_entity(
         "IfcShapeRepresentation", ContextOfItems=context, RepresentationIdentifier="Body",

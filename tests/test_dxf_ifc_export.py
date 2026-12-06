@@ -126,6 +126,116 @@ class DXFIFCExport(unittest.TestCase):
             properties = group.Properties
         return {item.Name: item.NominalValue for item in properties}
 
+    def drawing_with_opening(self, binary, *, bad_winding=False):
+        import ezdxf
+        from ezdxf.acis.dxf import export_dxf
+        from ezdxf.acis.entities import Body, Face, Lump, Shell, Transform
+        from ezdxf.acis.mesh import PolyhedronFaceBuilder
+        from ezdxf.math import Matrix44, Vec3
+        from ezdxf.render import MeshBuilder
+
+        # A 10 × 8 × 2 mm solid with a 3 × 2 mm through-opening.
+        plan = ((0, 0), (10, 0), (10, 8), (0, 8), (2, 2), (5, 2), (5, 4), (2, 4))
+        vertices = [Vec3(x, y, z) for z in (0, 2) for x, y in plan]
+        outer, hole = (0, 1, 2, 3), (4, 5, 6, 7)
+        top_outer, top_hole = (8, 9, 10, 11), (12, 13, 14, 15)
+        faces = [(outer[::-1], hole), (top_outer, top_hole if bad_winding else top_hole[::-1])]
+        for boundary in (outer, hole[::-1]):
+            for start, end in zip(boundary, boundary[1:] + boundary[:1], strict=True):
+                faces.append(((start, end, end + len(plan), start + len(plan)),))
+        mesh = MeshBuilder()
+        mesh.add_vertices(vertices)
+        builder = PolyhedronFaceBuilder(mesh)
+        builder.reset()
+        shell = Shell()
+        for bounds in faces:
+            face = Face()
+            face.surface = builder.make_plane(bounds[0])
+            a, b, c = (vertices[index] for index in bounds[0][:3])
+            face.surface.normal = (b - a).cross(c - a).normalize()
+            # Store the inner loop before the outer one in the source.
+            for bounds_indices in reversed(bounds):
+                face.append_loop(builder.make_loop(bounds_indices))
+            shell.append_face(face)
+        lump = Lump()
+        lump.append_shell(shell)
+        body = Body()
+        body.append_lump(lump)
+        frame = Matrix44()
+        if binary:
+            frame = Matrix44.scale(-1, 1, 1) @ Matrix44.translate(20, 35, -4)
+            body.transform = Transform()
+            body.transform.matrix = frame
+        drawing = ezdxf.new("R2018" if binary else "R2010", units=ezdxf.units.MM)
+        solid = drawing.modelspace().add_3dsolid()
+        export_dxf(solid, [body])
+        source = self.directory / "opening.dxf"
+        drawing.saveas(source, fmt="bin" if binary else "asc")
+        assigned = self.directory / "assigned-opening.dxf"
+        dxf_material_assignment.assign(source, assigned, solid.dxf.handle, catalogue_directory=self.catalogue,
+                                       **self.identity)
+        expected = []
+        for bounds in faces:
+            rings = []
+            for ring in bounds:
+                coordinates = tuple(tuple(point) for point in frame.transform_vertices(vertices[i] for i in ring))
+                rings.append(coordinates[::-1] if binary else coordinates)
+            expected.append(tuple(rings))
+        return assigned, solid.dxf.handle, expected, frame
+
+    def test_native_face_openings_preserve_geometry_and_material(self):
+        import ifcopenshell.geom
+        from ezdxf.math import Vec2, is_point_in_polygon_2d
+        from ifcopenshell.util.shape import get_faces, get_vertices, get_volume
+        from ifcopenshell.util.unit import calculate_unit_scale
+        from ifcopenshell.validate import json_logger, validate
+
+        for binary, schema in ((False, "IFC2X3"), (False, "IFC4"), (True, "IFC4X3_ADD2")):
+            with self.subTest(binary=binary, schema=schema):
+                source, handle, expected, frame = self.drawing_with_opening(binary)
+                output = self.run_export(source, handle, schema)
+                model, product, material = self.reopened(output, handle)
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+                identity = self.material_properties(model, material, "CADToolsMaterialCatalogue")
+                for key, value in self.identity.items():
+                    self.assertEqual(identity[key].wrappedValue, value)
+                brep, = model.by_type("IfcFacetedBrep")
+                actual = []
+                for face in brep.Outer.CfsFaces:
+                    outer, = (bound for bound in face.Bounds if bound.is_a("IfcFaceOuterBound"))
+                    holes = [bound for bound in face.Bounds if bound.is_a() == "IfcFaceBound"]
+                    self.assertTrue(all(bound.Orientation for bound in face.Bounds))
+                    actual.append(tuple(tuple(point.Coordinates for point in bound.Bound.Polygon)
+                                        for bound in (outer, *holes)))
+                self.assertEqual(actual, expected)
+
+                # Check the tessellator's readback only. The export stores native face bounds.
+                scale = calculate_unit_scale(model)
+                shape = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), product)
+                geometry = shape.geometry
+                self.assertAlmostEqual(get_volume(geometry) / scale**3, 148.0)
+                points = get_vertices(geometry) / scale
+                top = frame.transform((0, 0, 2)).z
+                cap = [[Vec2(*point[:2]) for point in points[indices]] for indices in get_faces(geometry)
+                       if all(abs(point[2] - top) < 1e-9 for point in points[indices])]
+                self.assertTrue(cap)
+                for point, covered in (((3.5, 3, 2), False), ((1, 1, 2), True)):
+                    sample = Vec2(frame.transform(point))
+                    self.assertEqual(any(is_point_in_polygon_2d(sample, triangle) >= 0 for triangle in cap),
+                                     covered)
+                for path in (source, output, self.directory / "opening.dxf"):
+                    path.unlink()
+
+    def test_invalid_face_opening_winding_reports_export_error(self):
+        source, handle, _, _ = self.drawing_with_opening(True, bad_winding=True)
+        with self.assertRaisesRegex(ExportError, "oppositely wound face openings") as failure:
+            self.run_export(source, handle)
+        log = Path(str(failure.exception).split("Export log: ")[1])
+        self.assertIn("Export failed:", log.read_text())
+        self.assertFalse((self.directory / "result.ifc").exists())
+
     def test_sat_and_sab_selection_geometry_and_reviewed_material(self):
         from ezdxf import readfile
         from ezdxf.acis.dxf import load_dxf
