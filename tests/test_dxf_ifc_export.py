@@ -126,17 +126,17 @@ class DXFIFCExport(unittest.TestCase):
             properties = group.Properties
         return {item.Name: item.NominalValue for item in properties}
 
-    def drawing_with_opening(self, binary, *, bad_winding=False):
+    def drawing_with_opening(self, binary, *, bad_winding=False, bad_cycle=False, width_mm=8.0):
         import ezdxf
         from ezdxf.acis.dxf import export_dxf
-        from ezdxf.acis.entities import Body, Face, Lump, Shell, Transform
+        from ezdxf.acis.entities import NONE_REF, Body, Face, Lump, Shell, Transform
         from ezdxf.acis.mesh import PolyhedronFaceBuilder
         from ezdxf.math import Matrix44, Vec3
         from ezdxf.render import MeshBuilder
 
-        # A 10 × 8 × 2 mm solid with a 3 × 2 mm through-opening.
+        # A 10 × 8 × 2 mm solid with a 3 × 2 mm through-opening at default width.
         plan = ((0, 0), (10, 0), (10, 8), (0, 8), (2, 2), (5, 2), (5, 4), (2, 4))
-        vertices = [Vec3(x, y, z) for z in (0, 2) for x, y in plan]
+        vertices = [Vec3(x, (y / 8) * width_mm, z) for z in (0, 2) for x, y in plan]
         outer, hole = (0, 1, 2, 3), (4, 5, 6, 7)
         top_outer, top_hole = (8, 9, 10, 11), (12, 13, 14, 15)
         faces = [(outer[::-1], hole), (top_outer, top_hole if bad_winding else top_hole[::-1])]
@@ -157,6 +157,14 @@ class DXFIFCExport(unittest.TestCase):
             for bounds_indices in reversed(bounds):
                 face.append_loop(builder.make_loop(bounds_indices))
             shell.append_face(face)
+        if bad_cycle:
+            face = shell.face
+            inner, outer = face.loops()
+            face.loop = outer
+            outer.next_loop = inner
+            inner.next_loop = NONE_REF
+            coedges = inner.coedges()
+            coedges[-1].next_coedge = coedges[1]
         lump = Lump()
         lump.append_shell(shell)
         body = Body()
@@ -231,6 +239,24 @@ class DXFIFCExport(unittest.TestCase):
     def test_invalid_face_opening_winding_reports_export_error(self):
         source, handle, _, _ = self.drawing_with_opening(True, bad_winding=True)
         with self.assertRaisesRegex(ExportError, "oppositely wound face openings") as failure:
+            self.run_export(source, handle)
+        log = Path(str(failure.exception).split("Export log: ")[1])
+        self.assertIn("Export failed:", log.read_text())
+        self.assertFalse((self.directory / "result.ifc").exists())
+
+    def test_thin_face_opening_retains_distinct_enclosing_vertices(self):
+        source, handle, expected, _ = self.drawing_with_opening(False, width_mm=1e-12)
+        model, _, _ = self.reopened(self.run_export(source, handle), handle)
+        brep, = model.by_type("IfcFacetedBrep")
+        for face, expected_bounds in zip(brep.Outer.CfsFaces, expected, strict=True):
+            outer, = (bound for bound in face.Bounds if bound.is_a("IfcFaceOuterBound"))
+            holes = [bound for bound in face.Bounds if bound.is_a() == "IfcFaceBound"]
+            self.assertEqual(tuple(tuple(point.Coordinates for point in bound.Bound.Polygon)
+                                   for bound in (outer, *holes)), expected_bounds)
+
+    def test_invalid_face_opening_coedge_cycle_reports_export_error(self):
+        source, handle, _, _ = self.drawing_with_opening(True, bad_cycle=True)
+        with self.assertRaisesRegex(ExportError, "closed planar boundary") as failure:
             self.run_export(source, handle)
         log = Path(str(failure.exception).split("Export log: ")[1])
         self.assertIn("Export failed:", log.read_text())

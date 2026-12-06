@@ -50,12 +50,12 @@ def _linear_determinant(matrix):
 
 
 def _boundary_vertices(loop):
-    coedges = loop.coedges()
-    if not coedges or coedges[-1].next_coedge is not coedges[0]:
-        raise ExportError("The ACIS reader needs each face to have a closed planar boundary")
+    first = coedge = loop.coedge
+    seen = set()
     vertices, ends = [], []
     try:
-        for coedge in coedges:
+        while not coedge.is_none and coedge not in seen:
+            seen.add(coedge)
             edge = coedge.edge
             if edge.curve.type != "straight-curve":
                 raise ExportError("The ACIS reader needs straight edges on every face boundary")
@@ -65,8 +65,11 @@ def _boundary_vertices(loop):
                 start, end = end, start
             vertices.append(start)
             ends.append(end)
+            coedge = coedge.next_coedge
     except AttributeError as error:
         raise ExportError("The ACIS reader returned an incomplete face boundary") from error
+    if not seen or coedge is not first:
+        raise ExportError("The ACIS reader needs each face to have a closed planar boundary")
     if (len(vertices) < 3 or len(set(vertices)) != len(vertices)
             or vertices[1:] + vertices[:1] != ends
             or not all(math.isfinite(number) for point in vertices for number in point)):
@@ -103,12 +106,14 @@ def _face_boundaries(face):
         for ring in projections
     ]
     outer = max(range(len(rings)), key=lambda index: abs(areas[index]))
+    # Give ezdxf an exact closing point so it retains a nearby final vertex.
+    enclosing = [*projections[outer], projections[outer][0]]
     holes = [index for index in range(len(rings)) if index != outer]
     if any(
         not area or not math.isfinite(area) for area in areas
     ) or any(
         (areas[index] > 0) == (areas[outer] > 0)
-        or is_point_in_polygon_2d(projections[index][0], projections[outer], abs_tol=0.0) != 1
+        or is_point_in_polygon_2d(projections[index][0], enclosing, abs_tol=0.0) != 1
         for index in holes
     ):
         raise ExportError("The ACIS reader needs one enclosing boundary and oppositely wound face openings")

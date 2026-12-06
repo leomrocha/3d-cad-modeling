@@ -64,7 +64,7 @@
     },
     "scripts/ifc_dxf.py": {
       "source": "scripts/ifc_dxf.py",
-      "sha256": "c6fc8280954f6e126f117c4773bbb70916c2f02c38ea93eafea543fa93a0cdb5"
+      "sha256": "9e835b4ac6465fc3d65328ce8214e05cb84e39f29ad348b99baad9106791bbc3"
     },
     "scripts/opencv_probe.py": {
       "source": "scripts/opencv_probe.py",
