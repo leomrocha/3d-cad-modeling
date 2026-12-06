@@ -12,7 +12,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "52b189a0d1861d9995b6e6827f980b75ac3fb748fb52ee977fd3100214d0a4e5"
+      "sha256": "98cb30893821ad63d8881fd502d4e135b61b33abbc915a9ab5f87cb78a4120dc"
     },
     "agents/openai.yaml": {
       "source": "agents/openai.yaml",
@@ -432,7 +432,7 @@
     },
     "scripts/dxf_material_assignment.py": {
       "source": "scripts/dxf_material_assignment.py",
-      "sha256": "ad3508a24e22ddeaf874e25a49a3d1cab4c98a24bd212a2011ff058a7c7e11e9"
+      "sha256": "68e50ee2abd4d1ba2ac5466cb620b9b9381ef6960dd5804ac054cc88f10afa05"
     },
     "scripts/envelope_job_runner.py": {
       "source": "scripts/envelope_job_runner.py",

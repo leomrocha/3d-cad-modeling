@@ -13,7 +13,7 @@
 
 6. [Material catalogue](material-catalogue/SKILL.md) — searches source metadata, registers originals, and compiles, searches and corrects reviewed local records. [Identify material candidates from pictures, records or details](material-catalogue/SKILL.md#identify-material-candidates-from-source-evidence). [Standalone material source download](material-catalogue/references/material-source-download.md).
 
-7. [Assign a reviewed material to a DXF solid](cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-to-a-dxf-solid) — selects an exact reviewed catalogue entry and saves the assignment on one modelspace DXF solid in a new drawing.
+7. [Assign a reviewed material to a DXF object](cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-to-a-dxf-object) — saves an exact reviewed catalogue assignment on one modelspace DXF `3DSOLID` or `MESH` in a new drawing.
 
 8. [Assign a reviewed material in OpenCADStudio](cad-ocs-engineering/SKILL.md#assign-a-reviewed-material-in-opencadstudio) writes the reviewed reference to one selected native entity and optionally saves a new DWG or DXF.
 

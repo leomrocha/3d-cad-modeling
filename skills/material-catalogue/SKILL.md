@@ -82,7 +82,7 @@ description: Find material data sources for CAD materials by material, grade or 
 
 ## Select a reviewed record for DXF assignment
 
-1. Use `inspect-values --destination DIRECTORY --source SOURCE_ID --resource RESOURCE_ID --release RELEASE --record ENTRY_ID --revision REVISION` to review the selected entry. Give the `cad-ocs-engineering` procedure **Assign a reviewed material to a DXF solid** the catalogue directory and all five selectors.
+1. Use `inspect-values --destination DIRECTORY --source SOURCE_ID --resource RESOURCE_ID --release RELEASE --record ENTRY_ID --revision REVISION` to review the selected entry. Give the `cad-ocs-engineering` procedure **Assign a reviewed material to a DXF object** the catalogue directory and all five selectors.
 2. The DXF tool reads the local index directly. It stores the source directory title as the catalogue name and retains the release, entry ID, source ID, resource ID and reviewed revision on the selected object. Use those same selectors to reopen the exact catalogue record.
 
 ## Add sourced values and correct records

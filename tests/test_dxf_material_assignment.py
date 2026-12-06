@@ -142,6 +142,90 @@ class DXFMaterialAssignment(unittest.TestCase):
         self.assertEqual(dxf.inspect(moved, self.first), self.reference)
         self.assertEqual(hashlib.sha256(self.source.read_bytes()).hexdigest(), self.source_hash)
 
+    def test_mesh_assignment_survives_save_reopen_and_layer_change(self):
+        import ezdxf
+        from ezdxf.lldxf.const import DXF2000, LATEST_DXF_VERSION
+        from ezdxf.lldxf.validator import is_binary_dxf_file
+
+        self.review()
+        for version, encoding in ((DXF2000, "asc"), (LATEST_DXF_VERSION, "bin")):
+            with self.subTest(version=version, encoding=encoding):
+                source = self.directory / f"mesh-source-{version}.dxf"
+                output = self.directory / f"mesh-assigned-{version}.dxf"
+                moved = self.directory / f"mesh-moved-{version}.dxf"
+                drawing = ezdxf.new(version, units=4)
+                for layer in ("Before", "After"):
+                    drawing.layers.new(layer)
+                layout = drawing.modelspace()
+                selected = layout.add_mesh(dxfattribs={"layer": "Before"})
+                sibling = layout.add_mesh(dxfattribs={"layer": "Before"})
+                nested = drawing.blocks.new("Nested mesh").add_mesh()
+                paper = drawing.layout().add_mesh()
+                faces = [(0, 1, 2)]
+                vertices = [(0, 0, 0), (3, 0, 0), (0, 2, 1)]
+                for mesh in (selected, nested, paper):
+                    mesh.vertices = vertices
+                    mesh.faces = faces
+                sibling_vertices = [(10 + x, y, z) for x, y, z in vertices]
+                sibling.vertices = sibling_vertices
+                sibling.faces = faces
+                handle = selected.dxf.handle
+                sibling_handle = sibling.dxf.handle
+                drawing.saveas(source, fmt=encoding)
+                source_bytes = source.read_bytes()
+
+                self.assertIsNone(dxf.inspect(source, handle))
+                for other in (nested, paper):
+                    with self.assertRaisesRegex(ValueError, "modelspace 3DSOLID or MESH"):
+                        self.assign(source=source, target=output, handle=other.dxf.handle)
+                    with self.assertRaisesRegex(ValueError, "modelspace 3DSOLID or MESH"):
+                        dxf.inspect(source, other.dxf.handle)
+                self.assertFalse(output.exists())
+                self.assertEqual(
+                    self.assign(source=source, target=output, handle=handle.lower()),
+                    {"handle": handle, "assignment": self.reference},
+                )
+                assigned = ezdxf.readfile(output)
+                with self.assertRaisesRegex(ValueError, f"modelspace 3DSOLID at handle {handle}"):
+                    dxf._solid(assigned, handle)
+                assigned.entitydb[handle].dxf.layer = "After"
+                assigned.saveas(moved, fmt=encoding)
+
+                for path, layer in ((output, "Before"), (moved, "After")):
+                    reopened = ezdxf.readfile(path)
+                    self.assertFalse(reopened.audit().has_issues)
+                    self.assertEqual(reopened.loaded_dxfversion, version)
+                    self.assertEqual(is_binary_dxf_file(path), encoding == "bin")
+                    for mesh_handle, expected_vertices, expected_layer in (
+                        (handle, vertices, layer), (sibling_handle, sibling_vertices, "Before"),
+                    ):
+                        mesh = reopened.entitydb[mesh_handle]
+                        self.assertEqual(mesh.dxftype(), "MESH")
+                        self.assertEqual(list(map(tuple, mesh.vertices)), expected_vertices)
+                        self.assertEqual(list(map(tuple, mesh.faces)), faces)
+                        self.assertEqual(mesh.dxf.layer, expected_layer)
+                    self.assertEqual(dxf.inspect(path, handle), self.reference)
+                    self.assertIsNone(dxf.inspect(path, sibling_handle))
+                self.assertEqual(source.read_bytes(), source_bytes)
+
+    def test_assignment_reports_mesh_that_the_writer_would_omit(self):
+        import ezdxf
+
+        self.review()
+        drawing = ezdxf.new()
+        mesh = drawing.modelspace().add_mesh()
+        mesh.vertices = [(0, 0, 0), (3, 0, 0), (0, 2, 1)]
+        # Simulate an existing source saved by a writer that emits a mesh without faces.
+        with patch.object(mesh, "preprocess_export", return_value=True):
+            drawing.saveas(self.source)
+        handle = mesh.dxf.handle
+        source_bytes = self.source.read_bytes()
+        self.assertIsNone(dxf.inspect(self.source, handle))
+        with self.assertRaisesRegex(ValueError, "cannot save the MESH"):
+            self.assign(handle=handle)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.source.read_bytes(), source_bytes)
+
     def test_replacement_selects_exact_revision_and_preserves_input(self):
         self.review()
         self.assign()

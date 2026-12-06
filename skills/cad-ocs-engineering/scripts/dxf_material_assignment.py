@@ -1,4 +1,4 @@
-"""Assign or inspect a reviewed catalogue reference on one DXF 3DSOLID."""
+"""Assign or inspect a reviewed catalogue reference on one DXF 3DSOLID or MESH."""
 
 import argparse
 import json
@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 APPID = "CADTOOLS_MATERIAL_V1"
+MATERIAL_ENTITY_TYPES = ("3DSOLID", "MESH")
 IDENTITY_FIELDS = ("source_id", "release", "resource_id", "source_record_id", "revision")
 TEXT_FIELDS = ("catalogue_name", *IDENTITY_FIELDS[:-1])
 CHUNK_SIZE = 255
@@ -53,13 +54,18 @@ def _drawing(path):
     return ezdxf.readfile(path)
 
 
-def _solid(doc, handle):
+def _modelspace_entity(doc, handle, entity_types):
     entity = doc.entitydb.get(handle.upper())
     modelspace = doc.modelspace()
-    if (entity is None or entity.dxftype() != "3DSOLID"
+    if (entity is None or entity.dxftype() not in entity_types
             or entity.dxf.owner != modelspace.block_record_handle or entity not in modelspace):
-        raise ValueError(f"Expected a modelspace 3DSOLID at handle {handle}")
+        expected = " or ".join(entity_types)
+        raise ValueError(f"Expected a modelspace {expected} at handle {handle}")
     return entity
+
+
+def _solid(doc, handle):
+    return _modelspace_entity(doc, handle, ("3DSOLID",))
 
 
 def _assignment_keys(entity):
@@ -89,15 +95,16 @@ def _reference(doc, entity):
 
 
 def inspect(source, handle):
-    """Read the identity on the saved object, or return None for an unassigned solid."""
+    """Read the identity on the saved object, or return None if it is unassigned."""
     doc = _drawing(Path(source))
-    return _reference(doc, _solid(doc, handle))
+    return _reference(doc, _modelspace_entity(doc, handle, MATERIAL_ENTITY_TYPES))
 
 
 def assign(source, target, handle, *, catalogue_directory,
            source_id, release, resource_id, source_record_id, revision):
-    """Resolve the reviewed record and save it on the target solid in a new drawing."""
+    """Resolve the reviewed record and save it on the target object in a new drawing."""
     from ezdxf.lldxf.const import versions_supported_by_save
+    from ezdxf.lldxf.tagwriter import TagCollector
     from ezdxf.lldxf.validator import is_binary_dxf_file
 
     source, target = Path(source), Path(target)
@@ -109,9 +116,12 @@ def assign(source, target, handle, *, catalogue_directory,
     # Older input can be readable even when the provider cannot save its version.
     if doc.loaded_dxfversion != doc.dxfversion or doc.dxfversion not in versions_supported_by_save:
         raise ValueError(f"ezdxf cannot save the source DXF version {doc.loaded_dxfversion}")
-    entity = _solid(doc, handle)
+    entity = _modelspace_entity(doc, handle, MATERIAL_ENTITY_TYPES)
     if doc.dxfversion < entity.MIN_DXF_VERSION_FOR_EXPORT:
-        raise ValueError(f"ezdxf cannot save a 3DSOLID in DXF version {doc.dxfversion}")
+        raise ValueError(f"ezdxf cannot save a {entity.dxftype()} in DXF version {doc.dxfversion}")
+    # The writer silently omits a MESH without vertices or faces.
+    if entity.dxftype() == "MESH" and not entity.preprocess_export(TagCollector(dxfversion=doc.dxfversion)):
+        raise ValueError(f"ezdxf cannot save the MESH at handle {handle} without vertices and faces")
     identity = dict(source_id=source_id, release=release, resource_id=resource_id,
                     source_record_id=source_record_id, revision=revision)
     reference = _resolve_reference(catalogue_directory, identity)
