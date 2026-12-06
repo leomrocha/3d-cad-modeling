@@ -291,6 +291,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python "$
 ```
 
 4. **Apply a reference measurement.** On Blender export, pass `--reference 4 6 in` when a 4 BU distance represents 6 inches. On STL import, replace `--stl-unit mm` with `--stl-reference 4 6 in` for the equivalent measurement in STL coordinates. An explicit Blender scale overrides scene metadata. Record the user's choice when they conflict.
+5. **Check the handoff.** Reopen the derivative, compare the reference feature and world-space bounds in the same physical unit, and record the tolerance and result. A new .blend holds the imported triangle mesh and scene units. STL export writes the selected mesh's evaluated triangles in world placement. Materials, scene hierarchy and editable modifiers stay in the original .blend. For another format or an assembly that needs these properties, qualify the specific reader, writer and receiving software through the capability procedure above.
 
 ### Export a selected Blender mesh to IFC4
 
@@ -303,7 +304,6 @@ python3 "$SKILL_ROOT/scripts/blend_exchange.py" --ifc design.blend panel.ifc --o
 ```
 
 4. Take the new IFC path, the object GlobalId and the temporary export log from the command. Offer the separate source-to-IFC comparison for the selected mesh, placement, units, tags and saved material reference.
-5. **Check the handoff.** Reopen the derivative, compare the reference feature and world-space bounds in the same physical unit, and record the tolerance and result. A new .blend holds the imported triangle mesh and scene units. STL export writes the selected mesh's evaluated triangles in world placement. Materials, scene hierarchy and editable modifiers stay in the original .blend. For another format or an assembly that needs these properties, qualify the specific reader, writer and receiving software through the capability procedure above.
 
 ## Inspect STEP bodies by occurrence
 
