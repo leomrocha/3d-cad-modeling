@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from collections.abc import Mapping
 from importlib import import_module
 import os
 from pathlib import Path
@@ -12,25 +13,29 @@ from tempfile import TemporaryDirectory
 
 _STOREY_LAYER_PREFIX = "3dmodeling:ifc-storey:"
 _PRODUCT_GROUP_QUALIFIERS = (None, "NOTDEFINED", "PRODUCT")
+_OBJECT_TAG_SET = "CADToolsObjectTags"
+_AUTOMATIC_TAGS = ("type", "level", "thermal-zone")
 
 
-def _owning_storeys(product):
-    """Follow all explicit containment and decomposition paths to a storey."""
+def _containment_path(product):
+    """Follow the explicit containment and decomposition paths up to a storey."""
     pending = [product]
     visited = set()
-    storeys = set()
     while pending:
         current = pending.pop()
         if current in visited:
             continue
         visited.add(current)
         if current.is_a("IfcBuildingStorey"):
-            storeys.add(current)
             continue
         pending.extend(rel.RelatingStructure for rel in getattr(current, "ContainedInStructure", ()))
         for attribute in ("Decomposes", "Nests"):
             pending.extend(rel.RelatingObject for rel in getattr(current, attribute, ()))
-    return storeys
+    return visited
+
+
+def _owning_storeys(product):
+    return {item for item in _containment_path(product) if item.is_a("IfcBuildingStorey")}
 
 
 def _individual_representations(model, product):
@@ -60,6 +65,229 @@ def _fill_name(product):
     product.Name = f"{readable_type} {_identity(product)}"
 
 
+def _is_thermal_zone(zone):
+    if zone.is_a("IfcZone"):
+        return (zone.ObjectType or "").strip().casefold() in {"thermal", "thermal zone"}
+    return zone.is_a("IfcSpatialZone") and zone.PredefinedType == "THERMAL"
+
+
+def _thermal_references(model):
+    references = defaultdict(set)
+    for relation in model.by_type("IfcRelReferencedInSpatialStructure"):
+        zone = relation.RelatingStructure
+        if _is_thermal_zone(zone):
+            for product in relation.RelatedElements:
+                references[product].add(zone)
+    return references
+
+
+def _product_thermal_zone(product, path, references, room_zones):
+    explicit = references.get(product, set())
+    rooms = {item for item in path if item.is_a("IfcSpace")}
+    rooms.update(
+        relation.RelatingSpace for relation in getattr(product, "ProvidesBoundaries", ())
+        if relation.PhysicalOrVirtualBoundary == "PHYSICAL" and relation.RelatingSpace.is_a("IfcSpace")
+    )
+    memberships = [room_zones[room] for room in rooms]
+    zones = explicit.union(*memberships)
+    missing_room_zone = any(not membership for membership in memberships)
+    if len(zones) > 1:
+        return None, "multiple native thermal zones: " + ", ".join(sorted(map(_identity, zones)))
+    if not explicit and missing_room_zone:
+        return None, "a related room has no identified native thermal zone"
+    if not zones:
+        return None, "no native thermal zone association"
+    zone, = zones
+    return zone.GlobalId, None if zone.GlobalId else "native thermal zone has no GlobalId"
+
+
+def _property_definitions(relation):
+    definition = relation.RelatingPropertyDefinition
+    if definition is None:
+        return ()
+    if definition.is_a("IfcPropertySetDefinitionSet"):
+        return definition.wrappedValue
+    return (definition,)
+
+
+def _tag_set(product):
+    matching = []
+    for relation in product.IsDefinedBy:
+        if not relation.is_a("IfcRelDefinesByProperties"):
+            continue
+        matching.extend(item for item in _property_definitions(relation)
+                        if item.is_a("IfcPropertySet") and item.Name == _OBJECT_TAG_SET)
+    if len(matching) > 1:
+        raise ValueError(f"{_identity(product)} has multiple {_OBJECT_TAG_SET} assignments")
+    return matching[0] if matching else None
+
+
+def _tag_properties(pset):
+    properties = {}
+    if pset is not None:
+        for prop in pset.HasProperties:
+            if prop.Name in properties:
+                raise ValueError(f"{_OBJECT_TAG_SET} contains multiple {prop.Name!r} properties")
+            properties[prop.Name] = prop
+    return properties
+
+
+def _tag_value(prop):
+    value = prop.NominalValue
+    if value is not None:
+        return value.wrappedValue
+    return None
+
+
+def read_object_tags(model, global_id):
+    """Read the selected IFC product's occurrence tags without changing the model."""
+    product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
+    return {
+        name: _tag_value(prop)
+        for name, prop in _tag_properties(_tag_set(product)).items()
+        if prop.is_a("IfcPropertySingleValue")
+    }
+
+
+def _localize_tag_set(model, product, pset):
+    """Keep edits on the selected occurrence when an authored tag set is shared."""
+    from ifcopenshell.api.pset import assign_pset
+    from ifcopenshell.api.root import create_entity
+    from ifcopenshell.util.element import copy
+
+    if pset is None:
+        pset = create_entity(model, ifc_class="IfcPropertySet", name=_OBJECT_TAG_SET)
+        assign_pset(model, [product], pset)
+        return pset
+
+    attached = {relation for relation in product.IsDefinedBy if relation.is_a("IfcRelDefinesByProperties")
+                and pset in _property_definitions(relation)}
+    if model.get_inverse(pset) == attached and all(rel.RelatedObjects == (product,) for rel in attached):
+        return pset
+
+    localized = copy(model, pset)
+    for relation in attached:
+        definitions = _property_definitions(relation)
+        if relation.RelatedObjects == (product,):
+            target = relation
+        else:
+            target = copy(model, relation)
+            target.RelatedObjects = (product,)
+            relation.RelatedObjects = tuple(obj for obj in relation.RelatedObjects if obj != product)
+        replacements = tuple(localized if entry == pset else entry for entry in definitions)
+        target.RelatingPropertyDefinition = (
+            replacements[0] if len(replacements) == 1
+            else model.create_entity("IfcPropertySetDefinitionSet", replacements)
+        )
+    return localized
+
+
+def _is_label_property(prop):
+    return prop.is_a("IfcPropertySingleValue") and prop.Unit is None and (
+        prop.NominalValue is None or prop.NominalValue.is_a("IfcLabel")
+    )
+
+
+def _write_object_tags(model, product, pset, properties, values):
+    from ifcopenshell.util.element import copy
+
+    pset = _localize_tag_set(model, product, pset)
+    for name, value in values.items():
+        prop = properties.get(name)
+        nominal = None if value is None else model.create_entity("IfcLabel", value)
+        if prop is None:
+            properties[name] = model.create_entity("IfcPropertySingleValue", Name=name, NominalValue=nominal)
+        elif len(model.get_inverse(prop)) > 1:
+            prop = properties[name] = copy(model, prop)
+            prop.NominalValue = nominal
+        else:
+            prop.NominalValue = nominal
+    if pset.HasProperties != tuple(properties.values()):
+        pset.HasProperties = tuple(properties.values())
+
+
+def _automatic_object_tags(model, product, path, storeys, references, room_zones, unresolved):
+    identity = _identity(product)
+    try:
+        pset = _tag_set(product)
+        properties = _tag_properties(pset)
+    except ValueError as error:
+        unresolved.append((identity, str(error)))
+        return
+    storey = next(iter(storeys)) if len(storeys) == 1 else None
+    level = storey.GlobalId if storey else None
+    zone, zone_issue = _product_thermal_zone(product, path, references, room_zones)
+    level_issue = (
+        "owning storey has no GlobalId" if storey else
+        "multiple native owning storeys" if storeys else "no owning storey"
+    )
+    values = {}
+    for name, value, issue in zip(_AUTOMATIC_TAGS, (product.is_a(), level, zone),
+                                  (None, level_issue, zone_issue), strict=True):
+        prop = properties.get(name)
+        if prop is not None:
+            if not _is_label_property(prop):
+                unresolved.append((identity, f"{name} tag is not an IFC label property"))
+                continue
+            if prop.NominalValue is not None:
+                authored = _tag_value(prop)
+                if value is not None and authored != value:
+                    unresolved.append((identity, f"{name} tag {authored!r} differs from native value {value!r}"))
+                elif name == "thermal-zone" and issue is not None:
+                    unresolved.append((identity, f"{name} tag {authored!r}: {issue}"))
+                continue
+        if value is None:
+            unresolved.append((identity, f"{name} tag: {issue}"))
+        if prop is None or value is not None:
+            values[name] = value
+    if values:
+        _write_object_tags(model, product, pset, properties, values)
+
+
+def edit_object_tags(model, global_id, tags):
+    """Change named occurrence tags on one open-model product as one native edit."""
+    if not isinstance(tags, Mapping):
+        raise TypeError("Provide IFC object tags as a mapping of names to text values")
+    product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
+    pset = _tag_set(product)
+    properties = _tag_properties(pset)
+    values = {}
+    for name, value in tags.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Provide a nonblank IFC object tag name")
+        if not isinstance(value, str):
+            raise TypeError("Provide each IFC object tag value as text")
+        _validate_ifc_name(name, "IFC object tag")
+        _validate_ifc_name(value, "IFC object tag value")
+        prop = properties.get(name)
+        if prop is not None:
+            if not _is_label_property(prop):
+                raise ValueError(f"{name} tag is not an IFC label property")
+            if _tag_value(prop) == value:
+                continue
+        values[name] = value
+
+    if not values:
+        return product
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        for name in _AUTOMATIC_TAGS:
+            if name not in properties:
+                values.setdefault(name, None)
+        _write_object_tags(model, product, pset, properties, values)
+    except BaseException:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return product
+
+
 def classify(model):
     """Classify an open IFC model as one edit when native history is enabled."""
     if model.transaction is not None or not model.history_size:
@@ -80,10 +308,15 @@ def classify(model):
 
 
 def _classify(model):
-    """Assign storey layers and names and return unresolved assignments."""
+    """Assign storey layers, names and object tags and return unresolved assignments."""
     from ifcopenshell.api.layer import add_layer, assign_layer
 
     products = model.by_type("IfcProduct")
+    references = _thermal_references(model)
+    room_zones = {
+        room: references.get(room, set()) | {zone for zone in _enclosing_room_zones(room) if _is_thermal_zone(zone)}
+        for room in model.by_type("IfcSpace")
+    }
     layers = defaultdict(list)
     for layer in model.by_type("IfcPresentationLayerAssignment"):
         if layer.Identifier and layer.Identifier.startswith(_STOREY_LAYER_PREFIX):
@@ -94,7 +327,9 @@ def _classify(model):
     for product in products:
         _fill_name(product)
         identity = _identity(product)
-        storeys = _owning_storeys(product)
+        path = _containment_path(product)
+        storeys = {item for item in path if item.is_a("IfcBuildingStorey")}
+        _automatic_object_tags(model, product, path, storeys, references, room_zones, unresolved)
         if len(storeys) != 1:
             if not storeys and product.is_a("IfcSpatialStructureElement") and not product.is_a("IfcSpace"):
                 continue
@@ -408,21 +643,25 @@ def move_object_layer(model, global_id, source_layer_id, destination_layer_id):
     return moving
 
 
-def room_zone_memberships(model, room_ids):
-    """Return existing IFC zones for explicitly identified rooms, including outer zones."""
+def _enclosing_room_zones(room):
     from ifcopenshell.util.system import get_element_zones
 
-    memberships = {}
-    for room in _ifc_objects_by_id(model, room_ids, "IfcSpace"):
-        pending = get_element_zones(room)
-        zones = set()
-        while pending:
-            zone = pending.pop()
-            if zone not in zones:
-                zones.add(zone)
-                pending.extend(get_element_zones(zone))
-        memberships[room] = tuple(sorted(zones, key=_identity))
-    return memberships
+    pending = get_element_zones(room)
+    zones = set()
+    while pending:
+        zone = pending.pop()
+        if zone not in zones:
+            zones.add(zone)
+            pending.extend(get_element_zones(zone))
+    return zones
+
+
+def room_zone_memberships(model, room_ids):
+    """Return existing IFC zones for explicitly identified rooms, including outer zones."""
+    return {
+        room: tuple(sorted(_enclosing_room_zones(room), key=_identity))
+        for room in _ifc_objects_by_id(model, room_ids, "IfcSpace")
+    }
 
 
 def _spatial_feature_links(spatial):
@@ -476,8 +715,7 @@ def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
     identified_zones = set(_ifc_objects_by_id(model, thermal_zone_ids, "IfcZone"))
     rooms = [
         room for room, zones in room_zone_memberships(model, room_ids).items()
-        if not any(zone in identified_zones or (zone.ObjectType or "").strip().casefold()
-                   in {"thermal", "thermal zone"} for zone in zones)
+        if not any(zone in identified_zones or _is_thermal_zone(zone) for zone in zones)
     ]
     if not rooms:
         return {}

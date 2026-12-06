@@ -10,8 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
-    classify, classify_file, create_default_room_zones, edit_object_group, main, move_object_layer, regroup_rooms,
-    related_room_features, rename_object, room_zone_memberships, search,
+    classify, classify_file, create_default_room_zones, edit_object_group, edit_object_tags, main,
+    move_object_layer, read_object_tags, regroup_rooms, related_room_features, rename_object,
+    room_zone_memberships, search,
 )
 
 
@@ -185,6 +186,121 @@ class IFCArchitectureTests(unittest.TestCase):
                     model.redo()
                     self.assertEqual(model.to_string(), after)
                     self.assertEqual(wall.Name, f"Wall {wall.GlobalId}")
+
+    def test_native_object_tags_read_edit_search_and_reopen(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, (first, second), (room, other_room) = self.building(schema)
+                wall, _ = self.product(model, body, room, name="Panel")
+                wall.Tag = "Original occurrence ID"
+                shared, _ = self.product(model, body, first)
+                other, _ = self.product(model, body, second, name="Panel")
+                room_zones = create_default_room_zones(model, (room.GlobalId, other_room.GlobalId))
+                zone = room_zones[room]
+                boundaries = []
+                for bounded_room in (room, other_room):
+                    boundary = run("root.create_entity", model, ifc_class="IfcRelSpaceBoundary")
+                    boundary.RelatingSpace = bounded_room
+                    boundary.RelatedBuildingElement = shared
+                    boundary.PhysicalOrVirtualBoundary = "PHYSICAL"
+                    boundary.InternalOrExternalBoundary = "INTERNAL"
+                    boundaries.append(boundary)
+                original_relationships = [boundary.to_string() for boundary in boundaries]
+                original_shape = [item.to_string() for item in model.traverse(wall.Representation)]
+                original_pset = run("pset.add_pset", model, product=wall, name="Pset_WallCommon")
+                run("pset.edit_pset", model, pset=original_pset, properties={"IsExternal": False})
+
+                issues = classify(model)
+                expected = {"type": "IfcWall", "level": first.GlobalId, "thermal-zone": zone.GlobalId}
+                self.assertEqual(read_object_tags(model, wall.GlobalId), expected)
+                self.assertEqual(read_object_tags(model, room.GlobalId),
+                                 {**expected, "type": "IfcSpace"})
+                self.assertEqual(read_object_tags(model, shared.GlobalId)["thermal-zone"], None)
+                self.assertTrue(any(identity == shared.GlobalId and "multiple native thermal zones" in reason
+                                    for identity, reason in issues))
+                self.assertEqual(read_object_tags(model, other.GlobalId)["thermal-zone"], None)
+                self.assertEqual(
+                    search(model, query=f'IfcWall, CADToolsObjectTags."thermal-zone"="{zone.GlobalId}"'),
+                    [wall],
+                )
+                before_edit = model.to_string()
+                read_object_tags(model, wall.GlobalId)
+                self.assertEqual(model.to_string(), before_edit)
+
+                edited = {"type": "Lining panel", "finish": "Brick", "thermal-zone": room_zones[other_room].GlobalId}
+                edit_object_tags(model, wall.GlobalId, edited)
+                after_edit = model.to_string()
+                self.assertEqual(read_object_tags(model, wall.GlobalId), {**expected, **edited})
+                self.assertEqual(search(model, query='IfcWall, CADToolsObjectTags.finish="Brick"',
+                                        storey=first.GlobalId), [wall])
+                issues = classify(model)
+                self.assertIn((wall.GlobalId, f"thermal-zone tag {edited['thermal-zone']!r} "
+                               f"differs from native value {zone.GlobalId!r}"), issues)
+                self.assertEqual(model.to_string(), after_edit)
+                model.undo()
+                self.assertEqual(model.to_string(), before_edit)
+                edit_object_tags(model, wall.GlobalId, {"type": "IfcWall"})
+                self.assertEqual(model.to_string(), before_edit)
+                model.redo()
+                self.assertEqual(model.to_string(), after_edit)
+
+                with TemporaryDirectory() as directory:
+                    path = Path(directory) / "tags.ifc"
+                    model.write(str(path))
+                    reopened = ifcopenshell.open(str(path))
+                reopened_wall = reopened.by_guid(wall.GlobalId)
+                self.assertEqual(read_object_tags(reopened, wall.GlobalId), {**expected, **edited})
+                self.assertEqual(reopened_wall.Tag, "Original occurrence ID")
+                self.assertEqual([item.to_string() for item in reopened.traverse(reopened_wall.Representation)],
+                                 original_shape)
+                self.assertEqual([reopened.by_guid(item.GlobalId).to_string() for item in boundaries],
+                                 original_relationships)
+                self.assertEqual(reopened.by_guid(original_pset.GlobalId).HasProperties[0].NominalValue.wrappedValue,
+                                 False)
+                logger = json_logger()
+                validate(reopened, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+
+    def test_ifc_thermal_reference_can_fill_unset_tag(self):
+        from ifcopenshell.api import run
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, (first, _), _ = self.building(schema)
+                wall, _ = self.product(model, body, first)
+                classify(model)
+                self.assertIsNone(read_object_tags(model, wall.GlobalId)["thermal-zone"])
+                zone = run("root.create_entity", model, ifc_class="IfcSpatialZone", predefined_type="THERMAL")
+                reference = run("spatial.reference_structure", model, products=[wall], relating_structure=zone)
+                classify(model)
+                self.assertEqual(read_object_tags(model, wall.GlobalId)["thermal-zone"], zone.GlobalId)
+                self.assertIn(reference, wall.ReferencedInStructures)
+                self.assertEqual(wall.ContainedInStructure[0].RelatingStructure, first)
+
+    def test_tag_edit_localizes_shared_occurrence_values(self):
+        from ifcopenshell.api import run
+
+        model, body, _, (first, _), _ = self.building()
+        wall, _ = self.product(model, body, first, name="One")
+        sibling, _ = self.product(model, body, first, name="Two")
+        pset = run("pset.add_pset", model, product=wall, name="CADToolsObjectTags")
+        value = model.create_entity("IfcPropertySingleValue", Name="finish",
+                                    NominalValue=model.create_entity("IfcLabel", "Existing"))
+        pset.HasProperties = [value]
+        relation = run("pset.assign_pset", model, products=[sibling], pset=pset)
+        before = model.to_string()
+        edit_object_tags(model, wall.GlobalId, {"finish": "Timber"})
+        self.assertEqual(read_object_tags(model, wall.GlobalId)["finish"], "Timber")
+        self.assertEqual(read_object_tags(model, sibling.GlobalId), {"finish": "Existing"})
+        self.assertEqual(relation.RelatedObjects, (sibling,))
+        self.assertEqual(relation.RelatingPropertyDefinition, pset)
+        self.assertEqual(value.NominalValue.wrappedValue, "Existing")
+        model.undo()
+        self.assertEqual(model.to_string(), before)
 
     def test_open_classification_rolls_back_after_assignment_failure(self):
         model, body, _, levels, _ = self.building()
