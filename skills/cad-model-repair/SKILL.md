@@ -18,6 +18,12 @@ Use the [operation selection procedure](references/modeling-operation-selection.
 5. Independently reopen the output. Compare part and occurrence counts, geometry and topology, units, per-object world placement and assembly relations with the baseline. Inspect sourced material, appearance, untouched objects and links. Query by readable identity, select the intended occurrence, isolate the group, check its sibling and restore visibility. Record native tree/property evidence and matched-camera views. Repeat the repair on another derivative with the same desired assignments and verify no duplicate memberships or identities.
 6. Record the original and derivative hashes, mapping evidence, reader version and checks. Report unresolved mappings per object. Keep the source original and prior evidence. Offer a local contribution preview for a reusable improvement.
 
+## Name or classify a selected model object
+
+1. Select the occurrence by its native identity in the currently open model. Use the IFC GlobalId for an IFC product. Use the Blender Object reference in the intended ViewLayer. Similar names can identify several occurrences.
+2. Keep the authored name and use the application’s existing class information. When the user requests a class change, confirm the destination class from the source facts and keep the assigned type, representation, openings and material relationships with their owners. Use the CAD format translator procedure **Name or classify a selected object in an open IFC model** for an IFC4 or IFC4X3 model. Tell the user the resulting name and class and report unresolved relationships.
+3. Check the same target and an unaffected sibling after editing. Use the same model history for undo and redo. Reacquire an IFC occurrence by GlobalId after class replacement or history operations. When redirecting the edit, confirm the new target’s identity before applying it.
+
 ## Search an open Blender view layer
 
 Import `search_objects` from the [Blender repair helper](scripts/repair_blend.py) in a Blender Python session. Supply the intended `ViewLayer`, using `bpy.context.view_layer` for the current one. The function returns native Object references from that view layer. It leaves the document, selection, visibility and active object in place.

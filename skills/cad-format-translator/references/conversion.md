@@ -220,6 +220,22 @@ Example:
 python3 "$SKILL_ROOT/scripts/ifc_architecture.py" building.ifc classified.ifc
 ```
 
+## Name or classify a selected object in an open IFC model
+
+1. Use the same open IFC4 or IFC4X3 authoring model when creating or inserting an occurrence, or when the user requests classification. Select it by GlobalId. If several objects are named `Panel`, refine the search with the source storey, native type or authored properties and confirm the exact GlobalId.
+2. Keep the existing name or supply the authorised `name`. For an unnamed product the helper fills a readable name from its native class and GlobalId. Supply `ifc_class` only when the intended concrete IFC element class is confirmed by the source or author. The operation retains populated attributes, object IDs and inverse relationships. A class that cannot retain those attributes or its assigned type is rejected before the edit.
+3. Report the resulting `global_id`, `name`, `ifc_class` and `unresolved` fields to the user. The storey and thermal zone fields describe existing native relationships. Keep assigned types, classifications, quantities, styles, planned or installed finishes, manufacturer data and user properties on their existing owners.
+4. Use the same model for `undo()` and `redo()`, and reacquire the occurrence by its GlobalId after class replacement and history operations. When redirecting an edit, confirm the new GlobalId first. Save the authored model when requested.
+
+Example for an occurrence confirmed to be a wall:
+
+```python
+from ifc_architecture import classify_model_object
+
+result = classify_model_object(model, selected_global_id, ifc_class="IfcWall")
+print(result["name"], result["ifc_class"], result["unresolved"])
+```
+
 ## Find objects in an IFC model
 
 1. Use the existing [IFC architecture command](../scripts/ifc_architecture.py) in `search` mode with a local Python that imports IfcOpenShell and its selector. Supply the IFC path and at least one search clue:

@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
-    assign_catalogue_material, assign_model_catalogue_material, classify, classify_file, create_default_room_zones, edit_object_group, edit_object_tags, main,
+    assign_catalogue_material, assign_model_catalogue_material, classify, classify_file,
+    classify_model_object, create_default_room_zones, edit_object_group, edit_object_tags, main,
     move_object_layer, read_model_construction, read_model_material_scalars, read_object_classification,
     read_object_tags, regroup_rooms, related_room_features,
     rename_object, room_zone_memberships, search,
@@ -66,6 +67,112 @@ class IFCArchitectureTests(unittest.TestCase):
         transform[:3, 3] = [4.0, -3.0, 0.25]
         run("geometry.edit_object_placement", model, product=product, matrix=transform)
         return product, representation
+
+    def test_selected_model_classification_preserves_native_owners_and_history(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.util.element import get_type
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema), TemporaryDirectory() as directory:
+                model, body, _, levels, _ = self.building(schema)
+                target, shape = self.product(model, body, levels[0], name="Panel")
+                sibling, _ = self.product(model, body, levels[0], name="Panel")
+                unnamed, _ = self.product(model, body, ifc_class="IfcBuildingElementProxy")
+                opening, _ = self.product(model, body, ifc_class="IfcOpeningElement", name="Service opening")
+                wall_type = run("root.create_entity", model, ifc_class="IfcWallType", name="Partition")
+                typed = model.create_entity("IfcRelDefinesByType", GlobalId=ifcopenshell.guid.new(),
+                                            RelatedObjects=[target, sibling], RelatingType=wall_type)
+                void = model.create_entity("IfcRelVoidsElement", GlobalId=ifcopenshell.guid.new(),
+                                           RelatingBuildingElement=target, RelatedOpeningElement=opening)
+                material = model.create_entity("IfcMaterial", Name="Source concrete")
+                layers = model.create_entity("IfcMaterialLayerSet", MaterialLayers=[
+                    model.create_entity("IfcMaterialLayer", Material=material, LayerThickness=0.15)
+                ])
+                usage = model.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=layers,
+                                            LayerSetDirection="AXIS2", DirectionSense="POSITIVE",
+                                            OffsetFromReferenceLine=0.0)
+                association = model.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(),
+                                                  RelatedObjects=[target], RelatingMaterial=usage)
+                data = run("pset.add_pset", model, product=target, name="SourceData")
+                run("pset.edit_pset", model, pset=data,
+                    properties={"Finish": "Painted", "Shape": "Straight", "AssetReference": "A-7"})
+                user_properties = data.HasProperties
+                colour = model.create_entity("IfcColourRgb", Name="Source blue", Red=0., Green=0., Blue=1.)
+                shading = model.create_entity("IfcSurfaceStyleShading", SurfaceColour=colour)
+                style = model.create_entity("IfcSurfaceStyle", Name="Source finish", Side="BOTH", Styles=[shading])
+                styled_item = model.create_entity("IfcStyledItem", Item=shape.Items[0], Styles=[style])
+                ids = {key: item.GlobalId for key, item in
+                       {"target": target, "sibling": sibling, "unnamed": unnamed}.items()}
+                original_id = target.id()
+                original_subtype = target.PredefinedType
+                placement = target.ObjectPlacement
+                query = (
+                    'IfcWall, Name="Panel", SourceData.Finish="Painted", '
+                    'SourceData.Shape="Straight", SourceData.AssetReference="A-7"'
+                )
+                self.assertEqual({item.GlobalId for item in search(model, query='IfcWall, Name="Panel"')},
+                                 {ids["target"], ids["sibling"]})
+                self.assertEqual([item.GlobalId for item in search(model, query=query)], [ids["target"]])
+                original = model.to_string()
+                with self.assertRaisesRegex(ValueError, "cannot retain.*assigned type"):
+                    classify_model_object(model, ids["target"], ifc_class="IfcBeam")
+                self.assertEqual(model.to_string(), original)
+                self.assertFalse(model.history)
+
+                result = classify_model_object(model, ids["target"], ifc_class="IfcWallStandardCase")
+                self.assertEqual(result["ifc_class"], "IfcWallStandardCase")
+                self.assertEqual(result["name"], "Panel")
+                self.assertEqual(result["storey_global_id"], levels[0].GlobalId)
+                target = model.by_guid(ids["target"])
+                self.assertEqual(target.id(), original_id)
+                self.assertEqual(target.PredefinedType, original_subtype)
+                self.assertEqual(target.ObjectPlacement, placement)
+                self.assertEqual(target.Representation.Representations, (shape,))
+                self.assertEqual(get_type(target), wall_type)
+                self.assertEqual(typed.RelatedObjects, (target, sibling))
+                self.assertEqual(void.RelatingBuildingElement, target)
+                self.assertEqual(void.RelatedOpeningElement, opening)
+                self.assertEqual(association.RelatedObjects, (target,))
+                self.assertEqual(association.RelatingMaterial, usage)
+                self.assertEqual(styled_item.Item, shape.Items[0])
+                self.assertEqual(data.HasProperties, user_properties)
+                self.assertEqual(sibling.is_a(), "IfcWall")
+                self.assertEqual([item.GlobalId for item in search(model, query=query)], [ids["target"]])
+                revised = model.to_string()
+                self.assertEqual(classify_model_object(model, ids["target"]), result)
+                self.assertEqual(len(model.history), 1)
+                model.undo()
+                self.assertEqual(model.to_string(), original)
+                model.redo()
+                self.assertEqual(model.to_string(), revised)
+
+                result = classify_model_object(model, ids["target"], ifc_class="IfcWall", name="Service wall")
+                self.assertEqual((result["name"], result["ifc_class"]), ("Service wall", "IfcWall"))
+                self.assertEqual(len(model.history), 2)
+                self.assertEqual((sibling.Name, sibling.is_a()), ("Panel", "IfcWall"))
+                self.assertEqual(data.HasProperties, user_properties)
+                redirected = model.to_string()
+                model.undo()
+                self.assertEqual(model.to_string(), revised)
+                model.redo()
+                self.assertEqual(model.to_string(), redirected)
+                model.undo()
+                self.assertEqual(model.to_string(), revised)
+
+                result = classify_model_object(model, ids["unnamed"], ifc_class="IfcWall")
+                self.assertEqual(result["name"], f"Wall {ids['unnamed']}")
+                self.assertIn("no owning storey", result["unresolved"])
+                self.assertIn("no native thermal zone association", result["unresolved"])
+                file_path = Path(directory) / "edited.ifc"
+                model.write(str(file_path))
+                reopened = ifcopenshell.open(file_path)
+                self.assertEqual(reopened.by_guid(ids["target"]).is_a(), "IfcWallStandardCase")
+                self.assertEqual([item.GlobalId for item in search(reopened, query=query)], [ids["target"]])
+                logger = json_logger()
+                validate(reopened, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
 
     def test_native_construction_survives_model_edit_and_reopen(self):
         import ifcopenshell

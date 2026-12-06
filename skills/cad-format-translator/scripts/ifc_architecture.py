@@ -538,6 +538,97 @@ def rename_object(model, global_id, name):
     return obj
 
 
+def _prepare_model_reclassification(model, product, ifc_class):
+    """Validate a replacement and its references before editing the open model."""
+    import ifcopenshell
+    from ifcopenshell import ifcopenshell_wrapper
+    from ifcopenshell.util.type import get_applicable_types
+    from ifcopenshell.validate import ValidationError, assert_valid
+
+    schema = ifcopenshell_wrapper.schema_by_name(model.schema_identifier)
+    try:
+        target = schema.declaration_by_name(ifc_class).as_entity()
+    except RuntimeError as error:
+        raise ValueError(f"{ifc_class!r} is unavailable in {model.schema_identifier}") from error
+    if target is None or target.is_abstract() or not target._is("IfcElement") or not product.is_a("IfcElement"):
+        raise ValueError("Reclassification requires a concrete IFC element class and an existing IFC element")
+
+    ifc_class = target.name()
+    assigned_types = {relation.RelatingType.is_a() for relation in product.IsTypedBy}
+    if assigned_types.difference(get_applicable_types(ifc_class, model.schema)):
+        raise ValueError(f"{ifc_class} cannot retain the selected object's assigned type")
+
+    attributes = {attribute.name(): attribute for attribute in target.all_attributes()}
+    values = {key: value for key, value in product.get_info().items()
+              if key not in {"id", "type"} and value is not None}
+    missing = values.keys() - attributes.keys()
+    if missing:
+        raise ValueError(f"{ifc_class} cannot retain IFC attributes: {', '.join(sorted(missing))}")
+    prototype = ifcopenshell.create_entity(ifc_class, schema=model.schema_identifier)
+    references = []
+    try:
+        for attribute in attributes.values():
+            name = attribute.name()
+            if name in values:
+                assert_valid(attribute.type_of_attribute(), values[name], schema, attr=attribute)
+            elif not attribute.optional():
+                raise ValueError(f"{ifc_class} requires {name}; the selected object supplies no value")
+        for inverse, index in dict.fromkeys(model.get_inverse(
+            product, allow_duplicate=True, with_attribute_indices=True
+        )):
+            attribute = schema.declaration_by_name(inverse.is_a()).all_attributes()[index]
+            value = inverse.walk(lambda item: item == product, lambda item: prototype, inverse[index])
+            assert_valid(attribute.type_of_attribute(), value, schema, attr=attribute)
+            references.append((inverse, index, value))
+    except ValidationError as error:
+        raise ValueError(f"{ifc_class} cannot retain the selected object's IFC data: {error}") from error
+    return ifc_class, values, prototype, references
+
+
+def classify_model_object(model, global_id, *, ifc_class=None, name=None):
+    """Name or reclassify one occurrence in an open IFC4 or IFC4X3 model."""
+    if model.schema not in ("IFC4", "IFC4X3"):
+        raise ValueError("Selected-object classification requires an IFC4 or IFC4X3 model")
+    if ifc_class is not None and (not isinstance(ifc_class, str) or not ifc_class.strip()):
+        raise ValueError("Provide the confirmed IFC element class as text")
+    _validate_ifc_name(name, "IFC product")
+    if name is not None and not name.strip():
+        raise ValueError("Provide a nonblank IFC product name")
+
+    product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
+    result = read_object_classification(model, global_id)
+    replacement = None
+    if ifc_class is not None and product.is_a().casefold() != ifc_class.casefold():
+        replacement = _prepare_model_reclassification(model, product, ifc_class)
+    if replacement is None and product.Name and product.Name.strip() and name in (None, product.Name):
+        return {**result, "global_id": global_id, "name": product.Name}
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        if replacement is not None:
+            target, values, prototype, references = replacement
+            step_id = product.id()
+            model.remove(product)
+            product = model.create_entity(target, id=step_id, **values)
+            for inverse, index, value in references:
+                inverse[index] = inverse.walk(lambda item: item == prototype, lambda item: product, value)
+        if name is None:
+            _fill_name(product)
+        elif product.Name != name:
+            product.Name = name
+    except BaseException:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return {**result, "global_id": global_id, "name": product.Name, "ifc_class": product.is_a()}
+
+
 def _ifc_objects_by_id(model, global_ids, ifc_class):
     classes = (ifc_class,) if isinstance(ifc_class, str) else ifc_class
     expected = " or ".join(classes)
