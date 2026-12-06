@@ -103,9 +103,9 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
 
 ## Review and revise an IFC building classification
 
-1. Keep the same open IfcOpenShell model with native history enabled. Run [`classify(model)`](#classify-an-ifc-model-by-storey) to fill missing object names and assign storey layers. Show the unresolved identifiers and their reported reasons.
+1. Keep the same open IfcOpenShell model with native history enabled. For a review-only request, start with the search and membership inspection in steps 2 and 3. Run [`classify(model)`](#classify-an-ifc-model-by-storey) only when the requested operation authorizes classification. It fills missing object names and assigns storey layers. Show the unresolved identifiers and their reported reasons.
 2. Use `search(model, ...)` for the [IFC search clues](#find-objects-in-an-ifc-model) in the current model. Show the matching names, classes and GlobalIds. Narrow the search with the user before choosing which objects to edit.
-3. Use `room_zone_memberships(model, room_ids)` to show each selected room's current zones. Use `related_room_features` to [find and select the feature GlobalIds associated with a room or zone](#find-features-related-to-ifc-rooms-or-zones) through the model's existing relationships. If the user requests provisional zones, [create them from the selected rooms](#create-provisional-thermal-zones-from-ifc-rooms).
+3. Use `room_zone_memberships(model, room_ids)` to show each selected room's current zones. Use `related_room_features` to [find features associated with a room or zone](#find-features-related-to-ifc-rooms-or-zones) through the model's existing relationships. Show the returned feature and relationship GlobalIds so the user can choose the features. If the user requests provisional zones, [create them from the selected rooms](#create-provisional-thermal-zones-from-ifc-rooms).
 4. Confirm the selected identifiers and requested change before editing.
    1. [Rename the object or room zone](#rename-an-object-in-an-open-ifc-model) by GlobalId. Supply a nonblank name to keep it through automatic name assignment.
    2. [Move the object between two authored layers](#move-an-ifc-object-between-presentation-layers) by object GlobalId and the layers' STEP entity IDs. Its generated floor layer follows its storey containment.
