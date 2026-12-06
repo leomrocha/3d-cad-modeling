@@ -13,6 +13,7 @@
    2. [Export IFC from a CAD application](cad-format-translator/references/conversion.md#export-ifc-from-a-cad-application).
    3. [Export a selected Blender mesh to IFC4](cad-format-translator/references/conversion.md#export-a-selected-blender-mesh-to-ifc4).
    4. [Export one placed OpenSCAD object to IFC4](cad-format-translator/references/conversion.md#export-one-placed-openscad-object-to-ifc4).
+   5. [Export one CadQuery assembly occurrence to IFC4](cad-format-translator/references/conversion.md#export-one-cadquery-assembly-occurrence-to-ifc4).
 
 6. [Material catalogue](material-catalogue/SKILL.md) — searches source metadata, registers originals, and compiles, searches and corrects reviewed local records. [Identify material candidates from pictures, records or details](material-catalogue/SKILL.md#identify-material-candidates-from-source-evidence). [Standalone material source download](material-catalogue/references/material-source-download.md).
    1. [Use a reviewed record for IFC assignment](material-catalogue/SKILL.md#use-a-reviewed-record-for-ifc-assignment).

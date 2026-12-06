@@ -8,7 +8,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "05550137142672dd46fa443e07a3bfea03e8aacbb65fda8d49e876471c29a696"
+      "sha256": "a773727ee89fead420abd0d7252533910e841ebd6e1c0170ceb4862125b41bfc"
     },
     "fixtures/inventory.json": {
       "source": "fixtures/inventory.json",
@@ -20,7 +20,7 @@
     },
     "references/conversion.md": {
       "source": "references/conversion.md",
-      "sha256": "085d9d2be59c19147d4e2e6889aef49e8ee297dff94f9d00feeffeccbf9edc2b"
+      "sha256": "d568b0ea2adff47d62f412901fcf6b75ea8661fa3fbbdbbf8ca1c4159aa8349a"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
@@ -56,7 +56,7 @@
     },
     "scripts/convert.py": {
       "source": "scripts/convert.py",
-      "sha256": "4921e3d4edfb656fc5c6d17f51828464ef5f10e26c5c4436dd0299db82b9433c"
+      "sha256": "daf24a0b42e9f74f0120242533a343ec87d88313c7e17fcac669af71051f5fec"
     },
     "scripts/ifc_architecture.py": {
       "source": "scripts/ifc_architecture.py",

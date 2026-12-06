@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -200,3 +201,138 @@ class OpenScadIFC(unittest.TestCase):
             self.addCleanup(error_log.unlink)
             self.assertIn("Export failed", error_log.read_text())
             self.assertEqual(target.read_bytes(), before)
+
+
+@unittest.skipUnless(importlib.util.find_spec("ifcopenshell"), "Requires local IfcOpenShell")
+class CadQueryIFCAdapter(unittest.TestCase):
+    """Use a CadQuery API double and write and reopen real IFC files."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.job = Path(temporary.name)
+        self.provider = self.job / "cadquery.py"
+        self.provider.write_text(dedent('''\
+            from math import cos, radians, sin
+            from types import SimpleNamespace
+            import numpy as np
+
+            class Location:
+                def __init__(self, translation=(0, 0, 0), axis=(0, 0, 1), angle=0):
+                    c, s = cos(radians(angle)), sin(radians(angle))
+                    self.matrix = np.eye(4)
+                    self.matrix[:3, :3] = ((c, -s, 0), (s, c, 0), (0, 0, 1)) if axis[2] else (
+                        (1, 0, 0), (0, c, -s), (0, s, c))
+                    self.matrix[:3, 3] = translation
+                    self.wrapped = SimpleNamespace(Transformation=lambda: self)
+
+                def __mul__(self, other):
+                    result = Location()
+                    result.matrix = self.matrix @ other.matrix
+                    return result
+
+                def Value(self, row, column):
+                    return self.matrix[row - 1, column - 1]
+
+            class Shape:
+                def tessellate(self, tolerance, angularTolerance):
+                    assert (tolerance, angularTolerance) == (.02, .2)
+                    points = [(x, y, z) for x in (0, 1) for y in (0, 2) for z in (0, 3)]
+                    return [SimpleNamespace(toTuple=lambda p=p: p) for p in points], [
+                        (0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
+                        (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+
+            class Workplane:
+                def box(self, x, y, z):
+                    assert (x, y, z) == (1, 2, 3)
+                    return self
+
+                def vals(self):
+                    return [Shape()]
+
+            class Assembly:
+                def __init__(self, obj=None, loc=None, name=None, metadata=None):
+                    self.obj, self.name, self.loc = obj, name, loc or Location()
+                    self.metadata, self.children = metadata or {}, []
+
+                def add(self, obj, **kwargs):
+                    self.children.append(obj if isinstance(obj, Assembly) else Assembly(obj, **kwargs))
+        '''))
+        self.source = self.job / "assembly.py"
+        self.source.write_text(dedent('''\
+            import cadquery as cq
+            model = cq.Assembly(name="root", loc=cq.Location((1, 2, 3)))
+            group = cq.Assembly(name="group", loc=cq.Location((4, 0, 0), (0, 0, 1), 90))
+            other = cq.Assembly(name="other")
+            part = cq.Workplane().box(1, 2, 3)
+            group.add(part, name="part", loc=cq.Location((1, 2, 3), (1, 0, 0), 90),
+                      metadata={"type": "Panel", "level": "Upper", "thermal-zone": "West"})
+            other.add(part, name="part", metadata={"type": "Other"})
+            model.add(group)
+            model.add(other)
+        '''))
+        self.target = self.job / "new.ifc"
+
+    def export(self, occurrence="root/group/part"):
+        provider_path = os.pathsep.join(filter(None, (str(self.job), os.environ.get("PYTHONPATH"))))
+        result = subprocess.run(
+            [sys.executable, "-B", TOOL, "python-ifc", self.source, self.target,
+             "--object", occurrence, "--unit", "cm", "--tessellation-tolerance", ".02",
+             "--angular-tolerance", ".2", "--trusted-source"],
+            text=True, capture_output=True, env=dict(os.environ, PYTHONPATH=provider_path),
+        )
+        output = result.stdout + result.stderr
+        match = re.search(r"(?:Export log: |\(export log: )([^\n)]+)", output)
+        self.assertIsNotNone(match, output)
+        log = Path(match[1])
+        self.addCleanup(log.unlink, missing_ok=True)
+        return result, log.read_text()
+
+    def test_selected_cadquery_path_tessellation_and_ifc_readback(self):
+        import ifcopenshell
+        import numpy as np
+        from ifcopenshell.util.element import get_pset
+        from ifcopenshell.util.placement import get_local_placement
+
+        before = self.source.read_bytes()
+        outcome, log = self.export()
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        model = ifcopenshell.open(str(self.target))
+        product, = model.by_type("IfcBuildingElementProxy")
+        self.assertEqual((product.Name, product.Tag), ("part", "root/group/part"))
+        self.assertIn(product.GlobalId, log)
+        tags = {"type": "Panel", "level": "Upper", "thermal-zone": "West"}
+        self.assertEqual({tag: get_pset(product, "CADToolsObjectTags", tag) for tag in tags}, tags)
+        self.assertEqual(model.by_type("IfcProject")[0].UnitsInContext.Units[0].Name, "METRE")
+        placement = get_local_placement(product.ObjectPlacement)
+        np.testing.assert_allclose(placement, [[0, 0, 1, .03], [1, 0, 0, .03],
+                                              [0, 1, 0, .06], [0, 0, 0, 1]], atol=1e-12, rtol=0)
+        mesh, = product.Representation.Representations[0].Items
+        local = np.array(mesh.Coordinates.CoordList)
+        world = local @ placement[:3, :3].T + placement[:3, 3]
+        expected = [[(3 + z) / 100, (3 + x) / 100, (6 + y) / 100]
+                    for x in (0, 1) for y in (0, 2) for z in (0, 3)]
+        np.testing.assert_allclose(world, expected, atol=1e-12, rtol=0)
+        self.assertEqual(len(mesh.Faces), 12)
+        self.assertEqual(self.source.read_bytes(), before)
+
+        written = self.target.read_bytes()
+        outcome, log = self.export()
+        self.assertEqual(outcome.returncode, 1)
+        self.assertIn("Destination already exists", log)
+        self.assertEqual(self.target.read_bytes(), written)
+
+    def test_wrong_path_missing_tag_and_missing_cadquery_report_failure(self):
+        for path, error in (("root/part", "full assembly path"),
+                            ("root/other/part", "no text metadata for 'level'")):
+            with self.subTest(path=path):
+                result, log = self.export(path)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(error, result.stderr)
+                self.assertIn("Export failed", log)
+                self.assertFalse(self.target.exists())
+        self.provider.write_text('raise ModuleNotFoundError("No module named CadQuery")\n')
+        result, log = self.export()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No module named CadQuery", log)
+        self.assertFalse(self.target.exists())

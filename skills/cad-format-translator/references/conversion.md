@@ -51,6 +51,20 @@ python3 "$SKILL_ROOT/scripts/convert.py" scad-ifc part.scad part.ifc \
 
 Read the temporary export log for the result. For a separate verification, reopen the IFC and compare the selected position, world-space geometry, occurrence ID and tags with the reviewed source and position record.
 
+## Export one CadQuery assembly occurrence to IFC4
+
+1. Use a reviewed CadQuery `.py` source and its local dependencies with a Python environment that provides CadQuery, IfcOpenShell and NumPy. The source exposes a CadQuery `Assembly` as `model`. Select one shape-bearing occurrence using its full name path, including the root. The exporter composes the occurrence's native `Location` with its parent locations. [CadQuery Assembly class](https://cadquery.readthedocs.io/en/latest/classreference.html#cadquery.Assembly)
+2. Read the selected occurrence's existing `Assembly.metadata` values for `type`, `level` and `thermal-zone` as text. Supply the model's declared unit with `--unit` (`mm`, `cm`, `m`, `in` or `ft`). The IFC uses metres. The occurrence name and path become the IFC name and occurrence identifier, and the three values remain editable IFC object tags.
+3. Give the native tessellator a positive `--tessellation-tolerance`. It is a dimensionless relative deflection factor applied to an edge measured in the declared source unit. CadQuery's angular deflection defaults to 0.1 rad and can be set with `--angular-tolerance`. The result is a mesh approximation of the selected object. CadQuery can reuse existing triangulation. [CadQuery Shape.tessellate](https://cadquery.readthedocs.io/en/latest/classreference.html#cadquery.Shape.tessellate) · [CadQuery tessellation implementation](https://cadquery.readthedocs.io/en/latest/_modules/cadquery/occ_impl/shapes.html#Shape.mesh)
+
+```sh
+python3 "$SKILL_ROOT/scripts/convert.py" python-ifc building.py panel.ifc \
+  --object "Building/Upper/Panel A" --unit mm \
+  --tessellation-tolerance 0.01 --trusted-source
+```
+
+Use a new destination and read the temporary export log for the result. For a separate verification, reopen the IFC and compare the occurrence path, world placement, mesh and editable tags. This procedure exports one generic IFC building element. Catalogue assignments, room boundaries and native storey or zone relationships require a source route that supplies those records.
+
 ## Export IFC from a CAD application
 
 Use the native IFC exporter in the selected application. The routes below describe publisher documentation for the named releases. Use the export controls available in the installed release.

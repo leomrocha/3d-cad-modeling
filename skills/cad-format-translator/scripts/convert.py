@@ -156,6 +156,15 @@ def cq_shape(workplane):
     raise ValueError("Expected a CadQuery model Shape or Workplane of shapes")
 
 
+def load_python_model(source):
+    original_path = sys.path[:]
+    try:
+        sys.path.insert(0, str(source.parent))
+        return runpy.run_path(str(source)).get("model")
+    finally:
+        sys.path[:] = original_path
+
+
 def body_reports(shape):
     """Inspect disjoint topology children; all measurements use the component frame."""
     if shape.ShapeType() in ("Compound", "CompSolid"):
@@ -245,19 +254,101 @@ def same_geometry(before, after):
         )
 
 
-def assembly_nodes(assembly):
-    def visit(node, path):
-        key = (*path, node.name)
-        transform = node.loc.wrapped.Transformation()
-        matrix = [transform.Value(i, j) for i in range(1, 4) for j in range(1, 5)]
-        yield (
-            key,
-            (matrix, measures(cq_shape(node.obj)) if node.obj is not None else None),
-        )
-        for child in node.children:
-            yield from visit(child, key)
+def assembly_paths(node, ancestors=()):
+    path = (*ancestors, node)
+    yield path
+    for child in node.children:
+        yield from assembly_paths(child, path)
 
-    return dict(visit(assembly, ()))
+
+def cadquery_location_rows(location):
+    transform = location.wrapped.Transformation()
+    return [[transform.Value(i, j) for j in range(1, 5)] for i in range(1, 4)]
+
+
+def assembly_nodes(assembly):
+    result = {}
+    for path in assembly_paths(assembly):
+        node = path[-1]
+        matrix = [value for row in cadquery_location_rows(node.loc) for value in row]
+        result[tuple(part.name for part in path)] = (
+            matrix, measures(cq_shape(node.obj)) if node.obj is not None else None,
+        )
+    return result
+
+
+def export_cadquery_ifc(source, target, occurrence, units, tolerance, *,
+                        angular_tolerance=0.1, trusted=False):
+    """Export one selected CadQuery assembly occurrence as an IFC4 mesh."""
+    from blend_exchange import IFC_TAGS, METRES, write_ifc_mesh
+
+    source, target = Path(source).resolve(), Path(target).absolute()
+    with tempfile.NamedTemporaryFile(mode="w", prefix="cadquery-ifc-", suffix=".log", delete=False) as log:
+        print(f"CadQuery → IFC4: {source} | {occurrence} → {target}", file=log)
+        try:
+            if (source.suffix.lower(), target.suffix.lower()) != (".py", ".ifc"):
+                raise ValueError("Provide a CadQuery .py source and a new .ifc destination")
+            if target.exists() or target.is_symlink():
+                raise FileExistsError(f"Destination already exists: {target}")
+            if not trusted:
+                raise ValueError("Review the generator and its dependencies, then pass --trusted-source")
+            metres = METRES.get(units)
+            if metres is None:
+                raise ValueError("Declare the source length unit as mm, cm, m, in or ft")
+            for label, value in (("Linear tolerance", tolerance), ("Angular tolerance", angular_tolerance)):
+                if not math.isfinite(value) or value <= 0:
+                    raise ValueError(f"{label} must be positive and finite")
+            print(f"Source unit: {units} | Relative tessellation tolerance: {tolerance} | "
+                  f"Angular tolerance: {angular_tolerance} rad", file=log)
+
+            import cadquery as cq
+            import numpy as np
+
+            initial = sha(source)
+            model = load_python_model(source)
+            if not isinstance(model, cq.Assembly):
+                raise ValueError("The source must expose its CadQuery Assembly as model")
+            matches = [path for path in assembly_paths(model)
+                       if "/".join(node.name for node in path) == occurrence]
+            if len(matches) != 1 or matches[0][-1].obj is None:
+                raise ValueError("Select one shape-bearing CadQuery occurrence by its full assembly path")
+            path, = matches
+            node = path[-1]
+            tags = {tag: node.metadata.get(tag) for tag in IFC_TAGS}
+            for tag, value in tags.items():
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"CadQuery occurrence {occurrence!r} has no text metadata for {tag!r}")
+            location = path[0].loc
+            for child in path[1:]:
+                location = location * child.loc
+            world = np.array([*cadquery_location_rows(location), [0, 0, 0, 1]])
+            x, z = world[:3, 0], world[:3, 2]
+            y = np.cross(z, x)
+            rotation = np.column_stack((x, y, z))
+            axis_lengths = np.linalg.norm(rotation, axis=0)
+            if not np.isfinite(axis_lengths).all() or np.any(axis_lengths == 0):
+                raise ValueError(f"CadQuery occurrence {occurrence!r} has an invalid placement frame")
+            # The shared writer keeps the proper rotation in placement and applies
+            # any remaining native linear transform to the mesh and its winding.
+            rotation /= axis_lengths
+            vertices, faces = cq_shape(node.obj).tessellate(tolerance, angular_tolerance)
+            if not vertices or not faces:
+                raise ValueError(f"CadQuery occurrence {occurrence!r} has no mesh faces")
+            with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+                staged = Path(temp) / target.name
+                global_id = write_ifc_mesh(dict(
+                    name=node.name, navigation_id=occurrence, tags=tags, material=None,
+                    metres=metres, matrix=world, rotation=rotation,
+                    vertices=[vertex.toTuple() for vertex in vertices], faces=faces,
+                ), staged)
+                if sha(source) != initial:
+                    raise ValueError("Source changed during conversion")
+                os.link(staged, target)
+            print(f"Exported IFC object {global_id}", file=log)
+        except Exception as error:
+            print(f"Export failed: {error}", file=log)
+            raise ValueError(f"{error} (export log: {log.name})") from error
+        return global_id, Path(log.name)
 
 
 def export_model(model, path, cq):
@@ -338,13 +429,7 @@ def convert(
                 checks = inspect_step(source)
                 out.write_text(json.dumps(checks, indent=2, allow_nan=False))
             elif mode == "python-step":
-                original_path = sys.path[:]
-                try:
-                    sys.path.insert(0, str(source.parent))
-                    module = runpy.run_path(str(source))
-                finally:
-                    sys.path[:] = original_path
-                checks = export_model(module.get("model"), out, cq)
+                checks = export_model(load_python_model(source), out, cq)
             else:
                 shape = cq_shape(cq.importers.importStep(str(source)))
                 original = measures(shape)
@@ -396,11 +481,37 @@ def scad_ifc_main(argv):
     print(f"Exported IFC object {global_id}. Export log: {log}")
 
 
+def cadquery_ifc_main(argv):
+    from blend_exchange import METRES
+
+    parser = argparse.ArgumentParser(description="Export one CadQuery assembly occurrence to IFC4.")
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--object", required=True, help="Full assembly path including the root name")
+    parser.add_argument("--unit", required=True, choices=METRES, help="Unit of the CAD coordinates")
+    parser.add_argument("--tessellation-tolerance", required=True, type=float,
+                        help="CadQuery linear deflection factor relative to source edge size")
+    parser.add_argument("--angular-tolerance", type=float, default=0.1,
+                        help="CadQuery angular deflection in radians (default: 0.1)")
+    parser.add_argument("--trusted-source", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        global_id, log = export_cadquery_ifc(
+            args.source, args.output, args.object, args.unit, args.tessellation_tolerance,
+            angular_tolerance=args.angular_tolerance, trusted=args.trusted_source,
+        )
+    except ValueError as error:
+        parser.exit(1, f"{error}\n")
+    print(f"Exported IFC object {global_id}. Export log: {log}")
+
+
 def main(argv):
     if argv[:1] == ["scad-ifc"]:
         return scad_ifc_main(argv[1:])
+    if argv[:1] == ["python-ifc"]:
+        return cadquery_ifc_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__,
-                                     epilog="For IFC4 export, run convert.py scad-ifc --help.")
+                                     epilog="For IFC4 export, see scad-ifc or python-ifc --help.")
     parser.add_argument(
         "route", choices=("scad-stl", "scad-python", "python-step", "step-stl", "step-inspect")
     )
