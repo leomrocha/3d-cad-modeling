@@ -513,8 +513,24 @@ def main(argv):
         return scad_ifc_main(argv[1:])
     if argv[:1] == ["python-ifc"]:
         return cadquery_ifc_main(argv[1:])
+    if argv[:1] == ["fusion-ifc"]:
+        from fusion_exchange import write_capture
+
+        parser = argparse.ArgumentParser(description="Write IFC4 from a captured Fusion body on stdin.")
+        parser.add_argument("output", type=Path)
+        parser.add_argument("--catalogue-directory", type=Path)
+        args = parser.parse_args(argv[1:])
+        try:
+            global_id, log = write_capture(
+                lambda: json.loads(sys.stdin.buffer.read().decode("utf-8")),
+                args.output, args.catalogue_directory,
+            )
+        except ValueError as error:
+            parser.exit(1, f"{error}\n")
+        print(f"Exported IFC object {global_id}. Export log: {log}")
+        return
     parser = argparse.ArgumentParser(description=__doc__,
-                                     epilog="For IFC4 export, see scad-ifc or python-ifc --help.")
+                                     epilog="For IFC4 export, see scad-ifc, python-ifc or fusion-ifc --help.")
     parser.add_argument(
         "route", choices=("scad-stl", "scad-python", "python-step", "step-stl", "step-inspect")
     )

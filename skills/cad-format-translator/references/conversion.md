@@ -104,6 +104,42 @@ Autodesk documents its available `File > Export` formats and subscription-depend
 
 For transformation data on a Fusion entity, `entity.attributes.add(groupName, name, value)` stores `value` as a string. Pass JSON as serialized text. Keep the existing attribute's exact group and name from the selected model. If needed, inspect the attribute through a configured connection that exposes it. [Autodesk, Fusion Attributes API User Manual](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/Attributes_UM.htm)
 
+### Export a selected Fusion solid to IFC4
+
+1. Select one solid body in the open Fusion Design. Select a root body or a body in a direct occurrence of the root component. The [Fusion solid exchange helper](../scripts/fusion_exchange.py) reads the native body's triangle mesh in component coordinates. For a direct occurrence it applies `transform2` relative to the root. Fusion Design geometry and placement lengths use centimetres. The IFC writes metres. [Autodesk, components and proxies](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ComponentsProxies_UM.htm) · [Autodesk, occurrence transform2](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_Occurrence_transform2.htm) · [Autodesk, Fusion units](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/Units_UM.htm)
+2. Use the existing attribute group and name on the native body. For an attribute on the direct occurrence, pass `attribute_on_occurrence=True`. The chosen attribute's JSON object supplies the existing `type`, `level` and `thermal-zone` text values. If it also contains a reviewed `CADTOOLS_MATERIAL_V1` catalogue reference in the existing assignment format, pass the local catalogue directory. [Autodesk, attributes](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/Attributes_UM.htm) · [Catalogue assignment](#assign-a-catalogue-material-to-an-open-ifc-object)
+3. Use a new IFC destination. Call `export_selected_body` from the `run(context)` function in a local Python script run through **Scripts and Add-Ins**. Make the installed skill's `scripts` directory available to that script. When the Fusion interpreter can load the local IFC writer dependencies, omit `python`. Otherwise pass the path to the existing Python interpreter that can load them. The capture then reaches that interpreter through standard input. [Autodesk, creating a script](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/WritingDebugging_UM.htm)
+4. The IFC contains one mesh object with the Fusion body name and editable object tags. IFC `Tag` retains the native body token and, when there is a direct occurrence, its browser path and token. Resolve saved tokens with `Design.findEntityByToken` in the source design. Autodesk documents that token strings and readable occurrence names may change. The export returns the new IFC object ID and temporary export log. [Autodesk, token lookup](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_Design_findEntityByToken.htm) · [Autodesk, occurrence token](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_Occurrence_entityToken.htm) · [Autodesk, occurrence path](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/fusion_Occurrence_fullPathName.htm)
+
+Example call from a local Fusion script. Set the skill path, existing attribute identifiers, IFC output path and IFC writer interpreter for the current job before running.
+
+```python
+import sys
+
+import adsk.core
+import adsk.fusion
+
+sys.path.insert(0, "<installed cad-format-translator scripts directory>")
+from fusion_exchange import export_selected_body
+
+
+def run(context):
+    app = adsk.core.Application.get()
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    selections = app.userInterface.activeSelections
+    if design is None or selections.count != 1:
+        app.log("Open a Fusion Design and select one solid body.")
+        return
+    body = adsk.fusion.BRepBody.cast(selections.item(0).entity)
+    try:
+        app.log(export_selected_body(
+            design, body, "<existing attribute group>", "<existing attribute name>",
+            "<new .ifc path>", python="<existing IFC writer Python executable>",
+        ))
+    except ValueError as error:
+        app.log(str(error))
+```
+
 ### Blender with Bonsai
 
 1. Use the Bonsai IFC project commands when the model is an IFC project in an existing Bonsai installation. Bonsai 0.9.0post1 documents `File > New IFC Project > New Project Wizard` with IFC2X3, IFC4 and IFC4X3 schema choices. Use `File > Save IFC Project` to write the IFC. Blender's `File > Save` writes the `.blend` scene. [Bonsai, Starting a New IFC Project](https://docs.bonsaibim.org/studio/guides/authoring/starting_new_project.html) · [Blender, Importing and Exporting Files](https://docs.blender.org/manual/en/latest/files/import_export/index.html)
