@@ -977,7 +977,11 @@ def read_model_material_scalars(material):
 
 def _model_scalar_record(record):
     # Keep every observation on the model. Exclude a source-marked conflict from scalar promotion.
-    conflicts = {value.property_id for value in record.values if "conflict" in value.evidence_status.casefold()}
+    conflicts = {
+        value.property_id for value in record.values
+        if "conflict" in value.evidence_status.casefold()
+        or any(name == "Modelica source conflict" for name, _ in value.conditions)
+    }
     if not conflicts:
         return record
     return replace(record, values=tuple(value for value in record.values if value.property_id not in conflicts))

@@ -579,6 +579,82 @@ class IFCArchitectureTests(unittest.TestCase):
                     validate(reopened, logger, express_rules=True)
                     self.assertEqual(logger.statements, [])
 
+    def test_model_material_retains_modelica_conflict_without_promoting_scalar(self):
+        from dataclasses import replace
+
+        import ifcopenshell
+        from ifcopenshell.util.element import get_material
+
+        root = Path(__file__).resolve().parents[1]
+        dependencies = [root / "scripts", root / "skills/material-catalogue/scripts"]
+        with patch.object(sys, "path", [*map(str, dependencies), *sys.path]), TemporaryDirectory() as directory:
+            from material_catalogue import load_catalogue
+            from material_catalogue_download import register_original
+            from material_catalogue_store import extract_candidate, review_candidate
+
+            directory = Path(directory)
+            destination = directory / "catalogue"
+            catalogue = load_catalogue()
+            namespace = "Buildings.HeatTransfer.Data"
+            base_classes = f"""within {namespace};
+package BaseClasses
+  record ThermalProperties
+    parameter Modelica.Units.SI.ThermalConductivity k;
+    parameter Modelica.Units.SI.Density d;
+    parameter Modelica.Units.SI.SpecificHeatCapacity c;
+  end ThermalProperties;
+end BaseClasses;
+"""
+            soil = f"""within {namespace};
+package Soil
+  record Generic
+    extends {namespace}.BaseClasses.ThermalProperties;
+  end Generic;
+  record ConflictBoard = {namespace}.Soil.Generic (k=0.25, d=700, c=840) "Board (k=0.40)";
+end Soil;
+"""
+            manifests = {}
+            for resource_id, source in (("base-classes", base_classes), ("soil", soil)):
+                resource = catalogue.get_resource("002", resource_id)
+                path = directory / resource.filename
+                path.write_text(source, encoding="utf-8")
+                resource = replace(resource, size_bytes=path.stat().st_size)
+                manifests[resource_id] = register_original(
+                    source_id="002", resource=resource, release=resource.release, destination=destination, file=path,
+                )
+            candidate = extract_candidate(catalogue, destination, source_id="002", resource_id="soil",
+                                          artifact_sha256=manifests["soil"].sha256,
+                                          dependency_sha256=manifests["base-classes"].sha256)
+            record, = review_candidate(catalogue, destination, candidate.sha256, "Review synthetic Modelica conflict")
+            conductivity, = (value for value in record.values if value.property_id == "thermal_conductivity")
+            conflict = "record description gives k=0.40 and parameter binding gives k=0.25"
+            self.assertEqual(conductivity.evidence_status, "library-default")
+            self.assertIn(("Modelica source conflict", conflict), conductivity.conditions)
+
+            for schema in ("IFC4", "IFC4X3_ADD2"):
+                with self.subTest(schema=schema):
+                    model, body, _, levels, _ = self.building(schema)
+                    product, _ = self.product(model, body, levels[0])
+                    global_id = product.GlobalId
+                    assign_model_catalogue_material(model, global_id, catalogue_directory=destination,
+                                                    **vars(record.identity))
+                    path = directory / f"authored-modelica-conflict-{schema}.ifc"
+                    model.write(str(path))
+                    reopened = ifcopenshell.open(str(path))
+                    material = get_material(reopened.by_guid(global_id))
+                    self.assertEqual(read_model_material_scalars(material),
+                                     {"density": 700.0, "specific_heat_capacity": 840.0})
+                    group, = (group for group in material.HasProperties if group.Name == "Catalogue source observations")
+                    fields = [{prop.Name: prop for prop in observation.HasProperties} for observation in group.Properties]
+                    source_value, = (item for item in fields
+                                     if item["Property identifier"].NominalValue.wrappedValue == "thermal_conductivity")
+                    self.assertEqual(source_value["Original value"].NominalValue.wrappedValue, "0.25")
+                    self.assertEqual(source_value["Evidence status"].NominalValue.wrappedValue, "library-default")
+                    conditions = {name.NominalValue.wrappedValue: value.NominalValue.wrappedValue
+                                  for prop in source_value.values() if prop.is_a("IfcComplexProperty")
+                                  for name, value in [prop.HasProperties[:2]]}
+                    self.assertEqual(conditions["Modelica source conflict"], conflict)
+
     def test_native_roundtrip_keeps_geometry_names_materials_and_spatial_links(self):
         import ifcopenshell
         from ifcopenshell.api import run
