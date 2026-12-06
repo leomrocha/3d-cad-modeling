@@ -195,6 +195,70 @@ class IFCArchitectureTests(unittest.TestCase):
         self.assertEqual(model.to_string(), before)
         self.assertEqual(tuple(model.history), history)
 
+    def test_model_storey_assignment_preserves_projection_and_adherence_hosts(self):
+        import ifcopenshell
+        import numpy as np
+        from ifcopenshell.api import run
+        from ifcopenshell.util.placement import get_local_placement
+
+        for schema, relation_type in (
+            ("IFC4", "IfcRelProjectsElement"),
+            ("IFC4X3_ADD2", "IfcRelProjectsElement"),
+            ("IFC4X3_ADD2", "IfcRelAdheresToElement"),
+        ):
+            with self.subTest(schema=schema, relation=relation_type):
+                model, body, _, (lower, upper), _ = self.building(schema)
+                for level, height in ((lower, 0.0), (upper, 3.2)):
+                    matrix = np.identity(4)
+                    matrix[2, 3] = height
+                    run("geometry.edit_object_placement", model, product=level, matrix=matrix)
+                host, _ = self.product(model, body, lower, name="Host")
+                sibling, sibling_rep = self.product(model, body, lower, name="Sibling")
+                projection = relation_type == "IfcRelProjectsElement"
+                feature, feature_rep = self.product(model, body, ifc_class=(
+                    "IfcProjectionElement" if projection else "IfcSurfaceFeature"
+                ))
+                related = {"RelatedFeatureElement": feature} if projection else {"RelatedSurfaceFeatures": [feature]}
+                relation = model.create_entity(relation_type, GlobalId=ifcopenshell.guid.new(),
+                                               RelatingElement=host, **related)
+                frame = get_local_placement(feature.ObjectPlacement)
+                run("geometry.edit_object_placement", model, product=feature, matrix=frame)
+                self.assertEqual(feature.ObjectPlacement.PlacementRelTo, host.ObjectPlacement)
+
+                original = model.to_string()
+                history = tuple(model.history)
+                future = tuple(model.future)
+                with self.assertRaisesRegex(ValueError, "follows its existing host"):
+                    assign_model_storey(model, feature.GlobalId, upper.GlobalId)
+                self.assertEqual(model.to_string(), original)
+                self.assertEqual(tuple(model.history), history)
+                self.assertEqual(tuple(model.future), future)
+
+                feature_floor = assign_model_storey(model, feature.GlobalId, lower.GlobalId)
+                self.assertEqual(feature.ContainedInStructure, ())
+                self.assertIn(model.by_id(feature_floor["floor_layer_id"]), feature_rep.LayerAssignments)
+                sibling_floor = assign_model_storey(model, sibling.GlobalId, lower.GlobalId)
+                self.assertEqual(sibling_floor["floor_layer_id"], feature_floor["floor_layer_id"])
+                before_move = model.to_string()
+                relation_text = relation.to_string()
+                sibling_geometry = sibling.Representation.to_string()
+                sibling_placement = sibling.ObjectPlacement.to_string()
+                assigned = assign_model_storey(model, host.GlobalId, upper.GlobalId)
+                self.assertEqual(feature_rep.LayerAssignments, (model.by_id(assigned["floor_layer_id"]),))
+                self.assertEqual(feature.ObjectPlacement.PlacementRelTo, host.ObjectPlacement)
+                self.assertEqual(feature.ContainedInStructure, ())
+                np.testing.assert_array_equal(get_local_placement(feature.ObjectPlacement), frame)
+                self.assertEqual(relation.to_string(), relation_text)
+                self.assertEqual(sibling.ContainedInStructure[0].RelatingStructure, lower)
+                self.assertEqual(sibling_rep.LayerAssignments, (model.by_id(sibling_floor["floor_layer_id"]),))
+                self.assertEqual(sibling.Representation.to_string(), sibling_geometry)
+                self.assertEqual(sibling.ObjectPlacement.to_string(), sibling_placement)
+                after_move = model.to_string()
+                model.undo()
+                self.assertEqual(model.to_string(), before_move)
+                model.redo()
+                self.assertEqual(model.to_string(), after_move)
+
     def test_selected_model_classification_preserves_native_owners_and_history(self):
         import ifcopenshell
         from ifcopenshell.api import run

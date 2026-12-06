@@ -708,6 +708,23 @@ def _prepare_floor_layer(model, product, storey, previous_storeys):
     return identifier, layer, additions, removals, unresolved
 
 
+def _floor_hosts(product):
+    yield from _feature_hosts(product)
+    for attribute in ("ProjectsElements", "AdheresToElement"):
+        for relation in getattr(product, attribute, ()):
+            yield relation.RelatingElement
+
+
+def _model_floor_storeys(product):
+    pending = [product]
+    visited = set()
+    while pending:
+        path = _containment_path((pending.pop(),)) - visited
+        visited.update(path)
+        pending.extend(host for item in path for host in _floor_hosts(item) if host not in visited)
+    return {item for item in visited if item.is_a("IfcBuildingStorey")}
+
+
 def _floor_dependents(product):
     pending = [product]
     seen = {product}
@@ -718,13 +735,16 @@ def _floor_dependents(product):
         children.extend(child for link in parent.IsNestedBy for child in link.RelatedObjects)
         children.extend(link.RelatedOpeningElement for link in getattr(parent, "HasOpenings", ()))
         children.extend(link.RelatedBuildingElement for link in getattr(parent, "HasFillings", ()))
+        children.extend(link.RelatedFeatureElement for link in getattr(parent, "HasProjections", ()))
+        children.extend(child for link in getattr(parent, "HasSurfaceFeatures", ())
+                        for child in link.RelatedSurfaceFeatures)
         for child in children:
             if child in seen or not child.is_a("IfcProduct"):
                 continue
             seen.add(child)
             owners = [link.RelatingStructure for link in getattr(child, "ContainedInStructure", ())]
             owners.extend(link.RelatingObject for link in (*child.Decomposes, *child.Nests))
-            owners.extend(_feature_hosts(child))
+            owners.extend(_floor_hosts(child))
             if set(owners) == {parent}:
                 pending.append(child)
                 yield child
@@ -746,12 +766,12 @@ def assign_model_storey(model, global_id, storey_global_id):
 
     parents = getattr(product, "Decomposes", ())
     containers = getattr(product, "ContainedInStructure", ())
-    owning = _owning_storeys(product)
+    owning = _model_floor_storeys(product)
     if len(parents) + len(containers) > 1 or len(owning) > 1:
         raise ValueError(f"IFC product {global_id} has ambiguous primary spatial assignment")
     change_storey = owning != {storey}
     if change_storey:
-        if getattr(product, "Nests", ()) or any(_feature_hosts(product)) or (parents and not space):
+        if getattr(product, "Nests", ()) or any(_floor_hosts(product)) or (parents and not space):
             raise ValueError(f"IFC product {global_id} follows its existing host or decomposition")
         destination = ([rel for rel in storey.IsDecomposedBy if rel.is_a("IfcRelAggregates")]
                        if space else storey.ContainsElements)
