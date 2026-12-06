@@ -56,7 +56,7 @@
     },
     "scripts/convert.py": {
       "source": "scripts/convert.py",
-      "sha256": "daf24a0b42e9f74f0120242533a343ec87d88313c7e17fcac669af71051f5fec"
+      "sha256": "9080143400d3ef707e259f37185bdbee1d8214c9db0962c236ce9da13233d418"
     },
     "scripts/ifc_architecture.py": {
       "source": "scripts/ifc_architecture.py",

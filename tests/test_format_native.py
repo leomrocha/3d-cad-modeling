@@ -336,3 +336,15 @@ class CadQueryIFCAdapter(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("No module named CadQuery", log)
         self.assertFalse(self.target.exists())
+
+    def test_generator_exit_is_a_logged_export_failure(self):
+        for value in (0, 7, "generator-private-detail"):
+            with self.subTest(value=value):
+                self.source.write_text(f"raise SystemExit({value!r})\n")
+                result, log = self.export()
+                message = "CadQuery source exited before supplying its model"
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertIn(f"Export failed: {message}", log)
+                self.assertNotIn("generator-private-detail", result.stdout + result.stderr + log)
+                self.assertFalse(self.target.exists())

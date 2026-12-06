@@ -305,7 +305,10 @@ def export_cadquery_ifc(source, target, occurrence, units, tolerance, *,
             import numpy as np
 
             initial = sha(source)
-            model = load_python_model(source)
+            try:
+                model = load_python_model(source)
+            except SystemExit:
+                raise ValueError("CadQuery source exited before supplying its model") from None
             if not isinstance(model, cq.Assembly):
                 raise ValueError("The source must expose its CadQuery Assembly as model")
             matches = [path for path in assembly_paths(model)
