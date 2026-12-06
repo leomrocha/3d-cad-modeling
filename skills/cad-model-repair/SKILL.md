@@ -5,7 +5,7 @@ description: Search objects in an open Blender view layer. Repair model labels, 
 
 # Repair an existing CAD model
 
-Use [Search an open Blender view layer](#search-an-open-blender-view-layer) for a read-only object search.
+Use [Search an open Blender view layer](#search-an-open-blender-view-layer) for a read-only object search. Use [Select a Blender search result](#select-a-blender-search-result) to apply a chosen result in the current editor.
 
 ## Repair workflow
 
@@ -34,6 +34,28 @@ Each result satisfies all supplied clues. If local and linked objects share a ma
 **Properties that require interpretation**
 
 Visible features, shape and rendered colour require separate model interpretation. Search uses the stored fields above.
+
+## Select a Blender search result
+
+1. In Object Mode, refine the search in `bpy.context.view_layer` and use the exact Object reference chosen for selection.
+2. Use Blender's Select Pattern operator when that object is selectable and is the only visible object with that name. If visible local and linked objects share the name, identify the chosen occurrence by its library and collection in Blender's Outliner.
+3. Use a case-sensitive literal pattern with `extend=False` to replace the current selection. The Python example assumes `chosen` is the Object reference from step 1.
+
+```python
+import re
+import bpy
+
+visible_matches = [obj for obj in bpy.context.visible_objects if obj.name == chosen.name]
+if visible_matches != [chosen] or chosen not in bpy.context.selectable_objects:
+    raise ValueError("Selection requires one visible, selectable object with that name")
+pattern = re.sub(r"[\[\*\?]", lambda match: f"[{match[0]}]", chosen.name)
+bpy.ops.object.select_pattern(pattern=pattern, case_sensitive=True, extend=False)
+```
+
+4. Check the selected Object reference in the same view layer. Check the active object separately before an edit that uses it.
+5. To redirect the selection, refine the search and select the new result. In the editor, use Blender's Undo and Redo and check the selected and active objects at each step.
+
+The Blender 5.0.1 background check exercised selection and redirection with unchanged visibility and geometry. Native Undo and Redo restored the selection when the background test added explicit undo entries. Check the editor's automatic history in the editor session.
 
 ## Blender mesh repair
 
