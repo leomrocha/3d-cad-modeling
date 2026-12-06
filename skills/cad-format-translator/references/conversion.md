@@ -272,9 +272,9 @@ model.redo()
 2. In the Python session holding the model, import `assign_model_catalogue_material` from the [architecture helper](../scripts/ifc_architecture.py). Provide the installed `cad-ocs-engineering` and `material-catalogue` scripts directories through `PYTHONPATH`.
 3. Pass the reviewed source ID, release, resource ID, source record ID and revision. A missing revision asks for the exact revision. An empty revision is invalid. The operation adds a new assignment through `IfcRelAssociatesMaterial`.
    1. A direct occurrence assignment takes precedence over its type's material. The operation preserves the type material and its other occurrences.
-   2. Repeating an exact assignment with its catalogue and supplied publication references already present leaves the model and redo history intact.
-   3. An exact reviewed assignment whose material belongs to the selected object alone can gain missing catalogue or publication links as an undoable model edit.
-   4. The operation reports and preserves a shared material with missing source links, a conflicting source reference, a different assignment, or an inherited material on an occurrence with no direct assignment.
+   2. Repeating an exact assignment with its catalogue reference, publication references and structured observations present leaves the model and redo history intact.
+   3. An exact reviewed assignment whose material belongs to the selected object alone can gain missing references and structured observations as an undoable model edit. Existing authored evidence is preserved.
+   4. The operation reports and preserves a shared material with missing evidence, a conflicting reference or observation, a different assignment, or an inherited material on an occurrence with no direct assignment.
 4. Inspect the new material from the selected object's `HasAssociations`. Follow the material's `HasExternalReferences` to the `IfcLibraryReference`, then inspect `ReferencedLibrary` for the catalogue and release. The library reference identifies the source record and publisher resource. Use the material's catalogue identity properties for the exact local reviewed revision. A supplied publication has a separate `IfcDocumentReference`. The catalogue grade retains its source meaning.
 5. Use the same open model for native undo and redo. An assignment joins the caller's transaction when one is open. After undo or redo, read the current assignment by GlobalId. Save the authored model when requested.
 
@@ -284,6 +284,28 @@ from ifc_architecture import assign_model_catalogue_material
 assign_model_catalogue_material(model, selected_global_id, catalogue_directory=catalogue_directory,
                                 source_id=source_id, release=release, resource_id=resource_id,
                                 source_record_id=source_record_id, revision=revision)
+```
+
+## Inspect material source observations in an open IFC model
+
+1. Select the occurrence or type by GlobalId in the edited IFC4 or IFC4X3 model. Use its direct `IfcRelAssociatesMaterial` to identify the material that owns the observations. For inherited material, inspect the assigned type. Keep a direct occurrence override distinct from the type's assignment.
+2. Find `Catalogue source observations` in the assigned `IfcMaterial.HasProperties`. Each `IfcComplexProperty` holds one reviewed observation, with its property name and ID, evidence status, original and normalized value and unit where each was supplied. The property is absent for an omitted field. An empty `IfcText` represents a supplied empty value.
+3. Read each observation's `Condition` entries. The entries belong to that observation and keep repeated condition names separate. An exact ISO measurement date has an `IfcDate` value as well as the original literal. Follow the observation's `HasExternalReferences` to its exact publication locator or catalogue record. Where supplied, the source filename, URL and SHA-256 identify the original dataset. The dataset reference supplements the values in the model.
+4. A numeric source interval such as `280 to 310` has an `IfcPropertyBoundedValue`. Its original unit remains on the observation. Each sourced spectral observation holds its own angular conditions and an `IfcPropertyTableValue` with measured wavelength pairs. `Unavailable wavelengths` records missing coordinates separately. Use the original value and wavelength-axis literals to recover the source precision and order. Standard scalar density and thermal properties remain on their applicable material property groups.
+
+Example for offline inspection in the Python session holding the authored model:
+
+```python
+owner = model.by_guid(selected_global_id)
+assignment, = (link for link in owner.HasAssociations if link.is_a("IfcRelAssociatesMaterial"))
+material = assignment.RelatingMaterial
+source_properties, = (group for group in material.HasProperties if group.Name == "Catalogue source observations")
+for observation in source_properties.Properties:
+    fields = {prop.Name: prop.NominalValue.wrappedValue for prop in observation.HasProperties
+              if prop.is_a("IfcPropertySingleValue")}
+    conditions = [prop for prop in observation.HasProperties if prop.is_a("IfcComplexProperty")]
+    references = [link.RelatingReference for link in observation.HasExternalReferences]
+    print(observation.Name, fields, conditions, references)
 ```
 
 ## Edit membership in an IFC object group

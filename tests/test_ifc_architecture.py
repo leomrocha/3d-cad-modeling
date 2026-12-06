@@ -257,7 +257,7 @@ class IFCArchitectureTests(unittest.TestCase):
                             self.assertEqual(citation.ReferencedDocument.Name, "Reviewed fixture publication")
                             self.assertIsNone(citation.ReferencedDocument.Revision)
                             values = {prop.Name: prop.NominalValue.wrappedValue for group in material.HasProperties
-                                      for prop in group.Properties}
+                                      for prop in group.Properties if prop.is_a("IfcPropertySingleValue")}
                             restored, = read_record_index(destination, source_id=values["source_id"],
                                                           release=entry.ReferencedLibrary.Version,
                                                           resource_id=values["resource_id"],
@@ -266,6 +266,169 @@ class IFCArchitectureTests(unittest.TestCase):
                             self.assertEqual(restored, revisions[revision])
                             self.assertEqual(values["grade"], restored.grade)
                             self.assertEqual(values["MassDensity"], float(restored.values[0].original_value))
+                    logger = json_logger()
+                    validate(reopened, logger, express_rules=True)
+                    self.assertEqual(logger.statements, [])
+
+    def test_model_material_retains_typed_source_observations(self):
+        import ifcopenshell
+        from ifcopenshell.util.element import get_material
+        from ifcopenshell.validate import json_logger, validate
+
+        root = Path(__file__).resolve().parents[1]
+        dependencies = [root / "scripts", root / "skills/material-catalogue/scripts"]
+        with patch.object(sys, "path", [*map(str, dependencies), *sys.path]), TemporaryDirectory() as directory:
+            from material_catalogue import load_catalogue
+            from material_catalogue_download import register_original
+            from material_catalogue_store import review_candidate, stage_manual_candidate
+
+            directory = Path(directory)
+            destination = directory / "catalogue"
+            catalogue = load_catalogue()
+            resource = catalogue.get_resource("002", "soil")
+            identity = {"source_id": "002", "release": resource.release, "resource_id": "soil",
+                        "source_record_id": "Fixture.observations", "revision": 1}
+            original = directory / "Fixture.mo"
+            original.write_text('// Wavelength samples: ["1.20",null,"0.75"]\n', encoding="utf-8")
+            loaded = register_original(source_id="002", resource=resource, release=resource.release,
+                                       destination=destination, file=original)
+            spectrum = original.read_text(encoding="utf-8").split(": ", 1)[1].strip()
+
+            def observation(property_id, original_value, original_unit, row, **fields):
+                defaults = {"property_id": property_id, "property_name": f"Fixture {property_id}",
+                            "original_value": original_value, "original_unit": original_unit,
+                            "evidence_status": "measured", "source_locator": {
+                                "location": row, "publication_title": f"Fixture source: {row}",
+                            }}
+                return {**defaults, **fields}
+
+            values = [
+                observation("density", "2250.0", "kg/m3", "Table A | row=4", normalized_value=2250,
+                            normalized_unit="kg/m³", conditions=[
+                                ["Measurement date", "2025-01-03"], ["Fixture | name=", "A | B=C"],
+                                ["Fixture | name=", "second reported condition"],
+                            ]),
+                observation("density", "2250.0", "kg/m3", "Table B = row | 7", normalized_value=2250,
+                            normalized_unit="kg/m³", conditions=[["Measurement date", "2025-02-14"]]),
+                observation("other", None, None, "Missing", evidence_status="unavailable"),
+                observation("other", "", "", "Empty", evidence_status="unavailable"),
+                observation("operating_interval", "280 to 310", "K", "Temperature endpoints"),
+                observation("brdf_spectral", spectrum, "sr⁻¹", "CSV row 1", evidence_status="measured (partial)",
+                            source_locator={"location": "Fixture source, line 1", "filename": original.name,
+                                            "artifact_sha256": loaded.sha256, "url": resource.url},
+                            conditions=[["Wavelength axis (nm)", "[450,550,650]"], ["theta_in (°)", "25"],
+                                        ["phi_in (°)", "90"], ["theta_out (°)", "35"], ["phi_out (°)", "180"]]),
+            ]
+            source = directory / "observations.json"
+            source.write_text(json.dumps({"identity": identity, "material": "Reviewed fixture", "values": values}),
+                              encoding="utf-8")
+            staged = stage_manual_candidate(destination, identity["source_id"], source, catalogue=catalogue)
+            record, = review_candidate(catalogue, destination, staged.sha256, "Review fixture observations")
+
+            for schema in ("IFC4", "IFC4X3_ADD2"):
+                with self.subTest(schema=schema):
+                    model, body, _, levels, _ = self.building(schema)
+                    product, _ = self.product(model, body, levels[0])
+                    global_id = product.GlobalId
+                    baseline = model.to_string()
+                    material = assign_model_catalogue_material(model, global_id, catalogue_directory=destination,
+                                                               **identity)
+                    model.undo()
+                    self.assertEqual(model.to_string(), baseline)
+                    model.redo()
+                    path = directory / f"authored-observations-{schema}.ifc"
+                    model.write(str(path))
+                    reopened = ifcopenshell.open(str(path))
+                    material = get_material(reopened.by_guid(global_id))
+                    before_repeat = reopened.to_string()
+                    self.assertEqual(assign_model_catalogue_material(reopened, global_id,
+                                                                     catalogue_directory=destination, **identity),
+                                     material)
+                    self.assertEqual(reopened.to_string(), before_repeat)
+                    properties = {group.Name: group.Properties for group in material.HasProperties}
+                    self.assertFalse(any(prop.Name.startswith("SourceEvidence") for group in properties.values()
+                                         for prop in group))
+                    standard_density, = [prop for group in properties.values() for prop in group
+                                         if prop.Name == "MassDensity"]
+                    self.assertEqual(standard_density.NominalValue.wrappedValue, 2250)
+
+                    observations = {item.Name: item for item in properties["Catalogue source observations"]}
+                    self.assertEqual(len(observations), len(record.values))
+                    for index, value in enumerate(record.values, start=1):
+                        item = observations[f"Observation {index}"]
+                        fields = {prop.Name: prop for prop in item.HasProperties}
+                        locator = value.source_locator
+                        expected = {"Property identifier": value.property_id, "Property name": value.property_name,
+                                    "Evidence status": value.evidence_status, "Original value": value.original_value,
+                                    "Original unit": value.original_unit, "Normalized value": value.normalized_value,
+                                    "Normalized unit": value.normalized_unit, "Source location": locator.location,
+                                    "Source filename": locator.filename, "Source SHA-256": locator.artifact_sha256,
+                                    "Publication title": locator.publication_title, "Source URL": locator.url}
+                        for key, literal in expected.items():
+                            if literal is None:
+                                self.assertNotIn(key, fields)
+                            else:
+                                self.assertEqual(fields[key].NominalValue.wrappedValue, literal)
+                        for number, (name, literal) in enumerate(value.conditions, start=1):
+                            condition = {prop.Name: prop.NominalValue for prop in fields[f"Condition {number}"].HasProperties}
+                            self.assertEqual(condition["Name"].wrappedValue, name)
+                            self.assertEqual(condition["Value"].wrappedValue, literal)
+                            if name == "Measurement date":
+                                self.assertTrue(condition["Date"].is_a("IfcDate"))
+                                self.assertEqual(condition["Date"].wrappedValue, literal)
+                        relation, = item.HasExternalReferences
+                        self.assertEqual(relation.RelatedResourceObjects, (item,))
+                        reference = relation.RelatingReference
+                        if locator.publication_title or locator.filename:
+                            self.assertTrue(reference.is_a("IfcDocumentReference"))
+                            self.assertEqual(reference.Identification, locator.location)
+                            self.assertEqual(reference.ReferencedDocument.Location, locator.url)
+                        else:
+                            self.assertTrue(reference.is_a("IfcLibraryReference"))
+                            self.assertEqual(reference.Identification, identity["source_record_id"])
+
+                    interval, = (prop for prop in observations["Observation 5"].HasProperties
+                                 if prop.is_a("IfcPropertyBoundedValue"))
+                    self.assertEqual((interval.LowerBoundValue.wrappedValue, interval.UpperBoundValue.wrappedValue),
+                                     (280.0, 310.0))
+                    self.assertEqual(interval.Unit.Name, "KELVIN")
+                    spectral = {prop.Name: prop for prop in observations["Observation 6"].HasProperties}
+                    pairs = spectral["Measured wavelength pairs"]
+                    self.assertEqual([item.wrappedValue for item in pairs.DefiningValues], [450.0, 650.0])
+                    self.assertEqual([item.wrappedValue for item in pairs.DefinedValues], [1.2, 0.75])
+                    self.assertEqual(pairs.DefiningUnit.Prefix, "NANO")
+                    self.assertEqual(pairs.DefinedUnit.Elements[0].Exponent, -1)
+                    self.assertEqual([item.wrappedValue for item in spectral["Unavailable wavelengths"].ListValues],
+                                     [550.0])
+
+                    first = observations["Observation 1"]
+                    original_relation, = first.HasExternalReferences
+                    original_reference = original_relation.RelatingReference
+                    competing = reopened.create_entity("IfcDocumentReference", Identification="Wrong row",
+                                                       ReferencedDocument=original_reference.ReferencedDocument)
+                    competing_relation = reopened.create_entity("IfcExternalReferenceRelationship",
+                                                               RelatingReference=competing,
+                                                               RelatedResourceObjects=[first])
+                    for has_exact_reference in (True, False):
+                        with self.subTest(has_exact_reference=has_exact_reference):
+                            if not has_exact_reference:
+                                reopened.remove(original_relation)
+                            with_conflict = reopened.to_string()
+                            with self.assertRaisesRegex(ValueError, "competing source reference"):
+                                assign_model_catalogue_material(reopened, global_id,
+                                                                catalogue_directory=destination, **identity)
+                            self.assertEqual(reopened.to_string(), with_conflict)
+                    reopened.remove(competing_relation)
+                    reopened.remove(competing)
+                    unrelated = reopened.create_entity("IfcDocumentReference", Identification="Additional source",
+                                                       Name="Separate publication")
+                    unrelated_relation = reopened.create_entity("IfcExternalReferenceRelationship",
+                                                               RelatingReference=unrelated,
+                                                               RelatedResourceObjects=[first])
+                    assign_model_catalogue_material(reopened, global_id, catalogue_directory=destination, **identity)
+                    self.assertIn(unrelated_relation, first.HasExternalReferences)
+                    self.assertEqual({relation.RelatingReference for relation in first.HasExternalReferences},
+                                     {original_reference, unrelated})
                     logger = json_logger()
                     validate(reopened, logger, express_rules=True)
                     self.assertEqual(logger.statements, [])
