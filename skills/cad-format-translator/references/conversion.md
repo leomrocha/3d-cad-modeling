@@ -88,6 +88,8 @@ Use the native IFC exporter in the selected application. The routes below descri
 
 Autodesk documents its available `File > Export` formats and subscription-dependent availability. The export lists exclude IFC. [Autodesk, Supported file formats](https://help.autodesk.com/cloudhelp/ENU/Fusion-Designs/files/TPD-SUPPORTED-FILE-FORMATS.htm) · [Autodesk, Export designs](https://help.autodesk.com/view/fusion360/ENU/?contextId=TPD-DESIGN-EXPORT)
 
+For transformation data on a Fusion entity, `entity.attributes.add(groupName, name, value)` stores `value` as a string. Pass JSON as serialized text. Keep the existing attribute's exact group and name from the selected model. If needed, inspect the attribute through a configured connection that exposes it. [Autodesk, Fusion Attributes API User Manual](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/Attributes_UM.htm)
+
 ### Blender with Bonsai
 
 1. Use the Bonsai IFC project commands when the model is an IFC project in an existing Bonsai installation. Bonsai 0.9.0post1 documents `File > New IFC Project > New Project Wizard` with IFC2X3, IFC4 and IFC4X3 schema choices. Use `File > Save IFC Project` to write the IFC. Blender's `File > Save` writes the `.blend` scene. [Bonsai, Starting a New IFC Project](https://docs.bonsaibim.org/studio/guides/authoring/starting_new_project.html) · [Blender, Importing and Exporting Files](https://docs.blender.org/manual/en/latest/files/import_export/index.html)
