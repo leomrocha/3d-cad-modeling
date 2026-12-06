@@ -291,6 +291,18 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python "$
 ```
 
 4. **Apply a reference measurement.** On Blender export, pass `--reference 4 6 in` when a 4 BU distance represents 6 inches. On STL import, replace `--stl-unit mm` with `--stl-reference 4 6 in` for the equivalent measurement in STL coordinates. An explicit Blender scale overrides scene metadata. Record the user's choice when they conflict.
+
+### Export a selected Blender mesh to IFC4
+
+1. Use the existing native IFC exporter when available for the source model. For a Blender scene without that route, select one mesh by object name in the active view layer. Supply its existing `navigation_id` if names repeat.
+2. Read the selected object's authored Blender Custom Properties `type`, `level` and `thermal-zone` as text. The export writes them to the IFC object's editable tag property set. It uses the scene's metric or imperial Unit Scale and the evaluated object matrix. The result is a generic IFC building element with mesh faces, object placement and the source tags. Room boundaries and spatial relationships require a source route that provides them.
+3. Use a host Python with IfcOpenShell and the local Blender executable. If the source object carries `CADTOOLS_MATERIAL_V1`, also supply the local catalogue directory and use the same installed catalogue and CAD scripts as the [IFC material assignment route](#assign-a-catalogue-material-to-an-open-ifc-object). The writer retains the recorded catalogue identity and reviewed material values.
+
+```sh
+python3 "$SKILL_ROOT/scripts/blend_exchange.py" --ifc design.blend panel.ifc --object Panel
+```
+
+4. Take the new IFC path, the object GlobalId and the temporary export log from the command. Offer the separate source-to-IFC comparison for the selected mesh, placement, units, tags and saved material reference.
 5. **Check the handoff.** Reopen the derivative, compare the reference feature and world-space bounds in the same physical unit, and record the tolerance and result. A new .blend holds the imported triangle mesh and scene units. STL export writes the selected mesh's evaluated triangles in world placement. Materials, scene hierarchy and editable modifiers stay in the original .blend. For another format or an assembly that needs these properties, qualify the specific reader, writer and receiving software through the capability procedure above.
 
 ## Inspect STEP bodies by occurrence

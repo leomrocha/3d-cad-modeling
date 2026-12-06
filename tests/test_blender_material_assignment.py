@@ -24,6 +24,7 @@ IDENTITY = {
     "source_id": "002", "release": "15.0.0", "resource_id": "soil",
     "source_record_id": "Soil.Concrete", "revision": 1,
 }
+IFC_TAGS = {"type": "panel", "level": "Storey A", "thermal-zone": "Zone A"}
 
 
 def _create_fixture(bpy, path):
@@ -280,6 +281,22 @@ def _fixture_command(argv):
         _check_object_search(bpy, repair_blend)
     elif command == "search-linked":
         _check_linked_object_search(bpy, repair_blend)
+    elif command == "prepare-ifc":
+        from mathutils import Vector
+
+        obj = bpy.context.scene.objects[TARGET]
+        obj.rotation_euler = (0.25, 0.0, 0.45)
+        obj.scale = (-1.25, 2.0, 0.75)
+        for key, value in IFC_TAGS.items():
+            obj[key] = value
+        bpy.context.view_layer.update()
+        bpy.ops.wm.save_as_mainfile(filepath=paths[0])
+        matrix = obj.matrix_world
+        metres = bpy.context.scene.unit_settings.scale_length
+        print(json.dumps({
+            "points": [list((matrix @ Vector(vertex.co)) * metres) for vertex in obj.data.vertices],
+            "origin": list(matrix.translation * metres),
+        }))
     elif command == "move":
         obj = bpy.context.scene.objects[TARGET]
         bpy.data.collections["After"].objects.link(obj)
@@ -377,6 +394,58 @@ class BlenderMaterialAssignment(unittest.TestCase):
 
     def snapshot(self, source, target_name=TARGET):
         return self.run_blender(FIXTURE_SCRIPT, "snapshot", source, target_name)
+
+    def test_blender_ifc_keeps_authored_tags_placement_mesh_and_catalogue(self):
+        try:
+            import ifcopenshell
+            from ifcopenshell.util.placement import get_local_placement
+        except ImportError:
+            self.skipTest("requires the local IfcOpenShell writer")
+        from format_translation.blend_exchange import export_ifc
+        from format_translation.ifc_architecture import read_object_tags
+
+        self.review()
+        self.assign()
+        source = self.directory / "tagged.blend"
+        expected = self.run_blender(FIXTURE_SCRIPT, "prepare-ifc", self.assigned, source)
+        source_hash = self.digest(source)
+        target = self.directory / "selected.ifc"
+        global_id, log = export_ifc(source, target, TARGET, navigation_id="object-1",
+                                    catalogue_directory=self.catalogue_directory)
+        self.addCleanup(log.unlink)
+        model = ifcopenshell.open(str(target))
+        product, = model.by_type("IfcBuildingElementProxy")
+        self.assertEqual((product.GlobalId, product.Name, product.Tag), (global_id, TARGET, "object-1"))
+        self.assertEqual(read_object_tags(model, global_id), IFC_TAGS)
+        self.assertEqual(model.by_type("IfcProject")[0].UnitsInContext.Units[0].Name, "METRE")
+        placement = get_local_placement(product.ObjectPlacement)
+        item, = product.Representation.Representations[0].Items
+        points = item.Coordinates.CoordList
+        for actual, wanted in zip(placement[:3, 3], expected["origin"], strict=True):
+            self.assertAlmostEqual(actual, wanted, places=8)
+        for local, wanted in zip(points, expected["points"], strict=True):
+            for actual, coordinate in zip((placement @ [*local, 1])[:3], wanted, strict=True):
+                self.assertAlmostEqual(actual, coordinate, places=8)
+        material, = [rel.RelatingMaterial for rel in product.HasAssociations if rel.is_a("IfcRelAssociatesMaterial")]
+        self.assertEqual(material.Name, "Concrete")
+        properties = {prop.Name: prop.NominalValue.wrappedValue
+                      for group in material.HasProperties for prop in group.Properties}
+        self.assertIn("Soil.Concrete", properties.values())
+        self.assertEqual(properties["ThermalConductivity"], 1.1)
+        self.assertIn(global_id, log.read_text())
+        self.assertEqual(self.digest(source), source_hash)
+
+    def test_blender_ifc_reports_a_missing_source_tag_without_creating_output(self):
+        from format_translation.blend_exchange import export_ifc
+
+        target = self.directory / "unsupported.ifc"
+        with self.assertRaisesRegex(ValueError, "custom property 'type'") as failure:
+            export_ifc(self.source, target, TARGET)
+        log = Path(str(failure.exception).split("(export log: ")[-1][:-1])
+        self.addCleanup(log.unlink)
+        self.assertIn("Export failed", log.read_text())
+        self.assertFalse(target.exists())
+        self.assertEqual(self.digest(self.source), self.source_hash)
 
     def test_assignment_survives_reopen_and_independent_collection_move(self):
         self.review()
