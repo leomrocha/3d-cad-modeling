@@ -139,7 +139,7 @@ python3 "$SKILL_ROOT/scripts/ifc_architecture.py" building.ifc classified.ifc
 4. To find a room zone by name, use a selector such as `IfcZone, Name="Room A"`. To find it by GlobalId, pass the GlobalId as the selector. Pass that result to the [related-feature command](#find-features-related-to-ifc-rooms-or-zones) or the [rename operation](#rename-an-object-in-an-open-ifc-model).
 5. To find an object group, use the selector in [Edit membership in an IFC object group](#edit-membership-in-an-ifc-object-group). Search for groups and room zones with `--query` alone. Storey and layer searches return products.
 6. To refine a search by assigned IFC type, use `get_type` from `ifcopenshell.util.element` on a matching occurrence in the open model. Read the assigned type's `Name` and `GlobalId` when a type is present. The occurrence class describes the object, for example `IfcWall`. The assigned type is a separate IFC record that can be shared by multiple occurrences.
-7. Use `type="..."` in `--query` or `search(model, query=...)` to match the assigned type's exact name or GlobalId. Use the GlobalId when type names repeat or contain quotation marks. Combine the query with the existing storey and layer filters to narrow the matches.
+7. Use `type="..."` in `--query` or `search(model, query=...)` to compare the supplied value with both the assigned type's name and GlobalId. Combine the query with the existing storey and layer filters. When the request specifies one exact type, keep only the candidates whose assigned type is the selected type in the same model.
 
 Example in the active Python session:
 
@@ -151,8 +151,9 @@ occurrence = model.by_guid(selected_global_id)
 assigned_type = get_type(occurrence)
 if assigned_type is not None:
     print(assigned_type.Name, assigned_type.GlobalId)
-    matches = search(model, query=f'type="{assigned_type.GlobalId}"',
-                     storey=storey_global_id, layer=layer_name)
+    candidates = search(model, query=f'type="{assigned_type.GlobalId}"',
+                        storey=storey_global_id, layer=layer_name)
+    matches = [candidate for candidate in candidates if get_type(candidate) == assigned_type]
 ```
 
 Example on the command line:
