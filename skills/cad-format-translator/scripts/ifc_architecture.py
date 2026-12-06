@@ -346,7 +346,7 @@ def move_object_layer(model, global_id, source_layer_id, destination_layer_id):
     try:
         assign_layer(model, items=list(moving), layer=destination)
         unassign_layer(model, items=list(moving), layer=source)
-    except Exception:
+    except BaseException:
         if owns_transaction:
             model.discard_transaction()
         raise
@@ -441,7 +441,7 @@ def create_default_room_zones(model, room_ids, *, thermal_zone_ids=()):
             zone = create_entity(model, ifc_class="IfcZone", name=name, predefined_type="Thermal zone")
             assign_group(model, products=[room], group=zone)
             created[room] = zone
-    except Exception:
+    except BaseException:
         if owns_transaction:
             model.discard_transaction()
         raise
@@ -594,7 +594,7 @@ def regroup_rooms(model, memberships, *, destination_zone_id=None, name=None):
                     update_owner_history(model, element=recipient)
         for relation, remaining in remaining_members.items():
             _set_group_members(model, relation, remaining)
-    except Exception:
+    except BaseException:
         if owns_transaction:
             model.discard_transaction()
         raise

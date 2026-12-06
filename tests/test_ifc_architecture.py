@@ -1,6 +1,7 @@
 """Verify storey classification using controlled native IFC fixtures."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 import importlib.util
 from io import StringIO
 from pathlib import Path
@@ -1256,6 +1257,89 @@ class IFCArchitectureTests(unittest.TestCase):
                     self.assertEqual(model.to_string(), before)
                     model.redo()
                     self.assertEqual(model.to_string(), previous_edit)
+
+    def assert_interrupted_edit_recovers(self, model, edit, mutation_path, native_mutation):
+        project, = model.by_type("IfcProject")
+        before = model.to_string()
+        model.begin_transaction()
+        project.Name = "Previous edit"
+        model.end_transaction()
+        redo_state = model.to_string()
+        model.undo()
+        redo = list(model.future)
+
+        for caller_owns in (False, True):
+            with self.subTest(caller_owns=caller_owns):
+                if caller_owns:
+                    model.begin_transaction()
+                    project.Name = "Caller edit"
+                transaction = model.transaction
+                before_mutation = model.to_string()
+
+                def interrupt_after_write(*args, **kwargs):
+                    native_mutation(*args, **kwargs)
+                    self.assertNotEqual(model.to_string(), before_mutation)
+                    raise KeyboardInterrupt("Interrupted IFC edit")
+
+                try:
+                    with patch(mutation_path, side_effect=interrupt_after_write):
+                        with self.assertRaisesRegex(KeyboardInterrupt, "Interrupted IFC edit"):
+                            edit()
+                    self.assertIs(model.transaction, transaction)
+                    self.assertEqual(model.future, redo)
+                    self.assertFalse(model.history)
+                    if caller_owns:
+                        self.assertEqual(project.Name, "Caller edit")
+                finally:
+                    if model.transaction is not None:
+                        model.discard_transaction()
+                self.assertEqual(model.to_string(), before)
+
+        model.redo()
+        self.assertEqual(model.to_string(), redo_state)
+        model.undo()
+        edit()
+        after = model.to_string()
+        self.assertNotEqual(after, before)
+        self.assertEqual(len(model.history), 1)
+        model.undo()
+        self.assertEqual(model.to_string(), before)
+        model.redo()
+        self.assertEqual(model.to_string(), after)
+
+    def test_interrupted_layer_move_recovers_native_history(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.api.layer import assign_layer
+
+        model, body, _, _, _ = self.building()
+        wall, first = self.product(model, body)
+        _, second = self.product(model, body)
+        source = run("layer.add_layer", model, name="Source")
+        destination = run("layer.add_layer", model, name="Destination")
+        assign_layer(model, items=[first, second], layer=source)
+        assign_layer(model, items=[second], layer=destination)
+        edit = partial(move_object_layer, model, wall.GlobalId, source.id(), destination.id())
+        self.assert_interrupted_edit_recovers(model, edit, "ifcopenshell.api.layer.assign_layer", assign_layer)
+
+    def test_interrupted_default_zone_creation_recovers_native_history(self):
+        from ifcopenshell.api.group import assign_group
+
+        model, _, _, _, (room, _) = self.building()
+        edit = partial(create_default_room_zones, model, [room.GlobalId])
+        self.assert_interrupted_edit_recovers(model, edit, "ifcopenshell.api.group.assign_group", assign_group)
+
+    def test_interrupted_room_regroup_recovers_native_history(self):
+        from ifcopenshell.api import run
+        from ifcopenshell.api.group import assign_group
+
+        model, _, _, _, (first, second) = self.building()
+        source = run("root.create_entity", model, ifc_class="IfcZone", name="Source zone")
+        destination = run("root.create_entity", model, ifc_class="IfcZone", name="Destination zone")
+        relation = assign_group(model, products=[first], group=source)
+        assign_group(model, products=[second], group=destination)
+        edit = partial(regroup_rooms, model, [(first.GlobalId, relation.GlobalId)],
+                       destination_zone_id=destination.GlobalId)
+        self.assert_interrupted_edit_recovers(model, edit, "ifcopenshell.api.group.assign_group", assign_group)
 
     def test_related_zone_features_keep_room_and_relationship_identity(self):
         import ifcopenshell
