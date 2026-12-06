@@ -177,23 +177,13 @@ def _torus_surface(tokens, Tags, world):
             'major_radius': major, 'minor_radius': minor}
 
 
-def sab_features(data,allow_rigid=False,allow_spheres=False,allow_cones=False,include_loops=False,allow_tori=False,include_edge_curves=False,edge_policy='strict'):
+def sab_features(data,allow_rigid=False,allow_spheres=False,allow_cones=False,include_loops=False,allow_tori=False,include_edge_curves=False,edge_policy='strict',*,require_closed_shell=False):
+    """Read native supports, with optional closed-shell links for geometric reconstruction."""
     if edge_policy not in ('strict','endpoints'):raise ValueError('Unknown boundary policy')
-    from ezdxf.acis.sab import parse_sab,SabDataLoader
+    from ezdxf.acis.sab import SabDataLoader
     from ezdxf.acis.const import Tags
-    if not isinstance(data,(bytes,bytearray)) or not data:
-        raise ValueError('Nonempty native SAB bytes required')
-    b=parse_sab(data)
-    if b.header.version!=700:raise ValueError('This adapter supports observed ACIS700 records')
-    bodies=[e for e in b.entities if e.name=='body']
-    if len(bodies)!=1:raise ValueError('Exactly one body required for component checks')
-    # Traverse the actual body graph. Unreferenced surface records cannot supply
-    # a passing feature. Keep cycles bounded by entity identity.
-    pending=bodies.copy();seen={};refs=lambda e:[t.value for t in e.data if t.tag==Tags.POINTER and t.value.name!='null-ptr']
-    while pending:
-        e=pending.pop()
-        if id(e) in seen:continue
-        seen[id(e)]=e;pending.extend(refs(e))
+    b, seen = _sab_body_graph(data)
+    refs=lambda e:[t.value for t in e.data if t.tag==Tags.POINTER and t.value.name!='null-ptr']
     reachable=list(seen.values())
     world,body_transform=_rigid_world(reachable,Tags,allow_rigid)
     faces=[e for e in reachable if e.name=='face']
@@ -223,6 +213,22 @@ def sab_features(data,allow_rigid=False,allow_spheres=False,allow_cones=False,in
             visited.add(id(current));rows.append(current);current=current.data[next_slot].value
         if circular:raise ValueError('Open native boundary loop')
         return rows
+    if require_closed_shell:
+        body = next(entity for entity in reachable if entity.name == 'body')
+        lump = body.data[1].value
+        if lump.name != 'lump':
+            raise ValueError('The native body needs one complete closed shell')
+        shell = lump.data[2].value
+        if (shell.name != 'shell' or lump.data[3].value is not body
+                or shell.data[5].value is not lump
+                or any(pointer.name != 'null-ptr' for pointer in (
+                    body.data[0].value, body.data[2].value, lump.data[0].value, lump.data[1].value,
+                    shell.data[0].value, shell.data[1].value, shell.data[2].value, shell.data[4].value,
+                ))
+                or set(map(id, linked(shell.data[3].value, 1, 'face'))) != set(map(id, faces))
+                or any(face.data[3].value is not shell or face.data[7].tag != Tags.BOOL_FALSE
+                       or any(face.data[i].value.name != 'null-ptr' for i in (0, 4)) for face in faces)):
+            raise ValueError('The native body needs one complete closed shell')
     surface_feature_by_id={}
     for e in surfaces.values():
         t=e.data
@@ -238,7 +244,7 @@ def sab_features(data,allow_rigid=False,allow_spheres=False,allow_cones=False,in
         else:
             loader=SabDataLoader(t,b.header.version);loader.read_ptr()
             origin=loader.read_vec3();axis=loader.read_vec3();major=loader.read_vec3()
-            ratio=loader.read_double();loader.read_interval();loader.read_interval()
+            ratio=loader.read_double();u_bound=loader.read_interval();v_bound=loader.read_interval()
             sine=loader.read_double();cosine=loader.read_double();native_radius=loader.read_double()
             if not all(math.isfinite(v) for v in [ratio,sine,cosine,native_radius]+list(origin)+list(axis)+list(major)):
                 raise ValueError('Nonfinite native cone/cylinder parameters')
@@ -246,6 +252,12 @@ def sab_features(data,allow_rigid=False,allow_spheres=False,allow_cones=False,in
             radius=math.sqrt(sum(v*v for v in major))
             if radius<=0 or abs(radius-native_radius)>1e-7:raise ValueError('Contradictory native radii')
             record={'origin':world(origin,True),'axis':world(axis),'radius':radius}
+            if require_closed_shell and (ratio != 1 or sine != 0 or cosine != 1
+                    or not math.isinf(u_bound) or not math.isinf(v_bound)
+                    or [token.tag for token in t[10:]] != [Tags.BOOL_FALSE] * 5):
+                raise ValueError('The native cylinder needs an unbounded circular support')
+            if require_closed_shell:
+                record.update(major_axis=world(major), recorded_radius=native_radius)
             if abs(sine)<=1e-9 and abs(cosine-1)<=1e-9:
                 out['cylinders'].append(record);surface_feature_by_id[id(e)]=record
             elif allow_cones:
@@ -321,22 +333,53 @@ def sab_features(data,allow_rigid=False,allow_spheres=False,allow_cones=False,in
                      'shells':sum(e.name=='shell' for e in reachable),'faces':len(faces),
                      'coedges':len(coedges),'reciprocal_closed_partners':closed}
     if body_transform:out['body_transform']=body_transform
-    if include_edge_curves:
+    if include_edge_curves or require_closed_shell:
         # Preserve the face -> loop -> coedge -> edge graph and its analytic
         # boundary curves. This is opt-in because older callers consume the
         # compact loop summaries above. The typed edge layout is accepted only
         # for the observed ACIS700 straight/ellipse records.
         coedge_owner={}
         face_surfaces=[]
+        face_loops = []
+        boundary_edges = set()
         for i,face in enumerate(faces):
             surf=next(e for e in refs(face) if e.name.endswith('-surface'))
             face_surfaces.append(surf)
+            loops = []
             for loop in linked(face.data[2].value,1,'loop'):
-                for coedge in linked(loop.data[2].value,1,'coedge',True):
+                coedges_in_loop = linked(loop.data[2].value,1,'coedge',True)
+                loops.append(coedges_in_loop)
+                if require_closed_shell and (not coedges_in_loop or loop.data[3].value is not face):
+                    raise ValueError('The native face has an unowned boundary loop')
+                for coedge in coedges_in_loop:
                     old=coedge_owner.get(id(coedge))
-                    if old is not None and old!=i:
+                    if old is not None and (old!=i or require_closed_shell):
                         raise ValueError('Coedge belongs to multiple faces')
                     coedge_owner[id(coedge)]=i
+                if require_closed_shell:
+                    directed = []
+                    for current, following in zip(coedges_in_loop, coedges_in_loop[1:] + coedges_in_loop[:1]):
+                        edge = current.data[4].value
+                        sense = current.data[5]
+                        partner = current.data[3].value
+                        if (current.data[6].value is not loop or following.data[2].value is not current
+                                or edge.name != 'edge' or sense.tag not in (Tags.BOOL_FALSE, Tags.BOOL_TRUE)
+                                or edge.data[7].tag != Tags.BOOL_FALSE
+                                or partner.name != 'coedge' or partner.data[5].value == sense.value):
+                            raise ValueError('The native boundary has inconsistent topology or curve sense')
+                        if edge.data[5].value not in (current, partner):
+                            raise ValueError('The native edge has no owning boundary coedge')
+                        boundary_edges.add(id(edge))
+                        vertices = (edge.data[1].value, edge.data[3].value)
+                        directed.append(vertices[::-1] if sense.value else vertices)
+                    if any(end is not following[0] for (_, end), following in zip(directed, directed[1:] + directed[:1])):
+                        raise ValueError('The native boundary has an open vertex chain')
+            if require_closed_shell and not loops:
+                raise ValueError('The native face has no boundary')
+            face_loops.append(loops)
+        if require_closed_shell and (set(coedge_owner) != {id(coedge) for coedge in coedges}
+                or boundary_edges != {id(edge) for edge in reachable if edge.name == 'edge'}):
+            raise ValueError('The native shell has unowned boundary records')
         boundary_faces=[]
         for i,face in enumerate(faces):
             surf=face_surfaces[i]
@@ -351,9 +394,9 @@ def sab_features(data,allow_rigid=False,allow_spheres=False,allow_cones=False,in
             face_row['reversed']=sense.tag==Tags.BOOL_TRUE
             if surf.name=='plane-surface':
                 face_row['outward_normal']=[v*(-1 if face_row['reversed'] else 1) for v in support['normal']]
-            for loop in linked(face.data[2].value,1,'loop'):
+            for loop in face_loops[i]:
                 edge_rows=[]
-                for coedge in linked(loop.data[2].value,1,'coedge',True):
+                for coedge in loop:
                     edge=coedge.data[4].value
                     curves=[e for e in refs(edge) if e.name.endswith('-curve')]
                     if len(curves)!=1:
@@ -394,6 +437,9 @@ def sab_features(data,allow_rigid=False,allow_spheres=False,allow_cones=False,in
                          'endpoints':endpoints,'coedge_sense':coedge.data[5].value,
                          'partner_face_index':partner_index,
                          'partner_surface_type':face_surfaces[partner_index].name}
+                    if require_closed_shell:
+                        row['vertex_ids'] = tuple(map(id, vertices))
+                        row['edge_id'] = id(edge)
                     if curve.name=='straight-curve':
                         expected=[Tags.POINTER,Tags.LOCATION_VEC,Tags.DIRECTION_VEC,
                                   Tags.BOOL_FALSE,Tags.BOOL_FALSE]

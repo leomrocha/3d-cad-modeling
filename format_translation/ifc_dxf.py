@@ -40,6 +40,10 @@ class ExportError(ValueError):
     """The selected DXF solid could not be exported."""
 
 
+class _CurvedBoundary(ExportError):
+    """The planar reader encountered a boundary with analytic curves."""
+
+
 def _linear_determinant(matrix):
     """Use exact arithmetic on the reader's three linear rows."""
     coefficients = [value for row in list(matrix.rows())[:3] for value in row[:3]]
@@ -58,7 +62,7 @@ def _boundary_vertices(loop):
             seen.add(coedge)
             edge = coedge.edge
             if edge.curve.type != "straight-curve":
-                raise ExportError("The ACIS reader needs straight edges on every face boundary")
+                raise _CurvedBoundary("The ACIS reader needs straight edges on every face boundary")
             start = edge.start_vertex.point.location
             end = edge.end_vertex.point.location
             if coedge.sense:
@@ -81,6 +85,8 @@ def _face_boundaries(face):
     from ezdxf.math import Vec2, is_point_in_polygon_2d
     from ezdxf.math.construct3d import PLANE_EPSILON
 
+    if face.surface.type in ("cone-surface", "unsupported-entity"):
+        raise _CurvedBoundary("The ACIS reader needs each face to have a closed planar boundary")
     loops = face.loops()
     if face.surface.type != "plane-surface" or face.double_sided or not face.subshell.is_none or not loops:
         raise ExportError("The ACIS reader needs each face to have a closed planar boundary")
@@ -319,9 +325,39 @@ def _owner_history(model):
                                ChangeAction="ADDED", CreationDate=int(time.time()))
 
 
+def _swept_solid(model, solid):
+    from ifc_dxf_sweep import Circle, recognize
+
+    def profile_curve(ring):
+        if isinstance(ring, Circle):
+            placement = model.create_entity("IfcAxis2Placement2D",
+                                            Location=model.create_entity("IfcCartesianPoint", ring.centre))
+            return model.create_entity("IfcCircle", Position=placement, Radius=ring.radius)
+        vertices = [model.create_entity("IfcCartesianPoint", point) for point in ring]
+        return model.create_entity("IfcPolyline", Points=[*vertices, vertices[0]])
+
+    try:
+        sweep = recognize(solid.sab)
+    except (ArithmeticError, AssertionError, AttributeError, IndexError, struct.error) as error:
+        raise ExportError(f"Incomplete native ACIS sweep: {error}") from error
+    fields = {"ProfileType": "AREA", "OuterCurve": profile_curve(sweep.outer)}
+    if sweep.holes:
+        fields["InnerCurves"] = [profile_curve(ring) for ring in sweep.holes]
+    profile_type = "IfcArbitraryProfileDefWithVoids" if sweep.holes else "IfcArbitraryClosedProfileDef"
+    position = model.create_entity(
+        "IfcAxis2Placement3D", Location=model.create_entity("IfcCartesianPoint", sweep.origin),
+        Axis=model.create_entity("IfcDirection", sweep.direction),
+        RefDirection=model.create_entity("IfcDirection", sweep.reference_direction),
+    )
+    return model.create_entity("IfcExtrudedAreaSolid", SweptArea=model.create_entity(profile_type, **fields),
+                               Position=position, Depth=sweep.depth,
+                               ExtrudedDirection=model.create_entity("IfcDirection", (0.0, 0.0, 1.0)))
+
+
 def _model(schema, doc, solid, reference, record, metres_per_unit, log):
     import ifcopenshell
     from ifcopenshell.guid import new
+    from ezdxf.acis.const import ParsingError
 
     model = ifcopenshell.file(schema=schema)
     roots = {"OwnerHistory": _owner_history(model)} if model.schema == "IFC2X3" else {}
@@ -337,22 +373,31 @@ def _model(schema, doc, solid, reference, record, metres_per_unit, log):
                             "IfcUnitAssignment", Units=[length, *derived]
                         ))
     solids = []
-    for boundaries in _bodies(solid):
-        points = {point: model.create_entity("IfcCartesianPoint", point)
-                  for point in dict.fromkeys(point for rings in boundaries for ring in rings for point in ring)}
-        faces = []
-        for rings in boundaries:
-            bounds = [model.create_entity(
-                "IfcFaceOuterBound" if index == 0 else "IfcFaceBound",
-                Orientation=True, Bound=model.create_entity(
-                    "IfcPolyLoop", Polygon=[points[point] for point in ring]
-                ),
-            ) for index, ring in enumerate(rings)]
-            faces.append(model.create_entity("IfcFace", Bounds=bounds))
-        solids.append(model.create_entity("IfcFacetedBrep", Outer=model.create_entity("IfcClosedShell", CfsFaces=faces)))
+    representation_type = "Brep"
+    try:
+        for boundaries in _bodies(solid):
+            points = {point: model.create_entity("IfcCartesianPoint", point)
+                      for point in dict.fromkeys(point for rings in boundaries for ring in rings for point in ring)}
+            faces = []
+            for rings in boundaries:
+                bounds = [model.create_entity(
+                    "IfcFaceOuterBound" if index == 0 else "IfcFaceBound",
+                    Orientation=True, Bound=model.create_entity(
+                        "IfcPolyLoop", Polygon=[points[point] for point in ring]
+                    ),
+                ) for index, ring in enumerate(rings)]
+                faces.append(model.create_entity("IfcFace", Bounds=bounds))
+            solids.append(model.create_entity("IfcFacetedBrep", Outer=model.create_entity("IfcClosedShell", CfsFaces=faces)))
+    except (_CurvedBoundary, ParsingError):
+        # Older SAB records can also be rejected by the typed reader before
+        # it identifies the curved supports. Reuse the selected in-memory body.
+        if solids or not solid.has_binary_data:
+            raise
+        solids = [_swept_solid(model, solid)]
+        representation_type = "SweptSolid"
     representation = model.create_entity(
         "IfcShapeRepresentation", ContextOfItems=context, RepresentationIdentifier="Body",
-        RepresentationType="Brep", Items=solids,
+        RepresentationType=representation_type, Items=solids,
     )
     # DXF modelspace supplies world coordinates and an object handle, not a building classification.
     handle = solid.dxf.handle

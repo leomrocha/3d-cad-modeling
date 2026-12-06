@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -66,7 +67,7 @@ class DXFIFCExport(unittest.TestCase):
         reviewed, = review_candidate(catalogue, self.catalogue, candidate.sha256, "Check material data")
         self.assertEqual(reviewed.identity.revision, 1)
 
-    def drawing(self, binary=False, drawing_units=4, *, change_body=None, assigned=True):
+    def drawing(self, binary=False, drawing_units=4, *, change_body=None, assigned=True, sab=None):
         import ezdxf
         from ezdxf.acis.dxf import export_dxf, load_dxf
 
@@ -79,6 +80,8 @@ class DXFIFCExport(unittest.TestCase):
                 solid.sab = (FIXTURES / "after-reopen.sab").read_bytes()
             else:
                 solid.sat = (FIXTURES / "before-save.sat").read_text().splitlines()
+        if sab is not None:
+            first.sab = sab
         if change_body is not None:
             bodies = load_dxf(first)
             change_body(bodies[0])
@@ -125,6 +128,109 @@ class DXFIFCExport(unittest.TestCase):
             group, = (item for item in material.HasProperties if item.Name == name)
             properties = group.Properties
         return {item.Name: item.NominalValue for item in properties}
+
+    def altered_sweep(self, *, rotate=False):
+        from ezdxf.acis.const import Tags
+        from ezdxf.acis.sab import NULL_PTR, SabEntity, Token, parse_sab
+        from ezdxf.math import Vec3
+
+        source = (FIXTURES / "native-circular-sweep.sab").read_bytes()
+        graph = parse_sab(source)
+        if not rotate:
+            cylinder = next(row for row in graph.entities if row.name == "cone-surface")
+            cylinder.data[1] = Token(Tags.LOCATION_VEC, Vec3(cylinder.data[1].value) + (1, 0, 0))
+        else:
+            frame = [(1, 0, 0), (0, 0, 1), (0, -1, 0), (100, -25, 17)]
+            transform = SabEntity("transform", data=[
+                *(Token(Tags.DIRECTION_VEC, Vec3(vector)) for vector in frame), Token(Tags.DOUBLE, 1.0),
+            ])
+            transform.attributes = NULL_PTR
+            graph.bodies[0].data[3] = Token(Tags.POINTER, transform)
+            graph.entities.append(transform)
+            # Also exercise a body the typed reader can load before it loses
+            # the first face's unsupported cylindrical surface.
+            shell, = (row for row in graph.entities if row.name == "shell")
+            faces = [row for row in graph.entities if row.name == "face"]
+            curved = next(face for face in faces if face.data[5].value.name == "cone-surface")
+            predecessor = next(face for face in faces if face.data[1].value is curved)
+            predecessor.data[1] = curved.data[1]
+            curved.data[1] = shell.data[3]
+            shell.data[3] = Token(Tags.POINTER, curved)
+            for row in graph.entities:
+                if row.name == "vertex":
+                    row.data.insert(2, Token(Tags.INT, 0))
+                if row.name == "coedge":
+                    row.data.insert(7, Token(Tags.INT, 0))
+        # The provider writes its own end marker and expects Vec3 values.
+        graph.entities = [row for row in graph.entities if row.name != "End-of-ACIS-data"]
+        for row in graph.entities:
+            row.data = [Token(token.tag, Vec3(token.value)) if token.tag in (Tags.LOCATION_VEC, Tags.DIRECTION_VEC)
+                        else token for token in row.data]
+        return graph.dump_sab()
+
+    def test_native_sweep_preserves_exact_circle_profiles_and_world_frame(self):
+        from ifcopenshell.util.unit import calculate_unit_scale
+        from ifcopenshell.validate import json_logger, validate
+
+        native = (FIXTURES / "native-circular-sweep.sab").read_bytes()
+        rotated = self.altered_sweep(rotate=True)
+        for schema, source_data, position, axis in (
+            ("IFC2X3", native, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+            ("IFC4", native, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+            ("IFC4X3_ADD2", rotated, (100.0, -25.0, 17.0), (0.0, -1.0, 0.0)),
+        ):
+            with self.subTest(schema=schema):
+                source, handle, _ = self.drawing(binary=True, sab=source_data)
+                source_digest = hashlib.sha256(source.read_bytes()).digest()
+                target = self.run_export(source, handle, schema)
+                model, product, material = self.reopened(target, handle)
+                logger = json_logger()
+                validate(model, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
+                shape, = product.Representation.Representations
+                self.assertEqual(shape.RepresentationType, "SweptSolid")
+                extrusion, = shape.Items
+                self.assertTrue(extrusion.is_a("IfcExtrudedAreaSolid"))
+                self.assertEqual(extrusion.Depth, 10.0)
+                self.assertEqual(extrusion.ExtrudedDirection.DirectionRatios, (0.0, 0.0, 1.0))
+                self.assertEqual(extrusion.Position.Location.Coordinates, position)
+                self.assertEqual(extrusion.Position.Axis.DirectionRatios, axis)
+                self.assertEqual(extrusion.Position.RefDirection.DirectionRatios, (1.0, 0.0, 0.0))
+                self.assertEqual(calculate_unit_scale(model), 0.001)
+                profile = extrusion.SweptArea
+                outline = [point.Coordinates for point in profile.OuterCurve.Points]
+                self.assertEqual(set(outline), {(0, 0), (0, 33), (0, 40), (48, 0), (60, 0), (60, 40)})
+                slot, = (curve for curve in profile.InnerCurves if curve.is_a("IfcPolyline"))
+                cutout = [point.Coordinates for point in slot.Points]
+                self.assertEqual(set(cutout), {(36, 29), (48, 29), (48, 33), (36, 33)})
+                bores = sorted((curve.Position.Location.Coordinates, curve.Radius)
+                               for curve in profile.InnerCurves if curve.is_a("IfcCircle"))
+                self.assertEqual(bores, [((17.0, 23.0), 6.0), ((47.0, 12.0), 3.0)])
+
+                def signed_area(points):
+                    return sum(x * b - y * a for (x, y), (a, b) in zip(points[:-1], points[1:])) / 2
+
+                self.assertEqual(outline[0], outline[-1])
+                self.assertEqual(cutout[0], cutout[-1])
+                self.assertEqual(signed_area(outline), 2400)
+                self.assertEqual(signed_area(cutout), -48)
+                volume = (signed_area(outline) + signed_area(cutout)
+                          - math.pi * sum(radius * radius for _, radius in bores)) * extrusion.Depth
+                self.assertAlmostEqual(volume, 22106.283305884594)
+                evidence = self.material_properties(model, material, "CADToolsMaterialCatalogue")
+                self.assertEqual({key: evidence[key].wrappedValue for key in self.identity}, self.identity)
+                self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), source_digest)
+                target.unlink()
+                source.unlink()
+
+    def test_native_sweep_rejects_cylinder_disagreeing_with_its_caps(self):
+        source, handle, _ = self.drawing(binary=True, sab=self.altered_sweep())
+        target = self.directory / "result.ifc"
+        with self.assertRaisesRegex(ExportError, "cylinder support disagrees") as failed:
+            export(source, target, handle, catalogue_directory=self.catalogue, schema="IFC4")
+        self.assertFalse(target.exists())
+        log = Path(str(failed.exception).split("Export log: ", 1)[1])
+        self.assertIn("Export failed:", log.read_text())
 
     def drawing_with_opening(self, binary, *, bad_winding=False, bad_cycle=False, width_mm=8.0):
         import ezdxf
