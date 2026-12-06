@@ -324,9 +324,10 @@ def assign_catalogue_material(model, global_id, *, catalogue_directory,
     })
     relations = _material_relations(product)
     if relations:
-        if len(relations) == 1 and _matches_catalogue_material(relations[0].RelatingMaterial, reference):
+        if len(relations) == 1 and _matches_catalogue_material(relations[0].RelatingMaterial, reference, record):
             return relations[0].RelatingMaterial
-        raise ValueError(f"IFC product {global_id} already has a material assignment")
+        raise ValueError(f"IFC product {global_id} already has a material assignment "
+                         "and its data differ from the reviewed catalogue material")
     if not model.history_size:
         raise ValueError("The open IFC model has undo history disabled")
 

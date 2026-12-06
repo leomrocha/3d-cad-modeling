@@ -216,6 +216,61 @@ class DXFIFCExport(unittest.TestCase):
         self.assertEqual(model.to_string(), before)
         self.assertEqual(model.history, [])
 
+    def test_existing_ifc_assignment_rejects_conflicting_persisted_properties(self):
+        import ifcopenshell
+        from ifcopenshell.util.element import get_material
+
+        self.catalogue = self.directory / "precise-catalogue"
+        density = "2250.12345678901234"
+        self.review_fixture(density)
+        model = ifcopenshell.file(schema="IFC4X3_ADD2")
+        global_id = ifcopenshell.guid.new()
+        model.create_entity("IfcWall", GlobalId=global_id, Name="Original wall")
+        assign_catalogue_material(model, global_id, catalogue_directory=self.catalogue, **self.identity)
+        original = self.directory / "reviewed.ifc"
+        model.write(str(original))
+        existing = ifcopenshell.open(str(original))
+        exact = get_material(existing.by_guid(global_id))
+        stored_density = self.material_properties(existing, exact, "Pset_MaterialCommon")
+        self.assertNotEqual(stored_density["MassDensity"].wrappedValue, float(density))
+        rename_object(existing, global_id, "New name")
+        existing.undo()
+        before = existing.to_string()
+        self.assertEqual(assign_catalogue_material(
+            existing, global_id, catalogue_directory=self.catalogue, **self.identity
+        ), exact)
+        self.assertEqual(existing.to_string(), before)
+        self.assertEqual(len(existing.future), 1)
+        for conflict in ("value", "type", "unit", "duplicate"):
+            with self.subTest(conflict=conflict):
+                changed = ifcopenshell.open(str(original))
+                material = get_material(changed.by_guid(global_id))
+                group, = (item for item in material.HasProperties if item.Name == "Pset_MaterialThermal")
+                prop, = (item for item in group.Properties if item.Name == "ThermalConductivity")
+                if conflict == "value":
+                    prop.NominalValue = changed.create_entity("IfcThermalConductivityMeasure", 12.5)
+                elif conflict == "type":
+                    prop.NominalValue = changed.create_entity("IfcReal", 1.25)
+                elif conflict == "unit":
+                    length, = (part.Unit for part in prop.Unit.Elements if part.Unit.UnitType == "LENGTHUNIT")
+                    length.Prefix = "MILLI"
+                else:
+                    group.Properties = (*group.Properties, changed.create_entity(
+                        "IfcPropertySingleValue", Name=prop.Name, NominalValue=prop.NominalValue, Unit=prop.Unit,
+                    ))
+                destination = self.directory / f"conflicting-{conflict}.ifc"
+                changed.write(str(destination))
+                persisted = destination.read_bytes()
+                existing = ifcopenshell.open(str(destination))
+                rename_object(existing, global_id, "New name")
+                existing.undo()
+                before = existing.to_string()
+                with self.assertRaisesRegex(ValueError, "data differ from the reviewed catalogue material"):
+                    assign_catalogue_material(existing, global_id, catalogue_directory=self.catalogue, **self.identity)
+                self.assertEqual(existing.to_string(), before)
+                self.assertEqual(len(existing.future), 1)
+                self.assertEqual(destination.read_bytes(), persisted)
+
     def test_existing_ifc_assignment_discards_its_transaction_on_cancellation(self):
         import ifcopenshell
         from format_translation import ifc_dxf

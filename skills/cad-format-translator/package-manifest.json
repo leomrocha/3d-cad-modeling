@@ -60,11 +60,11 @@
     },
     "scripts/ifc_architecture.py": {
       "source": "scripts/ifc_architecture.py",
-      "sha256": "33e10cbe2cea1a53c49b181c551ab28e6fce4c5842b46a277b67159def13a16c"
+      "sha256": "faa5bfbe8b7fd35a2c621258123d970639beea0c56a5325ef2ad45b0f06aadc3"
     },
     "scripts/ifc_dxf.py": {
       "source": "scripts/ifc_dxf.py",
-      "sha256": "a092faffa3a98b1d5ae683dda3ceb123e5523bed3e2e0c8da3f6108320668251"
+      "sha256": "5a62a6dc65ff667c4414f58957f816236cb20db0c068859afccd4a2672381f80"
     },
     "scripts/ifc_dxf_sweep.py": {
       "source": "scripts/ifc_dxf_sweep.py",

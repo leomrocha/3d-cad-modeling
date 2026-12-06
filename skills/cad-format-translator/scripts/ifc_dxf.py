@@ -17,6 +17,12 @@ _SI_PREFIXES = {
     "Nanometers": "NANO", "Gigameters": "GIGA",
 }
 _CATALOGUE_PROPERTIES = "CADToolsMaterialCatalogue"
+_MATERIAL_BASE_UNITS = (
+    ("MASSUNIT", "KILO", "GRAM"),
+    ("LENGTHUNIT", None, "METRE"),
+    ("TIMEUNIT", None, "SECOND"),
+    ("THERMODYNAMICTEMPERATUREUNIT", None, "KELVIN"),
+)
 _PHYSICAL_PROPERTIES = {
     "thermal_conductivity": (
         "Pset_MaterialThermal", "IfcThermalMaterialProperties", "ThermalConductivity",
@@ -237,36 +243,15 @@ def _property(model, name, kind, value, *, unit=None):
                                NominalValue=model.create_entity(kind, value), Unit=unit)
 
 
-def _matches_catalogue_material(material, reference):
-    if material is None or not material.is_a("IfcMaterial"):
-        return False
-    records = [group for group in material.HasProperties if group.Name == _CATALOGUE_PROPERTIES]
-    if len(records) != 1:
-        return False
-    identity = {}
-    for prop in records[0].Properties:
-        if prop.Name not in reference:
-            continue
-        kind = "IfcInteger" if prop.Name == "revision" else "IfcText"
-        if prop.Name in identity or not prop.is_a("IfcPropertySingleValue"):
-            return False
-        value = prop.NominalValue
-        if value is None or not value.is_a(kind):
-            return False
-        identity[prop.Name] = value.wrappedValue
-    return identity == reference
-
-
-def _catalogue_material(model, reference, record, log=None):
+def _catalogue_property_data(reference, record):
     from material_catalogue_store import _SCALAR
 
-    material = model.create_entity("IfcMaterial", Name=record.material)
-    evidence = [
-        _property(model, key, "IfcInteger" if key == "revision" else "IfcText", value)
+    evidence = {
+        key: ("IfcInteger" if key == "revision" else "IfcText", value)
         for key, value in reference.items()
-    ]
+    }
     if record.grade:
-        evidence.append(_property(model, "grade", "IfcText", record.grade))
+        evidence["grade"] = ("IfcText", record.grade)
     values = {}
     for index, value in enumerate(record.values, start=1):
         locator = value.source_locator
@@ -277,8 +262,7 @@ def _catalogue_material(model, reference, record, log=None):
         parts = [value.property_id, value.evidence_status, original, normalized,
                  locator.publication_title, locator.filename, locator.location, locator.url,
                  locator.artifact_sha256, *(f"{key}={item}" for key, item in value.conditions)]
-        evidence.append(_property(model, f"SourceEvidence{index}", "IfcText",
-                                  " | ".join(part for part in parts if part)))
+        evidence[f"SourceEvidence{index}"] = ("IfcText", " | ".join(part for part in parts if part))
         if value.property_id not in _PHYSICAL_PROPERTIES or value.evidence_status == "unavailable":
             continue
         factors = _PHYSICAL_PROPERTIES[value.property_id][5]
@@ -302,15 +286,89 @@ def _catalogue_material(model, reference, record, log=None):
             continue
         if math.isfinite(number):
             values.setdefault(value.property_id, set()).add(number)
-    _material_properties(model, material, _CATALOGUE_PROPERTIES, evidence)
+    return evidence, values
+
+
+def _matches_material_unit(unit, unit_type, exponents):
+    if unit is None or not unit.is_a("IfcDerivedUnit") or unit.UnitType != unit_type:
+        return False
+    expected = Counter((*base, exponent)
+                       for base, exponent in zip(_MATERIAL_BASE_UNITS, exponents, strict=True) if exponent)
+    elements = unit.Elements or ()
+    actual = Counter((part.Unit.UnitType, part.Unit.Prefix, part.Unit.Name, part.Exponent)
+                     for part in elements if part.Unit is not None and part.Unit.is_a("IfcSIUnit"))
+    return actual == expected and sum(actual.values()) == len(elements)
+
+
+def _matches_material_property(prop, data, schema):
+    import ifcopenshell
+
+    if not prop.is_a("IfcPropertySingleValue"):
+        return False
+    kind, expected, unit_type, exponents = data
+    value = prop.NominalValue
+    if value is None or not value.is_a(kind):
+        return False
+    if unit_type is None:
+        return prop.Unit is None and value.wrappedValue == expected
+    if not _matches_material_unit(prop.Unit, unit_type, exponents):
+        return False
+    if value.wrappedValue == expected:
+        return True
+    # Compare STEP forms at the real measure precision of the native writer.
+    written = ifcopenshell.create_entity(kind, schema, expected)
+    return value.to_string() == written.to_string()
+
+
+def _matches_catalogue_material(material, reference, record):
+    if material is None or not material.is_a("IfcMaterial") or material.Name != record.material:
+        return False
+    schema = material.file.schema_identifier
+    evidence, values = _catalogue_property_data(reference, record)
+    expected = {_CATALOGUE_PROPERTIES: {name: (kind, value, None, ())
+                                       for name, (kind, value) in evidence.items()}}
+    physical_names = {}
+    for key, (group, _, name, kind, unit_type, _, exponents) in _PHYSICAL_PROPERTIES.items():
+        physical_names.setdefault(group, set()).add(name)
+        numbers = values.get(key, ())
+        if len(numbers) == 1:
+            number, = numbers
+            expected.setdefault(group, {})[name] = (kind, number, unit_type, exponents)
+    matched = set()
+    for group in material.HasProperties:
+        if group.Name == _CATALOGUE_PROPERTIES:
+            properties = group.Properties or ()
+        elif group.Name in physical_names:
+            properties = [prop for prop in group.Properties or () if prop.Name in physical_names[group.Name]]
+            if not properties:
+                continue
+        else:
+            continue
+        data = expected.get(group.Name, {})
+        if group.Name in matched or len(properties) != len(data):
+            return False
+        seen = set()
+        for prop in properties:
+            if (prop.Name not in data or prop.Name in seen
+                    or not _matches_material_property(prop, data[prop.Name], schema)):
+                return False
+            seen.add(prop.Name)
+        matched.add(group.Name)
+    return matched == expected.keys()
+
+
+def _catalogue_material(model, reference, record, log=None):
+    material = model.create_entity("IfcMaterial", Name=record.material)
+    evidence, values = _catalogue_property_data(reference, record)
+    _material_properties(model, material, _CATALOGUE_PROPERTIES, [
+        _property(model, name, kind, value) for name, (kind, value) in evidence.items()
+    ])
     groups, legacy, derived = {}, {}, []
     if not values:
         return material, derived
     basis = [
-        model.create_entity("IfcSIUnit", UnitType="MASSUNIT", Prefix="KILO", Name="GRAM"),
-        model.create_entity("IfcSIUnit", UnitType="LENGTHUNIT", Name="METRE"),
-        model.create_entity("IfcSIUnit", UnitType="TIMEUNIT", Name="SECOND"),
-        model.create_entity("IfcSIUnit", UnitType="THERMODYNAMICTEMPERATUREUNIT", Name="KELVIN"),
+        model.create_entity("IfcSIUnit", UnitType=unit_type, Prefix=prefix, Name=name)
+        for unit_type, prefix, name in _MATERIAL_BASE_UNITS
     ]
     for key, numbers in values.items():
         group, old_type, name, measure, unit_type, _, exponents = _PHYSICAL_PROPERTIES[key]
