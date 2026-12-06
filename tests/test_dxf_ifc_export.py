@@ -129,7 +129,7 @@ class DXFIFCExport(unittest.TestCase):
             properties = group.Properties
         return {item.Name: item.NominalValue for item in properties}
 
-    def altered_sweep(self, *, rotate=False):
+    def altered_sweep(self, *, rotate=False, scale=1.0):
         from ezdxf.acis.const import Tags
         from ezdxf.acis.sab import NULL_PTR, SabEntity, Token, parse_sab
         from ezdxf.math import Vec3
@@ -142,7 +142,7 @@ class DXFIFCExport(unittest.TestCase):
         else:
             frame = [(1, 0, 0), (0, 0, 1), (0, -1, 0), (100, -25, 17)]
             transform = SabEntity("transform", data=[
-                *(Token(Tags.DIRECTION_VEC, Vec3(vector)) for vector in frame), Token(Tags.DOUBLE, 1.0),
+                *(Token(Tags.DIRECTION_VEC, Vec3(vector)) for vector in frame), Token(Tags.DOUBLE, scale),
             ])
             transform.attributes = NULL_PTR
             graph.bodies[0].data[3] = Token(Tags.POINTER, transform)
@@ -231,6 +231,17 @@ class DXFIFCExport(unittest.TestCase):
         self.assertFalse(target.exists())
         log = Path(str(failed.exception).split("Export log: ", 1)[1])
         self.assertIn("Export failed:", log.read_text())
+
+    def test_native_sweep_rejects_nan_transform_scale(self):
+        sab = self.altered_sweep(rotate=True, scale=math.nan)
+        source, handle, _ = self.drawing(binary=True, sab=sab)
+        target = self.directory / "result.ifc"
+        message = "Only observed unit-scale native rigid transforms supported"
+        with self.assertRaisesRegex(ExportError, message) as failed:
+            export(source, target, handle, catalogue_directory=self.catalogue, schema="IFC4")
+        self.assertFalse(target.exists())
+        log = Path(str(failed.exception).split("Export log: ", 1)[1])
+        self.assertIn(f"Export failed: {message}", log.read_text())
 
     def drawing_with_opening(self, binary, *, bad_winding=False, bad_cycle=False, width_mm=8.0):
         import ezdxf

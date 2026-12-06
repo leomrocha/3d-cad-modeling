@@ -14,7 +14,9 @@ def _rigid_world(reachable,Tags,allow_rigid):
     matrix=None;translation=None
     if transforms:
         tokens=transforms[0].data
-        if len(tokens)<5 or any(t.tag!=Tags.DIRECTION_VEC for t in tokens[:4]) or tokens[4].tag!=Tags.DOUBLE or abs(tokens[4].value-1)>1e-9:
+        if (len(tokens)<5 or any(t.tag!=Tags.DIRECTION_VEC for t in tokens[:4])
+                or tokens[4].tag!=Tags.DOUBLE or not math.isfinite(tokens[4].value)
+                or abs(tokens[4].value-1)>1e-9):
             raise ValueError('Only observed unit-scale native rigid transforms supported')
         matrix=[list(t.value) for t in tokens[:3]];translation=list(tokens[3].value)
         if not all(math.isfinite(v) for col in matrix+[translation] for v in col):raise ValueError('Nonfinite transform')

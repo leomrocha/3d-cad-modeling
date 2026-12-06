@@ -528,7 +528,7 @@
     },
     "scripts/native_acis.py": {
       "source": "scripts/native_acis.py",
-      "sha256": "dc84f313ddb9e028c5d31e3e009475541f130c1a8b9d18114bf564d729957a17"
+      "sha256": "77e8c00fe50d58135c0fa9c0ca69094bcfce643fb8f1fd76d967673f217ab763"
     },
     "scripts/native_geometry.py": {
       "source": "scripts/native_geometry.py",
