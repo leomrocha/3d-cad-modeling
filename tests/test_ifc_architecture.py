@@ -433,6 +433,30 @@ class IFCArchitectureTests(unittest.TestCase):
                     validate(reopened, logger, express_rules=True)
                     self.assertEqual(logger.statements, [])
 
+                    legacy_owner = reopened.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(),
+                                                          Name="Existing legacy assignment")
+                    legacy_material = assign_catalogue_material(reopened, legacy_owner.GlobalId,
+                                                                catalogue_directory=destination, **identity)
+                    for _ in range(2):
+                        duplicate = reopened.create_entity("IfcDocumentReference",
+                                                           Identification=original_reference.Identification,
+                                                           ReferencedDocument=original_reference.ReferencedDocument)
+                        reopened.create_entity("IfcExternalReferenceRelationship", RelatingReference=duplicate,
+                                               RelatedResourceObjects=[legacy_material])
+                    before_caller_edit = reopened.to_string()
+                    reopened.begin_transaction()
+                    caller_transaction = reopened.transaction
+                    legacy_owner.Name = "Caller owns this edit"
+                    before_assignment = reopened.to_string()
+                    with self.assertRaisesRegex(ValueError, "ambiguous"):
+                        assign_model_catalogue_material(reopened, legacy_owner.GlobalId,
+                                                        catalogue_directory=destination, **identity)
+                    self.assertIs(reopened.transaction, caller_transaction)
+                    self.assertEqual(reopened.to_string(), before_assignment)
+                    reopened.end_transaction()
+                    reopened.undo()
+                    self.assertEqual(reopened.to_string(), before_caller_edit)
+
     def test_native_roundtrip_keeps_geometry_names_materials_and_spatial_links(self):
         import ifcopenshell
         from ifcopenshell.api import run

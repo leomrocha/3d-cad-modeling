@@ -632,7 +632,7 @@ def _missing_model_material_publications(material, record):
     for fields, locations in expected.items():
         identification, _, url = fields
         documents = set()
-        present = set()
+        present = defaultdict(set)
         for citation in citations:
             document = citation.ReferencedDocument
             if document is None:
@@ -642,7 +642,11 @@ def _missing_model_material_publications(material, record):
             current = (document.Identification, document.Name, document.Location)
             if current == fields:
                 documents.add(document)
-                present.add(citation.Identification)
+                location = citation.Identification
+                if location in locations:
+                    present[location].add(citation)
+                    if len(present[location]) > 1:
+                        raise ValueError(f"IFC material has ambiguous publication references at {location!r}")
             elif (document.Identification == identification or (url and document.Location == url)) and (
                 citation.Identification in locations and citation.Identification not in expected.get(current, ())
             ):
