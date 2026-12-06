@@ -6,22 +6,30 @@
 2. Specify receiving units, origin, axes and required information. An assembly may require individual occurrences, names, transforms and analytic faces. A drawing projection needs a view plane, scale and layer policy. IFC needs class, spatial containment, unit, placement and property requirements. A tessellated surface carries different information from an analytic cylinder. Identify permitted losses before choosing an exporter.
 3. Probe optional runtimes without installing them. The planner and source translator require only Python. Source rendering needs OpenSCAD on PATH. CadQuery operations need the caller-selected Python environment with CadQuery. Use an existing project exporter for other Python dialects. Preserve input dependencies, use an owned working directory, stage to a new artifact and keep its check receipt with the job.
 
+## IFC export handoff
+
+1. Use the existing exporter selected for the source model. Follow the controls for the installed release. Identify the documented scope and settings before invoking it.
+2. Give the user the IFC file the exporter wrote. Report any failure using the application's or command's existing diagnostics, including its log when it provides one. The IFC export workflow ends at delivery of that file.
+3. Identify capability limits from the publisher's documented behavior or a retained observation for the selected route. Distinguish a documentation gap from a known limitation. Keep separately requested model edits and verification outside the export procedure.
+
 ## Use any configured MCP server
 
 1. Check the applicable operations in installed FreeCAD, OpenCADStudio and OpenSCAD where possible. For an application unavailable locally, use its official application documentation to implement the workflow and identify the documented capabilities and release. Bind to the connection selected by the user. First reuse the saved local capability inventory for that connection and workflow. Query the connected server only when information needed for the workflow is missing. On the first connection, tell the user before checking which tools and operations the server exposes. When discovery is needed, collect all pages of the current tools/list inventory, relevant schemas, host version and units. Use local workspace labels; keep credentials private. Record official application documentation separately from connected-server findings. Inspect publisher docs and actual tool contracts to map reader, writer, generator or direct conversion semantics. Never infer support from a brand or from suggestive tool names. The [MCP tool specification](https://modelcontextprotocol.io/specification/latest/server/tools) defines discovery.
-2. Immediately after discovery, report the observed tools, supported operations and missing workflow capabilities to the user. Save the sanitized observations in the local job, including partial results identified as incomplete. For a mapped operation in the CAD MCP Translator skill, its existing `translator.py` accepts the client’s complete snapshot JSON on standard input with `--capture-snapshot --snapshot PATH --connection ID` and the selected application, bridge and operation arguments. An existing snapshot at PATH is reused. For newly discovered capabilities use a new snapshot path when the old capture is incomplete. For the format planner, prepare and save its route inventory from the observed tool contracts before invoking a conversion. Use the [example inventory](../fixtures/inventory.json) as a schema example. Populate operations with actual representation identifiers, input argument bindings, format direction, supported properties, documented losses, explicit handoff representation, path visibility and evidence. Use a distinct intermediate identifier for each compatible handle contract. Include document/workspace scope, units, version and settings in the inventory. Set complete only after uninterrupted discovery. An ambiguous capability remains a gap until clarified or tested.
+2. Immediately after discovery, report the observed tools, supported operations and missing workflow capabilities to the user. Save the sanitized observations in the local job. Keep partial results as an incomplete discovery receipt and use complete inventories for planning. For a mapped operation in the CAD MCP Translator skill, its existing `translator.py` accepts the client’s complete snapshot JSON on standard input with `--capture-snapshot --snapshot PATH --connection ID` and the selected application, bridge and operation arguments. An existing snapshot at PATH is reused without reading a new capture. Use a new local snapshot path whenever fresh discovery is required. For the format planner, prepare and save its route inventory from the observed tool contracts before invoking a conversion. Use the [example inventory](../fixtures/inventory.json) as a schema example. Populate operations with actual representation identifiers, input argument bindings, format direction, supported properties, documented losses, explicit handoff representation, path visibility and evidence. Use a distinct intermediate identifier for each compatible handle contract. Include document/workspace scope, units, version and settings in the inventory. Set complete only after uninterrupted discovery. An ambiguous capability remains a gap until clarified or tested.
 3. Pass the saved route inventory as the first positional argument to the [planner](../scripts/routes.py), followed by the connection, source and target representations. This command uses the bundled example inventory:
 
 ```sh
 python3 "$SKILL_ROOT/scripts/routes.py" "$SKILL_ROOT/fixtures/inventory.json" --connection workshop-fixture --source step-solid --target stl-mesh --require mm
 ```
 
-4. Compare all candidate routes and expected losses. For direct conversion, bind source and output to exact schema fields. For import/export, use an owned scratch document, take the actual handle from import, pass it to the selected writer, and verify each tool result. Require an accessible output and independent readback. For generator tools, record text/asset delivery, runtime and parameters. Any cloud upload requires explicit permission. After an uncertain write inspect actual state before taking another action; preserve user documents during cleanup.
-5. Store the inventory, plan binding, chosen steps, resolved arguments, artifact hashes and verification receipt together in the caller's job. Repeat the planner with --previous and the stored binding before reuse. A matching binding permits reusing the candidate mapping. Only the matching directional fixture results establish verified behavior.
+4. Compare all candidate routes and expected losses. For direct conversion, bind source and output to exact schema fields. For import/export, use an owned scratch document, take the actual handle from import, pass it to the selected writer, and read the result reported by each tool. For IFC export, apply the [IFC export handoff](#ifc-export-handoff). For other conversions, require an accessible output and independent readback. For generator tools, record text/asset delivery, runtime and parameters. Any cloud upload requires explicit permission. After an uncertain write inspect actual state before taking another action; preserve user documents during cleanup.
+5. Store the inventory, plan binding, chosen steps and resolved arguments in the caller's job. Retain the exporter-reported result for IFC export. For other conversions, also retain artifact hashes and the verification receipt. Repeat the planner with --previous and the stored binding before reuse. A matching binding permits reusing the candidate mapping. Only the matching directional fixture results establish verified behavior.
 
 ## Bundled conversions
 
-Use the [conversion command](../scripts/convert.py) in a runtime with the required optional dependency. Every command requires a new output filename. Its JSON result contains primary input and output hashes. Redirect the result to a new receipt path. Pass --dependency PATH for each reviewed include, sibling module or data file to pin its bytes before and after conversion. Supplement that receipt with the project dependency map, host settings and feature checks specific to the job.
+Use the [conversion command](../scripts/convert.py) in a runtime with the required optional dependency. Each command requires a new output filename. For `scad-ifc`, `python-ifc` and `fusion-ifc`, follow the [IFC export handoff](#ifc-export-handoff). These commands report the object GlobalId and the temporary log path.
+
+For the non-IFC commands below, the JSON result contains primary input and output hashes. Redirect the result to a new receipt path. Pass `--dependency PATH` for each reviewed include, sibling module or data file to pin its bytes before and after conversion. Supplement that receipt with the project dependency map, host settings and feature checks specific to the job.
 
 ```sh
 python3 "$SKILL_ROOT/scripts/convert.py" scad-stl "$SKILL_ROOT/fixtures/plate.scad" plate.stl --trusted-source
@@ -34,13 +42,13 @@ python3 "$SKILL_ROOT/scripts/convert.py" step-stl plate.step exchange.stl
 2. **SCAD → editable CadQuery Python.** The [source translator](../scripts/scad_source.py) supports top-level scalar assignments and references, signed numeric literals, origin-based cubes, fixed-facet cylinders with named h/d, translation, difference and linear extrusion of an origin-based square. Use positive dimensions and a single resulting shape. Modules, loops, arbitrary expressions and unsupported statements produce a source-line diagnostic. The default emits a polygonal cylinder at the explicit facet count. Opt in to --analytic-cylinders to replace that polygon by a circular surface with the same nominal diameter. Record this geometry change. Change a named parameter in both programs and compare independently reopened results.
 3. **Trusted Python → STEP.** The example generator exposes a CadQuery Shape, Workplane or Assembly named model. Run it with its required modules and inputs available to the selected interpreter. The helper writes a shape and compares solid count, cylinder radii, bounds and volume after STEP import. For an Assembly, the helper uses the assembly writer and compares the reopened tree, labels, local transforms and geometry at each path. Colors, materials and constraints require separate checks. [CadQuery exchange](https://cadquery.readthedocs.io/en/latest/importexport.html).
 4. **STEP solid → STL.** CadQuery imports and triangulates the input. Read back ASCII STL as closed triangles and compare signed volume to the input using a 1% screening threshold. STL units follow the documented millimetre convention. Assemblies with touching surfaces and non-closed outputs need a different qualified route. Functional tolerances must come from the job.
-5. **IFC and other formats.** Use capability discovery. IFC authoring requires semantic inputs even when an existing solid supplies shape. Inspect project, classification, placement and geometry after reopening. [IfcOpenShell geometry creation](https://docs.ifcopenshell.org/ifcopenshell-python/geometry_creation.html).
+5. **IFC and other formats.** Use capability discovery and the [IFC export handoff](#ifc-export-handoff) for an export request. IFC model authoring requires semantic inputs even when an existing solid supplies shape. Inspect project, classification, placement and geometry in the authored model when requested. [IfcOpenShell geometry creation](https://docs.ifcopenshell.org/ifcopenshell-python/geometry_creation.html).
 
 ## Export one placed OpenSCAD object to IFC4
 
 1. Select one reviewed `.scad` source that defines the named object in its local frame. Use a host Python with IfcOpenShell and NumPy and the local OpenSCAD executable.
 2. Select the object's exact saved ID in a `spatial_positions.py` output record. Its declared unit applies to both the source coordinates and the placement translation. Supply the object's authored name and three tags from the job record or model author. The exporter places the rendered mesh using the saved world matrix, retains the position ID as the IFC occurrence identifier and writes the tags as editable IFC properties.
-3. Use a new destination. The result is one generic IFC building element with the rendered mesh and supplied metadata. This route carries geometry and placement for one object. Room boundaries, storey and zone relationships, and catalogue assignments require source routes that supply those records.
+3. Use a new destination. The result is one generic IFC building element with the rendered mesh and supplied metadata. This route carries geometry and placement for one object. The existing command omits catalogue materials, room boundaries and native storey or zone relationships.
 
 ```sh
 python3 "$SKILL_ROOT/scripts/convert.py" scad-ifc part.scad part.ifc \
@@ -49,7 +57,7 @@ python3 "$SKILL_ROOT/scripts/convert.py" scad-ifc part.scad part.ifc \
   --trusted-source
 ```
 
-Read the temporary export log for the result. For a separate verification, reopen the IFC and compare the selected position, world-space geometry, occurrence ID and tags with the reviewed source and position record.
+Give the user the resulting IFC and report errors from the command's temporary export log. The retained fixture used OpenSCAD 2021.01 to render the selected object.
 
 ## Export one CadQuery assembly occurrence to IFC4
 
@@ -63,11 +71,11 @@ python3 "$SKILL_ROOT/scripts/convert.py" python-ifc building.py panel.ifc \
   --tessellation-tolerance 0.01 --trusted-source
 ```
 
-Use a new destination and read the temporary export log for the result. For a separate verification, reopen the IFC and compare the occurrence path, world placement, mesh and editable tags. This procedure exports one generic IFC building element. Catalogue assignments, room boundaries and native storey or zone relationships require a source route that supplies those records.
+Use a new destination. Give the user the resulting IFC and report errors from the command's temporary export log. This route writes one selected occurrence as a generic IFC building element. The existing command omits catalogue materials, other assembly members, room boundaries and native storey or zone relationships. The retained fixture exercised the command with a CadQuery API double.
 
 ## Export IFC from a CAD application
 
-Use the native IFC exporter in the selected application. The routes below describe publisher documentation for the named releases. Use the export controls available in the installed release.
+Use the native IFC exporter in the selected application and follow the [IFC export handoff](#ifc-export-handoff). The native application instructions below come from publisher documentation for the named releases. The bundled commands indicate observed behavior or behavior established by their implementation.
 
 ### Archicad 28
 
@@ -75,11 +83,15 @@ Use the native IFC exporter in the selected application. The routes below descri
 2. Select IFC2x3 or IFC4 for the receiving application. In the export translator, review the type, geometry, property, data and unit conversion presets. Use `Info` to read conflicts with the selected schema or Model View Definition before saving. [Graphisoft, Translators for Export](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-33.htm)
 3. Use Data Conversion to include Building Material properties or classifications where required. Graphisoft documents that IFC2x3 associates this data with the element and IFC4 associates it with the IFC material. A composite can use `IfcMaterialLayerSet` with extruded geometry or `IfcMaterialList` with boundary representation geometry. For IFC2x3, review the Geometry Conversion option for splitting elements to preserve materials. [Graphisoft, Data Conversion for IFC Export](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-42.htm) · [Graphisoft, IFC Data Types](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-48.htm) · [Graphisoft, Geometry Conversion for IFC Export](https://help.graphisoft.com/AC/28/INT/_AC28_Help/121_IFC/121_IFC-37.htm)
 
+The retained route evidence does not establish exact transfer of the reviewed catalogue revision for the selected translator.
+
 ### Revit 2025
 
 1. Choose `File > Export > IFC`. Set the output path and `Current selected setup`, then choose `Export`. Autodesk's optional Revit IFC app uses this interface and replaces the built-in exporter when installed. Read the schema and view definition in the selected setup. The 2025 exporter help lists IFC2x2, IFC2x3 and IFC4 setups, including IFC4 Reference View and Design Transfer View. [Autodesk, Export a Project to IFC](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-DocumentPresent/files/GUID-14037C31-EBAD-41A8-9099-E6DD65BB626E.htm) · [Autodesk, Revit IFC 2025 exporter help](https://up1.autodesk.com/2025/RVT/ADSKIFCExporterHelp_25_2.htm)
 2. Set phase and export scope. Use the current view option when the deliverable calls for visible elements only. Review linked files, parts, coordinate base and whether walls and columns are split by level. Choose common, Revit or user-defined property sets and parameter mapping as required by the receiving workflow. [Autodesk, Revit IFC 2025 exporter help, Options](https://up1.autodesk.com/2025/RVT/ADSKIFCExporterHelp_25_2.htm)
-3. Read the export log in the target folder beside the IFC. [Autodesk, Export a Project to IFC](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-DocumentPresent/files/GUID-14037C31-EBAD-41A8-9099-E6DD65BB626E.htm)
+3. If export fails, report the application's diagnostic from the export log in the target folder beside the IFC. [Autodesk, Export a Project to IFC](https://help.autodesk.com/cloudhelp/2025/ENU/Revit-DocumentPresent/files/GUID-14037C31-EBAD-41A8-9099-E6DD65BB626E.htm)
+
+The selected setup controls scope and boundary level. The retained route evidence does not establish transfer of the exact catalogue revision or room-zone relationships for every setup.
 
 ### AutoCAD Architecture 2027 and AutoCAD MEP 2025 toolsets
 
@@ -87,16 +99,22 @@ Use the native IFC exporter in the selected application. The routes below descri
 2. Autodesk documents `IFCEXPORT` in the AutoCAD MEP 2025 toolset. Use the export settings available in that toolset. [Autodesk, IFC Workflow Enhancements for AutoCAD Architecture and MEP 2025](https://help.autodesk.com/cloudhelp/2025/ENU/AutoCAD-MEP-WhatsNew/files/GUID-2921E23A-D249-4857-9891-41E0233B5FCF.htm)
 3. Verify the installed toolset and selected schema. Autodesk documents IFC2x3 import and export certification and IFC4_ADD1 import and export support for AutoCAD Architecture 2027. Check the receiving application's view definition requirements before choosing IFC4_ADD1. Autodesk lists Reference View and Design Transfer View as examples of unsupported IFC4_ADD1 model view definitions for its Architecture and MEP toolsets. [Autodesk, About Importing and Exporting IFC Files](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-Architecture/files/GUID-39E247EA-AF9E-4BF4-8821-040A405F3778.htm)
 
+The retained documentation establishes the toolset commands and schema options. Material and room-zone mappings depend on the actual toolset and preset. For base AutoCAD, the existing [assigned DXF solid route](#export-an-assigned-dxf-solid-to-ifc) applies to eligible DXF input.
+
 ### SketchUp 2026
 
 1. Choose `File > Export > 3D Model`. Set the file type to `IFC File (*.ifc)` and open `Options`. Choose IFC2x3 or IFC4 and set the spatial hierarchy, hidden geometry, selection scope and `Tessellation` or `Body` geometry. Choose `Export`. [SketchUp Help, Exporting an IFC File](https://help.sketchup.com/en/importing-and-exporting-ifc-files)
 2. Verify that the source uses the required IFC classifications. SketchUp documents that most IFC class attributes are exported and that some entities may be omitted. On SketchUp 2025 and earlier, IFC2x3 export is Windows-only and IFC4 is the macOS export option. [SketchUp Help, Importing and Exporting IFC Files](https://help.sketchup.com/en/importing-and-exporting-ifc-files)
+
+The retained documentation describes scope and classifications. It does not establish the exact catalogue revision, room relationships or construction layers in the output for a selected model.
 
 ### FreeCAD BIM and Arch
 
 1. Select the objects to export. The BIM and Arch IFC export includes descendants of the selected objects. Choose `File > Export` and select `Industry Foundation Classes`. [FreeCAD, BIM modeling manual](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Manual_BIM_modeling.md)
 2. Check the installed IfcOpenShell build and IFC export preference. FreeCAD documents IFC2x3 or IFC4 depending on the build. Its Arch IFC page says IfcOpenShell 0.6 or later uses the IFC version in Arch preferences. The FreeCAD 1.0 preferences documentation places NativeIFC options under BIM preferences. [FreeCAD, Arch IFC](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Arch_IFC.md) · [FreeCAD, Import and Export Preferences](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Import_Export_Preferences.md)
 3. Review the objects' `IFC Type` and IFC properties before export. FreeCAD documents export of IFC properties and the use of `IfcBuildingElementProxy` for non-Arch objects. [FreeCAD, Arch IFC](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/Arch_IFC.md)
+
+The retained local launch did not reach a source document. The instructions above come from FreeCAD's documentation and installed exporter registration. Persistence of a specific authored material or reference in that local build remains unobserved.
 
 ### Autodesk Fusion
 
@@ -140,16 +158,22 @@ def run(context):
         app.log(str(error))
 ```
 
+The route writes one proxy mesh and can use a reviewed material assignment supplied in its source metadata. The retained code and API-double evidence establishes this route's call and file handling. An actual Fusion session was not part of that evidence.
+
 ### Blender with Bonsai
 
 1. Use the Bonsai IFC project commands when the model is an IFC project in an existing Bonsai installation. Bonsai 0.9.0post1 documents `File > New IFC Project > New Project Wizard` with IFC2X3, IFC4 and IFC4X3 schema choices. Use `File > Save IFC Project` to write the IFC. Blender's `File > Save` writes the `.blend` scene. [Bonsai, Starting a New IFC Project](https://docs.bonsaibim.org/studio/guides/authoring/starting_new_project.html) · [Blender, Importing and Exporting Files](https://docs.blender.org/manual/en/latest/files/import_export/index.html)
 2. Review the IFC material assigned to the selected object. The Bonsai material guide describes single materials, material layer sets with individual thicknesses and IFC4 material properties. Keep render textures in the `.blend` scene. [Bonsai, Material Assignment](https://docs.bonsaibim.org/guides/authoring/advanced_modeling/material_assignment.html)
 
-### Check an export
+The retained Bonsai documentation establishes the save action and material controls. Exact catalogue provenance and construction usage depend on the authored IFC project.
 
-1. During export, use the checks available in the selected exporter. Write a temporary log with the source model, application and release, export settings and scope, output path and result. Include the relevant exporter message when an export fails and show that message to the user.
-2. Offer a separate source-to-IFC comparison and run it only with the user's agreement. Use an existing source model with known object identities, assigned material and catalogue reference. Read the output IFC and compare the object identity, units, placement, material assignment, catalogue reference and supported physical property values and units with the source.
-3. For a source with construction layers, compare their order, individual thicknesses and reference side. Report the exact data preserved in the resulting IFC for the selected application, exporter settings and schema.
+### Existing IFC model
+
+Use the selected IFC application's existing save operation for an authored IFC project. Its model edition and existing records govern the result. For a separately requested modelling operation, use [the open IFC model procedure](#review-and-revise-an-ifc-building-classification).
+
+### OpenCADStudio
+
+Use the existing CAD assignment and save procedures for the selected DWG or DXF object. The retained OpenCADStudio 2026.42 source-model check observed the same catalogue reference after save, reopen and a layer move. For eligible assigned modelspace DXF solid input, follow [the existing DXF export route](#export-an-assigned-dxf-solid-to-ifc). The native DWG save and the DXF-to-IFC command are separate operations. Treat the connected tool inventory as capability evidence for the selected connection and operation.
 
 ## Export an assigned DXF solid to IFC
 
@@ -166,7 +190,7 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
   --handle 32 --catalogue-directory "$CATALOGUE_DIRECTORY" --schema IFC4X3_ADD2
 ```
 
-5. Use the temporary log for the result or exporter error. If the user requests independent verification, reopen the IFC with the selected reader and compare the handle, world-space geometry, length unit, material identity and supported properties with the source. Keep that comparison separate from export.
+5. Give the user the resulting IFC and report errors from the command's temporary export log.
 
 ## Review and revise an IFC building classification
 
@@ -428,7 +452,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python "$
 python3 "$SKILL_ROOT/scripts/blend_exchange.py" --ifc design.blend panel.ifc --object Panel
 ```
 
-4. Take the new IFC path, the object GlobalId and the temporary export log from the command. Offer the separate source-to-IFC comparison for the selected mesh, placement, units, tags and saved material reference.
+4. Give the user the IFC written by the command. Use the reported object GlobalId and temporary log when describing its result. The retained Blender 5.0.1 fixture covers one selected mesh and its supplied material metadata.
 
 ## Inspect STEP bodies by occurrence
 

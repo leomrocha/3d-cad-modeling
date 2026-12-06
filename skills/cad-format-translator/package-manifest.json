@@ -8,7 +8,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "fa00cd5b22cb0d6e90fe25515bac0fbd9fe23ffcc2b050640fbec2955ed9f1b3"
+      "sha256": "98bf41f37d224edb23c90a069eda582aa5b7d775eeb9b3969c9600fc7baae554"
     },
     "fixtures/inventory.json": {
       "source": "fixtures/inventory.json",
@@ -20,7 +20,7 @@
     },
     "references/conversion.md": {
       "source": "references/conversion.md",
-      "sha256": "4098f46bab67d25baa29917f55f710bf5453e0eee8cb66553665df23728e1be8"
+      "sha256": "22ac05f95a915a2d40ec2aaf4a5f92dbd029f42b1029791c250c3c09259b2def"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
