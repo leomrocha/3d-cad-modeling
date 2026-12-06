@@ -83,8 +83,9 @@ description: Find material data sources for CAD materials by material, grade or 
 ## Use a reviewed record for IFC assignment
 
 1. In the job's local catalogue, open the selected entry with `inspect-values --destination DIRECTORY --source SOURCE_ID --resource RESOURCE_ID --release RELEASE --record ENTRY_ID --revision REVISION`. Use the five selectors from that reviewed entry.
-2. Use the `cad-format-translator` procedure **Assign a catalogue material to an open IFC object** to identify an eligible unassigned object by GlobalId in the open IFC4 or IFC4X3 model. Pass the same catalogue directory and selectors to assign the reviewed material. An existing different, inherited or layered material assignment stays in place.
-3. Use the same GlobalId in **Review and revise an IFC building classification** in `cad-format-translator`. For a requested saved-file check, find that GlobalId in the reopened IFC and compare the occurrence's catalogue name, release and entry ID with the reviewed entry.
+2. Use the `cad-format-translator` procedure **Assign a catalogue material to an open IFC object** to select the occurrence or the intended shared element type by GlobalId in the open IFC4 or IFC4X3 model. Pass the catalogue directory and all five identity selectors. Existing different assignments and inherited materials remain in place. A type assignment preserves existing direct occurrence assignments. A verified legacy assignment can acquire its missing source reference when its material belongs to the selected object alone. A shared legacy material with a missing reference is reported for review.
+3. Inspect the assigned material's `IfcLibraryReference` and its `ReferencedLibrary` for the record, source resource and catalogue release. Use the material's catalogue name, source ID, release, resource ID, source record ID and reviewed revision to open the exact local record. Publication references identify their own source and locator.
+4. Use the same GlobalId when **Review and revise an IFC building classification** in `cad-format-translator`. For a requested authored-model check, reopen the saved model and compare the selected object's material reference with the reviewed entry. A type assignment can be inspected on the type and on an occurrence that inherits it.
 
 ## Select a reviewed record for DXF assignment
 

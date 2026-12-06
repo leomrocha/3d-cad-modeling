@@ -595,6 +595,116 @@ def assign_catalogue_material(model, global_id, *, catalogue_directory,
     return material
 
 
+def _reference_material_source(model, material, reference, record, source, resource):
+    publisher = (model.create_entity("IfcOrganization", Name=source.publisher)
+                 if source.publisher else None)
+    library = model.create_entity("IfcLibraryInformation", Name=source.title,
+                                  Version=reference["release"], Publisher=publisher)
+    entry = model.create_entity("IfcLibraryReference", Identification=reference["source_record_id"],
+                                Name=record.material, Location=resource.url, ReferencedLibrary=library)
+    model.create_entity("IfcExternalReferenceRelationship", RelatingReference=entry,
+                        RelatedResourceObjects=[material])
+
+    documents = {}
+    locators = dict.fromkeys((value.source_locator.publication_title, value.source_locator.url,
+                              value.source_locator.filename, value.source_locator.location)
+                             for value in record.values)
+    for title, url, filename, location in locators:
+        identification = url or filename or title
+        if not identification:
+            continue
+        key = (title, url, filename)
+        if key not in documents:
+            documents[key] = model.create_entity("IfcDocumentInformation", Identification=identification,
+                                                 Name=title or filename or url, Location=url)
+        citation = model.create_entity("IfcDocumentReference", Identification=location,
+                                       ReferencedDocument=documents[key])
+        model.create_entity("IfcExternalReferenceRelationship", RelatingReference=citation,
+                            RelatedResourceObjects=[material])
+
+
+def _has_model_material_source(material, reference, source, resource):
+    matches = []
+    for link in material.HasExternalReferences:
+        entry = link.RelatingReference
+        if not entry.is_a("IfcLibraryReference"):
+            continue
+        library = entry.ReferencedLibrary
+        same_library = library is not None and library.Name == source.title
+        same_resource = entry.Location == resource.url
+        if same_library or same_resource:
+            matches.append(same_library and same_resource and library.Version == reference["release"]
+                           and entry.Identification == reference["source_record_id"])
+    if matches and matches != [True]:
+        raise ValueError("IFC material has a conflicting catalogue source reference")
+    return bool(matches)
+
+
+def assign_model_catalogue_material(model, global_id, *, catalogue_directory,
+                                    source_id, release, resource_id, source_record_id, revision=None):
+    """Assign a reviewed material to an authored occurrence or element type."""
+    from ifcopenshell.guid import new
+    from dxf_material_assignment import _resolve_reviewed_material
+    from material_catalogue import load_catalogue
+
+    if __package__:
+        from .ifc_dxf import _catalogue_material, _matches_catalogue_material
+    else:
+        from ifc_dxf import _catalogue_material, _matches_catalogue_material
+
+    if model.schema == "IFC2X3":
+        raise ValueError("IFC model material authoring requires IFC4 or IFC4X3")
+    if revision is None:
+        raise ValueError("Specify the exact reviewed catalogue revision")
+    product, = _ifc_objects_by_id(model, (global_id,), (
+        "IfcElement", "IfcStructuralMember", "IfcPort", "IfcElementType",
+    ))
+    if product.is_a("IfcFeatureElementSubtraction") or product.is_a("IfcVirtualElement"):
+        raise ValueError(f"{product.is_a()} cannot have an IFC material association")
+    if any(_material_relations(link.RelatingType) for link in getattr(product, "IsTypedBy", ())):
+        raise ValueError(f"IFC product {global_id} inherits a material from its type")
+    reference, record = _resolve_reviewed_material(catalogue_directory, {
+        "source_id": source_id, "release": release, "resource_id": resource_id,
+        "source_record_id": source_record_id, "revision": revision,
+    })
+    catalogue = load_catalogue()
+    source = catalogue.get_source(source_id)
+    resource = catalogue.get_resource(source_id, resource_id)
+    relations = _material_relations(product)
+    material = None
+    if relations:
+        if len(relations) != 1 or not _matches_catalogue_material(relations[0].RelatingMaterial, reference, record):
+            raise ValueError(f"IFC object {global_id} already has a material assignment "
+                             "that differs from the reviewed catalogue material")
+        material = relations[0].RelatingMaterial
+        if _has_model_material_source(material, reference, source, resource):
+            return material
+        if len(relations[0].RelatedObjects) != 1 or any(
+            link != relations[0] and not link.is_a("IfcMaterialProperties")
+            and not link.is_a("IfcExternalReferenceRelationship") for link in model.get_inverse(material)
+        ):
+            raise ValueError(f"IFC object {global_id} shares a material without an exact catalogue source reference")
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        if material is None:
+            material, _ = _catalogue_material(model, reference, record)
+            model.create_entity("IfcRelAssociatesMaterial", GlobalId=new(),
+                                RelatedObjects=[product], RelatingMaterial=material)
+        _reference_material_source(model, material, reference, record, source, resource)
+    except BaseException:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return material
+
+
 def move_object_layer(model, global_id, source_layer_id, destination_layer_id):
     """Move one product's directly assigned occurrence representations between authored layers."""
     from ifcopenshell.api.layer import assign_layer, unassign_layer

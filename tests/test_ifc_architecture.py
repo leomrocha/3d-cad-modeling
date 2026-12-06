@@ -4,13 +4,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 import importlib.util
 from io import StringIO
+import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
-    classify, classify_file, create_default_room_zones, edit_object_group, edit_object_tags, main,
+    assign_catalogue_material, assign_model_catalogue_material, classify, classify_file, create_default_room_zones, edit_object_group, edit_object_tags, main,
     move_object_layer, read_object_classification, read_object_tags, regroup_rooms, related_room_features,
     rename_object, room_zone_memberships, search,
 )
@@ -63,6 +65,169 @@ class IFCArchitectureTests(unittest.TestCase):
         transform[:3, 3] = [4.0, -3.0, 0.25]
         run("geometry.edit_object_placement", model, product=product, matrix=transform)
         return product, representation
+
+    def test_model_material_reference_preserves_scope_and_resolves_exact_reviewed_revision(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.util.element import get_material
+        from ifcopenshell.validate import json_logger, validate
+
+        root = Path(__file__).resolve().parents[1]
+        dependencies = [root / "scripts", root / "skills/material-catalogue/scripts"]
+        with patch.object(sys, "path", [*map(str, dependencies), *sys.path]), TemporaryDirectory() as directory:
+            from material_catalogue import load_catalogue
+            from material_catalogue_store import read_record_index, review_candidate, stage_manual_candidate
+
+            directory = Path(directory)
+            catalogue = load_catalogue()
+            destination = directory / "catalogue"
+            source = catalogue.get_source("002")
+            resource = catalogue.get_resource("002", "soil")
+            identity = {"source_id": "002", "release": "15.0.0", "resource_id": "soil",
+                        "source_record_id": "Soil.Concrete"}
+            manual = directory / "concrete.json"
+            revisions = {}
+            for revision, density in ((1, "2250"), (2, "2260")):
+                manual.write_text(json.dumps({
+                    "identity": {**identity, "revision": 1}, "material": "Concrete", "grade": "Fixture grade",
+                    "values": [{"property_id": "density", "property_name": "Mass density",
+                                "original_value": density, "original_unit": "kg/m3",
+                                "evidence_status": "library-default",
+                                "source_locator": {"location": f"Fixture table, row {revision}",
+                                                   "publication_title": "Reviewed fixture publication"}}],
+                }), encoding="utf-8")
+                staged = stage_manual_candidate(destination, source.id, manual, catalogue=catalogue)
+                reviewed, = review_candidate(catalogue, destination, staged.sha256, "Review fixture material")
+                self.assertEqual(reviewed.identity.revision, revision)
+                revisions[revision] = reviewed
+
+            for schema in ("IFC4", "IFC4X3_ADD2"):
+                with self.subTest(schema=schema):
+                    model, body, _, levels, _ = self.building(schema)
+                    occurrence, _ = self.product(model, body, levels[0])
+                    inherited, _ = self.product(model, body, levels[0])
+                    override, _ = self.product(model, body, levels[0])
+                    wall_type = run("root.create_entity", model, ifc_class="IfcWallType", name="Concrete type")
+                    run("type.assign_type", model, related_objects=[inherited, override], relating_type=wall_type)
+                    authored = run("material.add_material", model, name="Authored finish")
+                    run("material.assign_material", model, products=[override], material=authored)
+                    taxonomy = model.create_entity("IfcClassification", Name="Fixture taxonomy", Edition="2020")
+                    code = model.create_entity("IfcClassificationReference", Identification="F1",
+                                               ReferencedSource=taxonomy)
+                    model.create_entity("IfcExternalReferenceRelationship", RelatingReference=code,
+                                        RelatedResourceObjects=[authored])
+                    assign = partial(assign_model_catalogue_material, model, catalogue_directory=destination,
+                                     **identity)
+                    baseline = model.to_string()
+                    with self.assertRaisesRegex(ValueError, "Specify the exact reviewed catalogue revision"):
+                        assign(occurrence.GlobalId)
+                    with self.assertRaisesRegex(ValueError, "positive reviewed catalogue revision"):
+                        assign(occurrence.GlobalId, revision="")
+                    self.assertEqual(model.to_string(), baseline)
+
+                    legacy_owner, _ = self.product(model, body, levels[0])
+                    legacy_sibling, _ = self.product(model, body, levels[0])
+                    legacy_material = assign_catalogue_material(model, legacy_owner.GlobalId,
+                                                                catalogue_directory=destination,
+                                                                **identity, revision=1)
+                    legacy_rel, = legacy_owner.HasAssociations
+                    legacy_rel.RelatedObjects = [legacy_owner, legacy_sibling]
+                    shared = model.to_string()
+                    with self.assertRaisesRegex(ValueError, "shares a material"):
+                        assign(legacy_owner.GlobalId, revision=1)
+                    self.assertEqual(model.to_string(), shared)
+                    legacy_rel.RelatedObjects = [legacy_owner]
+                    self.assertEqual(legacy_material.HasExternalReferences, ())
+                    unrelated_library = model.create_entity("IfcLibraryInformation", Name="Other catalogue")
+                    unrelated_reference = model.create_entity("IfcLibraryReference", Identification="Soil.Concrete",
+                                                             ReferencedLibrary=unrelated_library)
+                    model.create_entity("IfcExternalReferenceRelationship", RelatingReference=unrelated_reference,
+                                        RelatedResourceObjects=[legacy_material])
+                    unlinked = model.to_string()
+                    self.assertEqual(assign(legacy_owner.GlobalId, revision=1), legacy_material)
+                    model.undo()
+                    self.assertEqual(model.to_string(), unlinked)
+                    model.redo()
+                    selected, = (link.RelatingReference for link in legacy_material.HasExternalReferences
+                                 if link.RelatingReference.is_a("IfcLibraryReference")
+                                 and link.RelatingReference.Location == resource.url)
+                    selected.Identification = "Soil.OtherConcrete"
+                    competing = model.to_string()
+                    with self.assertRaisesRegex(ValueError, "conflicting catalogue source reference"):
+                        assign(legacy_owner.GlobalId, revision=1)
+                    self.assertEqual(model.to_string(), competing)
+                    selected.Identification = identity["source_record_id"]
+                    baseline = model.to_string()
+                    self.assertEqual(assign(legacy_owner.GlobalId, revision=1), get_material(legacy_owner))
+                    self.assertEqual(model.to_string(), baseline)
+
+                    first = assign(occurrence.GlobalId, revision=1)
+                    model.undo()
+                    self.assertEqual(model.to_string(), baseline)
+                    model.redo()
+                    first = get_material(occurrence)
+                    second = assign(wall_type.GlobalId, revision=2)
+                    self.assertEqual(get_material(inherited), second)
+                    self.assertIsNone(get_material(inherited, should_inherit=False))
+                    self.assertEqual(get_material(override), authored)
+                    before_conflict = model.to_string()
+                    self.assertEqual(assign(occurrence.GlobalId, revision=1), first)
+                    with self.assertRaisesRegex(ValueError, "differs from the reviewed catalogue material"):
+                        assign(occurrence.GlobalId, revision=2)
+                    with self.assertRaisesRegex(ValueError, "inherits a material"):
+                        assign(inherited.GlobalId, revision=1)
+                    self.assertEqual(model.to_string(), before_conflict)
+
+                    path = directory / f"authored-material-{schema}.ifc"
+                    model.write(str(path))
+                    reopened = ifcopenshell.open(str(path))
+                    reopened_override = get_material(reopened.by_guid(override.GlobalId))
+                    preserved, = reopened_override.HasExternalReferences
+                    self.assertEqual(preserved.RelatingReference.Identification, "F1")
+                    authored_model_associations = ((legacy_owner, 1, None), (occurrence, 1, None),
+                                                   (wall_type, 2, inherited))
+                    for owner, revision, inheritor in authored_model_associations:
+                        with self.subTest(owner=owner.is_a(), revision=revision):
+                            reopened_owner = reopened.by_guid(owner.GlobalId)
+                            association, = reopened_owner.HasAssociations
+                            self.assertEqual(association.RelatedObjects, (reopened_owner,))
+                            material = association.RelatingMaterial
+                            self.assertEqual(get_material(reopened_owner), material)
+                            if inheritor:
+                                self.assertEqual(get_material(reopened.by_guid(inheritor.GlobalId)), material)
+                            external = {link.RelatingReference.is_a(): link for link in material.HasExternalReferences}
+                            library_link, = (link for link in material.HasExternalReferences
+                                             if link.RelatingReference.is_a("IfcLibraryReference")
+                                             and link.RelatingReference.Location == resource.url)
+                            if owner == legacy_owner:
+                                unrelated, = (link.RelatingReference for link in material.HasExternalReferences
+                                              if link.RelatingReference.is_a("IfcLibraryReference")
+                                              and link.RelatingReference.ReferencedLibrary.Name == "Other catalogue")
+                                self.assertEqual(unrelated.Identification, identity["source_record_id"])
+                            entry = library_link.RelatingReference
+                            self.assertEqual(library_link.RelatedResourceObjects, (material,))
+                            self.assertEqual(entry.Identification, identity["source_record_id"])
+                            self.assertEqual(entry.Location, resource.url)
+                            self.assertEqual(entry.ReferencedLibrary.Name, source.title)
+                            self.assertEqual(entry.ReferencedLibrary.Version, identity["release"])
+                            self.assertEqual(entry.ReferencedLibrary.Publisher.Name, source.publisher)
+                            citation = external["IfcDocumentReference"].RelatingReference
+                            self.assertEqual(citation.Identification, f"Fixture table, row {revision}")
+                            self.assertEqual(citation.ReferencedDocument.Name, "Reviewed fixture publication")
+                            self.assertIsNone(citation.ReferencedDocument.Revision)
+                            values = {prop.Name: prop.NominalValue.wrappedValue for group in material.HasProperties
+                                      for prop in group.Properties}
+                            restored, = read_record_index(destination, source_id=values["source_id"],
+                                                          release=entry.ReferencedLibrary.Version,
+                                                          resource_id=values["resource_id"],
+                                                          record_id=entry.Identification,
+                                                          revision=values["revision"]).records
+                            self.assertEqual(restored, revisions[revision])
+                            self.assertEqual(values["grade"], restored.grade)
+                            self.assertEqual(values["MassDensity"], float(restored.values[0].original_value))
+                    logger = json_logger()
+                    validate(reopened, logger, express_rules=True)
+                    self.assertEqual(logger.statements, [])
 
     def test_native_roundtrip_keeps_geometry_names_materials_and_spatial_links(self):
         import ifcopenshell

@@ -266,21 +266,23 @@ model.redo()
 
 ## Assign a catalogue material to an open IFC object
 
-1. Use [IFC object search](#find-objects-in-an-ifc-model) to select the occurrence by GlobalId. Choose an eligible IFC class for the assignment.
-   1. `IfcElement`, excluding `IfcFeatureElementSubtraction` and `IfcVirtualElement`.
-   2. `IfcStructuralMember`.
-   3. `IfcPort`.
-2. In the Python session holding the open IFC4 or IFC4X3 model, import `assign_catalogue_material` from the [architecture helper](../scripts/ifc_architecture.py). Provide the installed `cad-ocs-engineering` and `material-catalogue` scripts directories through `PYTHONPATH`.
-3. Assign the material using the reviewed catalogue entry's source ID, release, resource ID, source record ID and revision. The operation adds the native material relationship, catalogue identity, source evidence and supported physical property values. Repeating the exact assignment preserves the model and its redo history. An existing different, inherited or layered material assignment stays in place.
-4. Use the same open model for native undo and redo. An assignment joins the caller's transaction when one is open. After undo or redo, read the current material from the object by GlobalId. Save a separate IFC when requested.
-5. IFC2X3 editing needs project unit mapping for implicit material measures and an authoring owner for the new relationship.
+1. Use [IFC object search](#find-objects-in-an-ifc-model) and select the owning object by GlobalId in the open IFC4 or IFC4X3 model. Choose one assignment scope.
+   1. **Occurrence.** Select an `IfcElement`, excluding `IfcFeatureElementSubtraction` and `IfcVirtualElement`, an `IfcStructuralMember` or an `IfcPort`. The selected occurrence owns the assignment.
+   2. **Type.** Select the intended `IfcElementType` when the material should apply to its occurrences. Existing direct occurrence assignments remain on those occurrences.
+2. In the Python session holding the model, import `assign_model_catalogue_material` from the [architecture helper](../scripts/ifc_architecture.py). Provide the installed `cad-ocs-engineering` and `material-catalogue` scripts directories through `PYTHONPATH`.
+3. Pass the reviewed source ID, release, resource ID, source record ID and revision. A missing revision asks for the exact revision. An empty revision is invalid. The operation adds a new assignment through `IfcRelAssociatesMaterial`.
+   1. Repeating an exact assignment with the exact source reference already present leaves the model and redo history intact.
+   2. A verified legacy material used by the selected object alone can gain its missing source reference as an undoable model edit.
+   3. The operation reports and preserves a shared legacy material with a missing source reference, a conflicting source reference, a different assignment or an occurrence's inherited material.
+4. Inspect the new material from the selected object's `HasAssociations`. Follow the material's `HasExternalReferences` to the `IfcLibraryReference`, then inspect `ReferencedLibrary` for the catalogue and release. The library reference identifies the source record and publisher resource. Use the material's catalogue identity properties for the exact local reviewed revision. A supplied publication has a separate `IfcDocumentReference`. The catalogue grade retains its source meaning.
+5. Use the same open model for native undo and redo. An assignment joins the caller's transaction when one is open. After undo or redo, read the current assignment by GlobalId. Save the authored model when requested.
 
 ```python
-from ifc_architecture import assign_catalogue_material
+from ifc_architecture import assign_model_catalogue_material
 
-assign_catalogue_material(model, selected_global_id, catalogue_directory=catalogue_directory,
-                          source_id=source_id, release=release, resource_id=resource_id,
-                          source_record_id=source_record_id, revision=revision)
+assign_model_catalogue_material(model, selected_global_id, catalogue_directory=catalogue_directory,
+                                source_id=source_id, release=release, resource_id=resource_id,
+                                source_record_id=source_record_id, revision=revision)
 ```
 
 ## Edit membership in an IFC object group
