@@ -557,6 +557,14 @@ def _prepare_model_reclassification(model, product, ifc_class):
     assigned_types = {relation.RelatingType.is_a() for relation in product.IsTypedBy}
     if assigned_types.difference(get_applicable_types(ifc_class, model.schema)):
         raise ValueError(f"{ifc_class} cannot retain the selected object's assigned type")
+    if ifc_class == "IfcWallStandardCase":
+        # IFC4 and IFC4X3 HasMaterialLayerSetUsage count direct occurrence associations.
+        layer_usages = sum(
+            relation.RelatingMaterial is not None and relation.RelatingMaterial.is_a("IfcMaterialLayerSetUsage")
+            for relation in _material_relations(product)
+        )
+        if layer_usages != 1:
+            raise ValueError(f"{ifc_class} requires exactly one direct IfcMaterialLayerSetUsage")
 
     attributes = {attribute.name(): attribute for attribute in target.all_attributes()}
     values = {key: value for key, value in product.get_info().items()
