@@ -595,7 +595,7 @@ def assign_catalogue_material(model, global_id, *, catalogue_directory,
     return material
 
 
-def _reference_material_source(model, material, reference, record, source, resource):
+def _reference_material_library(model, material, reference, record, source, resource):
     publisher = (model.create_entity("IfcOrganization", Name=source.publisher)
                  if source.publisher else None)
     library = model.create_entity("IfcLibraryInformation", Name=source.title,
@@ -605,22 +605,57 @@ def _reference_material_source(model, material, reference, record, source, resou
     model.create_entity("IfcExternalReferenceRelationship", RelatingReference=entry,
                         RelatedResourceObjects=[material])
 
-    documents = {}
-    locators = dict.fromkeys((value.source_locator.publication_title, value.source_locator.url,
-                              value.source_locator.filename, value.source_locator.location)
-                             for value in record.values)
-    for title, url, filename, location in locators:
+
+
+def _missing_model_material_publications(material, record):
+    expected = {}
+    for value in record.values:
+        locator = value.source_locator
+        title, url, filename = locator.publication_title, locator.url, locator.filename
         identification = url or filename or title
-        if not identification:
-            continue
-        key = (title, url, filename)
-        if key not in documents:
-            documents[key] = model.create_entity("IfcDocumentInformation", Identification=identification,
-                                                 Name=title or filename or url, Location=url)
-        citation = model.create_entity("IfcDocumentReference", Identification=location,
-                                       ReferencedDocument=documents[key])
-        model.create_entity("IfcExternalReferenceRelationship", RelatingReference=citation,
-                            RelatedResourceObjects=[material])
+        if identification:
+            fields = (identification, title or filename or url, url)
+            expected.setdefault(fields, {})[locator.location] = None
+
+    links = material.HasExternalReferences if material is not None else ()
+    citations = [link.RelatingReference for link in links if link.RelatingReference.is_a("IfcDocumentReference")]
+    missing = []
+    for fields, locations in expected.items():
+        identification, _, url = fields
+        documents = set()
+        present = set()
+        for citation in citations:
+            document = citation.ReferencedDocument
+            if document is None:
+                if url and citation.Location == url and citation.Identification in locations:
+                    raise ValueError(f"IFC material has a conflicting publication reference for {identification!r}")
+                continue
+            current = (document.Identification, document.Name, document.Location)
+            if current == fields:
+                documents.add(document)
+                present.add(citation.Identification)
+            elif (document.Identification == identification or (url and document.Location == url)) and (
+                citation.Identification in locations and citation.Identification not in expected.get(current, ())
+            ):
+                raise ValueError(f"IFC material has a conflicting publication reference for {identification!r}")
+        unlinked = [location for location in locations if location not in present]
+        if unlinked:
+            if len(documents) > 1:
+                raise ValueError(f"IFC material has ambiguous publication documents for {identification!r}")
+            missing.append((fields, next(iter(documents), None), unlinked))
+    return missing
+
+
+def _reference_material_publications(model, material, missing):
+    for (identification, name, url), document, locations in missing:
+        if document is None:
+            document = model.create_entity("IfcDocumentInformation", Identification=identification,
+                                           Name=name, Location=url)
+        for location in locations:
+            citation = model.create_entity("IfcDocumentReference", Identification=location,
+                                           ReferencedDocument=document)
+            model.create_entity("IfcExternalReferenceRelationship", RelatingReference=citation,
+                                RelatedResourceObjects=[material])
 
 
 def _has_model_material_source(material, reference, source, resource):
@@ -661,7 +696,8 @@ def assign_model_catalogue_material(model, global_id, *, catalogue_directory,
     ))
     if product.is_a("IfcFeatureElementSubtraction") or product.is_a("IfcVirtualElement"):
         raise ValueError(f"{product.is_a()} cannot have an IFC material association")
-    if any(_material_relations(link.RelatingType) for link in getattr(product, "IsTypedBy", ())):
+    relations = _material_relations(product)
+    if not relations and any(_material_relations(link.RelatingType) for link in getattr(product, "IsTypedBy", ())):
         raise ValueError(f"IFC product {global_id} inherits a material from its type")
     reference, record = _resolve_reviewed_material(catalogue_directory, {
         "source_id": source_id, "release": release, "resource_id": resource_id,
@@ -670,20 +706,22 @@ def assign_model_catalogue_material(model, global_id, *, catalogue_directory,
     catalogue = load_catalogue()
     source = catalogue.get_source(source_id)
     resource = catalogue.get_resource(source_id, resource_id)
-    relations = _material_relations(product)
     material = None
+    has_library = False
     if relations:
         if len(relations) != 1 or not _matches_catalogue_material(relations[0].RelatingMaterial, reference, record):
             raise ValueError(f"IFC object {global_id} already has a material assignment "
                              "that differs from the reviewed catalogue material")
         material = relations[0].RelatingMaterial
-        if _has_model_material_source(material, reference, source, resource):
-            return material
-        if len(relations[0].RelatedObjects) != 1 or any(
-            link != relations[0] and not link.is_a("IfcMaterialProperties")
-            and not link.is_a("IfcExternalReferenceRelationship") for link in model.get_inverse(material)
-        ):
-            raise ValueError(f"IFC object {global_id} shares a material without an exact catalogue source reference")
+        has_library = _has_model_material_source(material, reference, source, resource)
+    missing_publications = _missing_model_material_publications(material, record)
+    if has_library and not missing_publications:
+        return material
+    if relations and (len(relations[0].RelatedObjects) != 1 or any(
+        link != relations[0] and not link.is_a("IfcMaterialProperties")
+        and not link.is_a("IfcExternalReferenceRelationship") for link in model.get_inverse(material)
+    )):
+        raise ValueError(f"IFC object {global_id} shares a material with missing source references")
     if not model.history_size:
         raise ValueError("The open IFC model has undo history disabled")
 
@@ -695,7 +733,9 @@ def assign_model_catalogue_material(model, global_id, *, catalogue_directory,
             material, _ = _catalogue_material(model, reference, record)
             model.create_entity("IfcRelAssociatesMaterial", GlobalId=new(),
                                 RelatedObjects=[product], RelatingMaterial=material)
-        _reference_material_source(model, material, reference, record, source, resource)
+        if not has_library:
+            _reference_material_library(model, material, reference, record, source, resource)
+        _reference_material_publications(model, material, missing_publications)
     except BaseException:
         if owns_transaction:
             model.discard_transaction()

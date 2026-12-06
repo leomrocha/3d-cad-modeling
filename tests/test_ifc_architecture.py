@@ -107,8 +107,13 @@ class IFCArchitectureTests(unittest.TestCase):
                     occurrence, _ = self.product(model, body, levels[0])
                     inherited, _ = self.product(model, body, levels[0])
                     override, _ = self.product(model, body, levels[0])
+                    reviewed_override, _ = self.product(model, body, levels[0])
                     wall_type = run("root.create_entity", model, ifc_class="IfcWallType", name="Concrete type")
-                    run("type.assign_type", model, related_objects=[inherited, override], relating_type=wall_type)
+                    run("type.assign_type", model, related_objects=[inherited, override, reviewed_override],
+                        relating_type=wall_type)
+                    reviewed_direct = assign_catalogue_material(
+                        model, reviewed_override.GlobalId, catalogue_directory=destination, **identity, revision=1,
+                    )
                     authored = run("material.add_material", model, name="Authored finish")
                     run("material.assign_material", model, products=[override], material=authored)
                     taxonomy = model.create_entity("IfcClassification", Name="Fixture taxonomy", Edition="2020")
@@ -170,7 +175,43 @@ class IFCArchitectureTests(unittest.TestCase):
                     self.assertEqual(get_material(inherited), second)
                     self.assertIsNone(get_material(inherited, should_inherit=False))
                     self.assertEqual(get_material(override), authored)
+                    self.assertEqual(get_material(reviewed_override), reviewed_direct)
+                    self.assertEqual(reviewed_direct.HasExternalReferences, ())
+                    inherited_reference_ids = tuple(ref.id() for ref in second.HasExternalReferences)
+                    self.assertEqual(assign(reviewed_override.GlobalId, revision=1), reviewed_direct)
+                    original_library, = (link for link in reviewed_direct.HasExternalReferences
+                                         if link.RelatingReference.is_a("IfcLibraryReference"))
+                    publication, = (link for link in reviewed_direct.HasExternalReferences
+                                    if link.RelatingReference.is_a("IfcDocumentReference"))
+                    model.remove(publication)
+                    override_relation, = reviewed_override.HasAssociations
+                    override_relation.RelatedObjects = [reviewed_override, legacy_sibling]
+                    shared_partial = model.to_string()
+                    with self.assertRaisesRegex(ValueError, "shares a material"):
+                        assign(reviewed_override.GlobalId, revision=1)
+                    self.assertEqual(model.to_string(), shared_partial)
+                    override_relation.RelatedObjects = [reviewed_override]
+                    partial_model = model.to_string()
+                    self.assertEqual(assign(reviewed_override.GlobalId, revision=1), reviewed_direct)
+                    model.undo()
+                    self.assertEqual(model.to_string(), partial_model)
+                    model.redo()
+                    repaired, = (link for link in reviewed_direct.HasExternalReferences
+                                 if link.RelatingReference.is_a("IfcDocumentReference"))
+                    self.assertIn(original_library, reviewed_direct.HasExternalReferences)
+                    self.assertEqual(repaired.RelatingReference.Identification, "Fixture table, row 1")
+                    publication_document = repaired.RelatingReference.ReferencedDocument
+                    publication_document.Name = "Different authored title"
+                    conflicting_publication = model.to_string()
+                    with self.assertRaisesRegex(ValueError, "conflicting publication reference"):
+                        assign(reviewed_override.GlobalId, revision=1)
+                    self.assertEqual(model.to_string(), conflicting_publication)
+                    publication_document.Name = "Reviewed fixture publication"
+                    self.assertEqual(tuple(ref.id() for ref in second.HasExternalReferences), inherited_reference_ids)
+                    self.assertEqual(get_material(inherited), second)
+                    self.assertEqual(get_material(override), authored)
                     before_conflict = model.to_string()
+                    self.assertEqual(assign(reviewed_override.GlobalId, revision=1), reviewed_direct)
                     self.assertEqual(assign(occurrence.GlobalId, revision=1), first)
                     with self.assertRaisesRegex(ValueError, "differs from the reviewed catalogue material"):
                         assign(occurrence.GlobalId, revision=2)
@@ -185,7 +226,7 @@ class IFCArchitectureTests(unittest.TestCase):
                     preserved, = reopened_override.HasExternalReferences
                     self.assertEqual(preserved.RelatingReference.Identification, "F1")
                     authored_model_associations = ((legacy_owner, 1, None), (occurrence, 1, None),
-                                                   (wall_type, 2, inherited))
+                                                   (reviewed_override, 1, None), (wall_type, 2, inherited))
                     for owner, revision, inheritor in authored_model_associations:
                         with self.subTest(owner=owner.is_a(), revision=revision):
                             reopened_owner = reopened.by_guid(owner.GlobalId)

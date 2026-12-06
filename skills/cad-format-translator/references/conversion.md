@@ -271,9 +271,10 @@ model.redo()
    2. **Type.** Select the intended `IfcElementType` when the material should apply to its occurrences. Existing direct occurrence assignments remain on those occurrences.
 2. In the Python session holding the model, import `assign_model_catalogue_material` from the [architecture helper](../scripts/ifc_architecture.py). Provide the installed `cad-ocs-engineering` and `material-catalogue` scripts directories through `PYTHONPATH`.
 3. Pass the reviewed source ID, release, resource ID, source record ID and revision. A missing revision asks for the exact revision. An empty revision is invalid. The operation adds a new assignment through `IfcRelAssociatesMaterial`.
-   1. Repeating an exact assignment with the exact source reference already present leaves the model and redo history intact.
-   2. A verified legacy material used by the selected object alone can gain its missing source reference as an undoable model edit.
-   3. The operation reports and preserves a shared legacy material with a missing source reference, a conflicting source reference, a different assignment or an occurrence's inherited material.
+   1. A direct occurrence assignment takes precedence over its type's material. The operation preserves the type material and its other occurrences.
+   2. Repeating an exact assignment with its catalogue and supplied publication references already present leaves the model and redo history intact.
+   3. An exact reviewed assignment whose material belongs to the selected object alone can gain missing catalogue or publication links as an undoable model edit.
+   4. The operation reports and preserves a shared material with missing source links, a conflicting source reference, a different assignment, or an inherited material on an occurrence with no direct assignment.
 4. Inspect the new material from the selected object's `HasAssociations`. Follow the material's `HasExternalReferences` to the `IfcLibraryReference`, then inspect `ReferencedLibrary` for the catalogue and release. The library reference identifies the source record and publisher resource. Use the material's catalogue identity properties for the exact local reviewed revision. A supplied publication has a separate `IfcDocumentReference`. The catalogue grade retains its source meaning.
 5. Use the same open model for native undo and redo. An assignment joins the caller's transaction when one is open. After undo or redo, read the current assignment by GlobalId. Save the authored model when requested.
 
