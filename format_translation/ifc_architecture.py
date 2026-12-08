@@ -347,7 +347,7 @@ def _classify(model):
         _fill_name(product)
         identity = _identity(product)
         path = _containment_path((product,))
-        storeys = _owning_storeys(product, path=path)
+        storeys = _model_floor_storeys(product)
         if product.is_a("IfcElement") or product.is_a("IfcSpace"):
             _, issue = _product_thermal_zone(product, path, references, room_zones)
             if issue:

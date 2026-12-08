@@ -235,7 +235,15 @@ class IFCArchitectureTests(unittest.TestCase):
                 self.assertEqual(tuple(model.history), history)
                 self.assertEqual(tuple(model.future), future)
 
+                classify(model)
+                feature_type = "Projection Element" if projection else "Surface Feature"
+                self.assertEqual(feature.Name, f"{feature_type} {feature.GlobalId}")
+                self.assertEqual(host.Name, "Host")
+                self.assertEqual(len(feature_rep.LayerAssignments), 1)
+                floor_layer, = feature_rep.LayerAssignments
+                self.assertEqual(floor_layer.Identifier, f"3dmodeling:ifc-storey:{lower.GlobalId}")
                 feature_floor = assign_model_storey(model, feature.GlobalId, lower.GlobalId)
+                self.assertEqual(feature_floor["floor_layer_id"], floor_layer.id())
                 self.assertEqual(feature.ContainedInStructure, ())
                 self.assertIn(model.by_id(feature_floor["floor_layer_id"]), feature_rep.LayerAssignments)
                 sibling_floor = assign_model_storey(model, sibling.GlobalId, lower.GlobalId)
