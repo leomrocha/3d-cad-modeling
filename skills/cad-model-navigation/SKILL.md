@@ -17,6 +17,8 @@ Use the [operation selection procedure](references/modeling-operation-selection.
 8. Reopen the derivative. Enumerate native objects independently, recover IDs from the file and traverse real parents and layer/group membership. Compare expected and reopened inventories with the [inventory verifier](scripts/verify_navigation.py). Both take the form {"objects":[{"id":"rear-pin","definition":"pin","parent":null,"label":"Rear pin","role":"pivot","layer":"Hardware"}]}. Include required tags, physical_material, display_colour and other fields under identical names on both sides; use consistent units and typed representations. Parent is null for roots. The verifier compares fields and membership; actual select/isolate operations and geometry checks require their own evidence.
 9. Find the occurrence in its authored model using the available native class, name, appearance, shape or metadata fields. Confirm its identity before editing. Select it, isolate its group, inspect its properties, verify an unaffected sibling and restore visibility. Capture full, interface and fixed-camera isolated views. Record any required search or history capability absent from the application. Offer a contribution preview only after local validation.
 
+For native CAD floor creation, occurrence naming and exact reassignment, use the [floor assignment procedure](references/floor-assignment.md).
+
 For nested assemblies, cut joints, catalogue handoffs and recorded layer demonstrations, use the [saved assembly checks](references/assembly-validation.md).
 
 ## Indexed assembly occurrences
