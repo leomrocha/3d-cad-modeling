@@ -18,7 +18,7 @@ from format_translation.ifc_architecture import (
     classify_model_object, create_default_room_zones, edit_model_user_tags, edit_object_group, edit_object_tags, main,
     move_object_layer, read_model_construction, read_model_material_scalars, read_object_classification,
     read_model_zone_assignment, read_object_tags, regroup_model_rooms, regroup_rooms, related_room_features,
-    rename_object, room_zone_memberships, search,
+    rename_object, room_zone_memberships, search, SelectedEditSession,
 )
 
 
@@ -1760,6 +1760,38 @@ end Soil;
                     self.assertEqual(stdout.getvalue().splitlines(),
                                      [f"{wall.GlobalId}\tIfcWall\t'Clipped wall'"])
             self.assertEqual(path.read_bytes(), original)
+
+    def test_selected_history_rollback_branch_and_foreign_transaction(self):
+        from ifcopenshell.guid import new
+
+        model, body, _, (floor, _), _ = self.building()
+        wall, _ = self.product(model, body, floor, name="Panel")
+        wall_id = wall.GlobalId
+        group = model.create_entity("IfcGroup", GlobalId=new())
+        session = SelectedEditSession(model)
+        targets = wall_id, group.GlobalId
+        session.select(targets)
+        initial = model.to_string()
+        with self.assertRaises(ValueError):
+            session.edit(rename_object, "Rejected batch")
+        self.assertEqual(model.to_string(), initial)
+        self.assertEqual(session.selection, targets)
+        session.select([wall_id])
+        session.edit(rename_object, "Edited")
+        self.assertEqual(session.undo(), (wall_id,))
+        session.edit(rename_object, "Panel")  # unchanged name preserves redo
+        session.redo()
+        self.assertEqual(model.by_guid(wall_id).Name, "Edited")
+        session.undo()
+        session.select([])
+        with self.assertRaises(ValueError):
+            session.redo()
+        with self.assertRaises(ValueError):
+            session.edit(rename_object, "Empty selection")
+        rename_object(model, wall_id, "Other editor")
+        with self.assertRaises(ValueError):
+            session.undo()
+        self.assertEqual(model.by_guid(wall_id).Name, "Other editor")
 
     def test_rename_uses_native_undo_redo_and_redirect_in_one_model(self):
         import ifcopenshell

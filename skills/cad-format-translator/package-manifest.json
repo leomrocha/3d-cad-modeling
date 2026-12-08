@@ -20,7 +20,7 @@
     },
     "references/conversion.md": {
       "source": "references/conversion.md",
-      "sha256": "b38f86e6a96babe3f2d663593ba48414b3f49968ec12bd02231087a081160790"
+      "sha256": "5470cf8f532c67290ceba91dde456626373e068903a6e12bc0e767a448cbb824"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
@@ -64,7 +64,7 @@
     },
     "scripts/ifc_architecture.py": {
       "source": "scripts/ifc_architecture.py",
-      "sha256": "b56be43cb95e6201f80978038c982638dc9422f6d4bda772d7bec3511b3e66ed"
+      "sha256": "cc55ba773966c5be28b5b0d1b19842f6965289a3bf44b0624d5c3ad874f58a76"
     },
     "scripts/ifc_dxf.py": {
       "source": "scripts/ifc_dxf.py",

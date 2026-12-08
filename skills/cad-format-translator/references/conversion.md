@@ -305,6 +305,29 @@ matches = search(model, query="IfcWall", storey=storey_global_id)
 print(read_object_classification(model, selected_global_id))
 ```
 
+## Edit the selected IFC objects and restore selection
+
+1. In the Python console or agent session holding the open IFC4 or IFC4X3 authoring model, create one `SelectedEditSession(model)`. Its selection contains the ordered GlobalIds of objects in that model. Use the same session for selection, editing and history. Each changed selection and each batch of edits occupies one model transaction.
+2. Select exact GlobalIds from search results. Use `refine` to search within the current selection. Use `select` with different GlobalIds to redirect subsequent edits. An empty selection clears the targets. Inspect `session.selection` after each operation.
+3. Apply a per-object architecture operation to all selected objects with `session.edit`. Supported examples include `rename_object`, `move_object_layer`, `edit_model_user_tags` and `assign_model_element_thermal_zone`. Supply the arguments required by that operation after the function name. Use `session.group(group_id, relationship_id)` to add the selected products to the specified group relationship or pass `remove=True` to remove them. A failed operation rolls back the batch.
+4. Use `session.undo()` or `session.redo()` for each step. Each returns the restored selection. Read the corresponding properties and relationships on the open model. The session stops at another caller's transaction. Native history capacity limits the available steps. Reopening the IFC begins a new session.
+5. For a graphical CAD host, discover its model identity mapping, exact selection readback, transactional edit and undo/redo operations. Verify the active object and selected identities on that host after each step. The IFC session records Python-side selection. [Native Blender selection](../../cad-model-navigation/references/thermal-zones.md#select-blender-objects-and-read-back-the-selection)
+
+```python
+from ifc_architecture import SelectedEditSession, rename_object, search
+
+session = SelectedEditSession(model)
+panels = search(model, query='IfcWall, IfcColumn, Name="Panel"')
+session.select(panel.GlobalId for panel in panels)
+session.refine(query="IfcWall")
+session.edit(rename_object, "West panel")
+session.select([column_global_id])
+session.edit(rename_object, "East column")
+session.undo()
+session.undo()
+session.redo()
+```
+
 ## Rename an object in an open IFC model
 
 1. Use [IFC object search](#find-objects-in-an-ifc-model) to identify the GlobalId of the product or room zone. To find the zones for a known room, use [room zone memberships](#create-provisional-thermal-zones-from-ifc-rooms).

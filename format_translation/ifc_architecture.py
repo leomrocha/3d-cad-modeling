@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
+from weakref import WeakKeyDictionary
 
 
 _STOREY_LAYER_PREFIX = "3dmodeling:ifc-storey:"
@@ -527,6 +528,89 @@ def search(model, *, query=None, storey=None, layer=None, representation_type=No
             )
         )
     return sorted(objects, key=_identity)
+
+
+class SelectedEditSession:
+    """Edit one open IFC model using its native transaction and redo stacks."""
+
+    def __init__(self, model):
+        self.model = model
+        self._selection = ()
+        self._selections = WeakKeyDictionary()
+
+    @property
+    def selection(self):
+        return self._selection
+
+    def _check_history(self):
+        if not self.model.history_size or self.model.transaction is not None:
+            raise ValueError("Selected editing requires enabled history and no open transaction")
+
+    def _apply(self, selected, operation=None):
+        self._check_history()
+        if operation is None and selected == self.selection:
+            return self.selection
+        self.model.begin_transaction()
+        transaction = self.model.transaction
+        try:
+            if operation is not None:
+                operation()
+            if selected == self.selection and not transaction.operations:
+                self.model.discard_transaction()
+                return self.selection
+        except BaseException:
+            self.model.discard_transaction()
+            raise
+        self.model.end_transaction()
+        self._selections[transaction] = self.selection, selected
+        self._selection = selected
+        return selected
+
+    def select(self, global_ids):
+        objects = _ifc_objects_by_id(self.model, global_ids, ("IfcProduct", "IfcGroup"))
+        return self._apply(tuple(obj.GlobalId for obj in objects))
+
+    def refine(self, **clues):
+        objects = search(self.model, within=self.selection, **clues)
+        return self.select(obj.GlobalId for obj in objects)
+
+    def edit(self, operation, *args, **kwargs):
+        """Apply an architecture operation taking (model, global_id, ...) to each target."""
+        if not self.selection:
+            raise ValueError("Select IFC objects before editing")
+
+        def edit_targets():
+            for global_id in self.selection:
+                operation(self.model, global_id, *args, **kwargs)
+
+        return self._apply(self.selection, edit_targets)
+
+    def group(self, group_id, relationship_id, *, remove=False):
+        if not self.selection:
+            raise ValueError("Select IFC products before editing group membership")
+        members = {"remove_product_ids" if remove else "add_product_ids": self.selection}
+        return self._apply(self.selection, lambda: edit_object_group(
+            self.model, group_id, relationship_id, **members))
+
+    def undo(self):
+        self._check_history()
+        history = self.model.history
+        if not history or history[-1] not in self._selections:
+            raise ValueError("No current transaction belonging to this edit session")
+        before, _ = self._selections[history[-1]]
+        self.model.undo()
+        self._selection = before
+        return before
+
+    def redo(self):
+        self._check_history()
+        future = self.model.future
+        if not future or future[-1] not in self._selections:
+            raise ValueError("No next transaction belonging to this edit session")
+        _, after = self._selections[future[-1]]
+        self.model.redo()
+        self._selection = after
+        return after
 
 
 def _validate_ifc_name(name, label):
