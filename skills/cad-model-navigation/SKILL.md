@@ -21,6 +21,8 @@ For native CAD floor creation, occurrence naming and exact reassignment, use the
 
 For native classification, additional user tags and material retention across a floor or display layer edit, use the [object tags procedure](references/object-tags.md).
 
+For room defaults, zone review, grouping, splitting and selection of associated architectural features, use the [thermal zone procedure](references/thermal-zones.md).
+
 For nested assemblies, cut joints, catalogue handoffs and recorded layer demonstrations, use the [saved assembly checks](references/assembly-validation.md).
 
 ## Indexed assembly occurrences
