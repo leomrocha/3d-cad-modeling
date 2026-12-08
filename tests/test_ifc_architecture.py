@@ -1636,6 +1636,34 @@ end Soil;
             search(model, within=["unknown"])
         self.assertEqual(model.to_string(), initial)
 
+    def test_search_refinement_preserves_native_selector_semantics(self):
+        from ifcopenshell.api import run
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, levels, rooms = self.building(schema)
+                wall, _ = self.product(model, body, rooms[0], name="Panel")
+                slab, _ = self.product(model, body, rooms[1], ifc_class="IfcSlab", name="Panel")
+                group = run("group.add_group", model, name="Panel")
+                run("group.assign_group", model, products=[slab], group=group)
+                classify(model)
+                requests = (
+                    ('IfcElement, Name="Panel", group="Panel", location="Room B"',
+                     [wall.GlobalId, slab.GlobalId], {"layer": "3dmodeling:ifc-storey:" + levels[1].GlobalId},
+                     [slab]),
+                    ('IfcWall + Name="Panel"', [slab.GlobalId], {}, [slab]),
+                    ('Name="Panel"', [slab.GlobalId, group.GlobalId], {}, [slab]),
+                    ('IfcGroup, Name="Panel"', [slab.GlobalId, group.GlobalId], {}, [group]),
+                    ('IfcWall, IfcSlab, !IfcWall', [wall.GlobalId, slab.GlobalId], {}, [slab]),
+                )
+                for query, scope, clues, expected in requests:
+                    with self.subTest(query=query):
+                        full = search(model, query=query, **clues)
+                        self.assertEqual([obj for obj in full if obj.GlobalId in scope], expected)
+                        self.assertEqual(search(model, query=query, within=scope, **clues), expected)
+                with self.assertRaisesRegex(ValueError, "Invalid IFC selector"):
+                    search(model, query="Name=", within=[])
+
     def test_search_cli_returns_identity_without_writing_the_ifc(self):
         model, body, _, levels, _ = self.building()
         wall, _ = self.product(model, body, levels[0])

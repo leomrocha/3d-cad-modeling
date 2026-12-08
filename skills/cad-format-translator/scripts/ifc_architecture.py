@@ -481,23 +481,28 @@ def search(model, *, query=None, storey=None, layer=None, representation_type=No
         _ifc_objects_by_id(model, within, ("IfcProduct", "IfcGroup", "IfcZone"))
     )
     matches = candidates
-    if query and query.strip():
-        from ifcopenshell.util.selector import filter_elements
-        from lark.exceptions import LarkError
-
-        try:
-            matches = filter_elements(model, query)
-            if candidates is not None:
-                matches.intersection_update(candidates)
-        except LarkError as error:
-            raise ValueError(f"Invalid IFC selector: {error}") from None
-
     if layer is not None:
         layer_matches = set()
         for assignment in model.by_type("IfcPresentationLayerAssignment"):
             if layer in (assignment.Name, assignment.Identifier):
                 layer_matches.update(_layer_products(model, assignment))
         matches = layer_matches if matches is None else matches & layer_matches
+
+    if query and query.strip():
+        from ifcopenshell.util.selector import filter_elements
+        from lark.exceptions import LarkError
+
+        # A single selector list over products can use a nonempty product base.
+        # Keep the full-model base for unions and group or room-zone candidates.
+        scope = matches if (
+            candidates is not None and matches and "+" not in query
+            and all(item.is_a("IfcProduct") for item in matches)
+        ) else None
+        try:
+            selected = filter_elements(model, query, elements=scope)
+        except LarkError as error:
+            raise ValueError(f"Invalid IFC selector: {error}") from None
+        matches = selected if matches is None else selected & matches
 
     include_groups = (
         matches is not None and storey is None and layer is None and representation_type is None
