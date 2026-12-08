@@ -116,7 +116,10 @@ def _product_thermal_zone(product, path, references, room_zones):
         if relation.PhysicalOrVirtualBoundary == "PHYSICAL" and relation.RelatingSpace.is_a("IfcSpace")
     )
     memberships = [room_zones[room] for room in rooms]
-    zones = explicit.union(*memberships)
+    if explicit and product.is_a("IfcElement"):
+        zones = explicit
+    else:
+        zones = explicit.union(*memberships)
     missing_room_zone = any(not membership for membership in memberships)
     if len(zones) > 1:
         return None, "multiple native thermal zones: " + ", ".join(sorted(map(_identity, zones)))
@@ -141,7 +144,7 @@ def read_object_classification(model, global_id):
     """Read an occurrence's IFC class, storey and thermal zone from the model."""
     product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
     path = _containment_path((product,))
-    storeys = _owning_storeys(product, path=path)
+    storeys = _model_floor_storeys(product)
     storey = next(iter(storeys)) if len(storeys) == 1 else None
     storey_id = storey.GlobalId if storey is not None else None
     references, room_zones = _thermal_context(model)
@@ -268,6 +271,18 @@ def _write_object_tags(model, product, pset, properties, values):
 
 
 def edit_object_tags(model, global_id, tags):
+    """Keep the supplied tag fields used by existing single-object exporters."""
+    return _edit_occurrence_tags(model, global_id, tags, exporter_fields=True)
+
+
+def edit_model_user_tags(model, global_id, tags):
+    """Edit free-form occurrence properties without generating classification fields."""
+    if model.schema not in ("IFC4", "IFC4X3"):
+        raise ValueError("Occurrence tag authoring requires an IFC4 or IFC4X3 model")
+    return _edit_occurrence_tags(model, global_id, tags)
+
+
+def _edit_occurrence_tags(model, global_id, tags, *, exporter_fields=False):
     """Change named occurrence tags on one open-model product as one native edit."""
     if not isinstance(tags, Mapping):
         raise TypeError("Provide IFC object tags as a mapping of names to text values")
@@ -278,6 +293,8 @@ def edit_object_tags(model, global_id, tags):
     for name, value in tags.items():
         if not isinstance(name, str) or not name.strip():
             raise ValueError("Provide a nonblank IFC object tag name")
+        if not exporter_fields and name.strip().casefold() in _AUTOMATIC_TAGS:
+            raise ValueError(f"{name!r} is edited through its native IFC class or relationship")
         if not isinstance(value, str):
             raise TypeError("Provide each IFC object tag value as text")
         _validate_ifc_name(name, "IFC object tag")
@@ -298,9 +315,10 @@ def edit_object_tags(model, global_id, tags):
     if owns_transaction:
         model.begin_transaction()
     try:
-        for name in _AUTOMATIC_TAGS:
-            if name not in properties:
-                values.setdefault(name, None)
+        if exporter_fields:
+            for name in _AUTOMATIC_TAGS:
+                if name not in properties:
+                    values.setdefault(name, None)
         _write_object_tags(model, product, pset, properties, values)
     except BaseException:
         if owns_transaction:
@@ -1610,13 +1628,52 @@ def _model_room_thermal_zones(model, room, excluded=()):
     return zones
 
 
-def _add_model_zone_reference(model, zone, rooms):
+def _add_model_zone_reference(model, zone, members):
     from ifcopenshell.api.owner import create_owner_history
     from ifcopenshell.guid import new
 
     return model.create_entity("IfcRelReferencedInSpatialStructure", GlobalId=new(),
                                OwnerHistory=create_owner_history(model),
-                               RelatingStructure=zone, RelatedElements=rooms)
+                               RelatingStructure=zone, RelatedElements=members)
+
+
+def assign_model_element_thermal_zone(model, global_id, zone_global_id):
+    """Set one element's direct reference to an existing native thermal zone."""
+    if model.schema not in ("IFC4", "IFC4X3"):
+        raise ValueError("Element thermal assignment requires an IFC4 or IFC4X3 model")
+    element, = _ifc_objects_by_id(model, (global_id,), "IfcElement")
+    zone, = _ifc_objects_by_id(model, (zone_global_id,), "IfcSpatialZone")
+    if zone.PredefinedType != "THERMAL":
+        raise ValueError("Select an existing IfcSpatialZone with PredefinedType THERMAL")
+    current = [rel for rel in model.get_inverse(element)
+               if rel.is_a("IfcRelReferencedInSpatialStructure")
+               and element in rel.RelatedElements and _is_thermal_zone(rel.RelatingStructure)]
+    if len(current) == 1 and current[0].RelatingStructure == zone:
+        return zone
+    if not model.history_size:
+        raise ValueError("The open IFC model has undo history disabled")
+    owns_transaction = model.transaction is None
+    if owns_transaction:
+        model.begin_transaction()
+    try:
+        destination = next((rel for rel in current if rel.RelatingStructure == zone), None)
+        for relation in current:
+            if relation == destination:
+                continue
+            remaining = tuple(item for item in relation.RelatedElements if item != element)
+            if remaining:
+                relation.RelatedElements = remaining
+            else:
+                model.remove(relation)
+        if destination is None:
+            _add_model_zone_reference(model, zone, (element,))
+    except BaseException:
+        if owns_transaction:
+            model.discard_transaction()
+        raise
+    if owns_transaction:
+        model.end_transaction()
+    return zone
 
 
 def assign_model_room_zones(model, room_ids):

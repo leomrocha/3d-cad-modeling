@@ -19,6 +19,8 @@ Use the [operation selection procedure](references/modeling-operation-selection.
 
 For native CAD floor creation, occurrence naming and exact reassignment, use the [floor assignment procedure](references/floor-assignment.md).
 
+For native classification, additional user tags and material retention across a floor or display layer edit, use the [object tags procedure](references/object-tags.md).
+
 For nested assemblies, cut joints, catalogue handoffs and recorded layer demonstrations, use the [saved assembly checks](references/assembly-validation.md).
 
 ## Indexed assembly occurrences

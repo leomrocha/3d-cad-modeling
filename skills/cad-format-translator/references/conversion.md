@@ -290,10 +290,10 @@ python3 "$SKILL_ROOT/scripts/ifc_architecture.py" search building.ifc --query 'I
 1. In the active model, pass the selected product or room's GlobalId to `read_object_classification(model, object_global_id)`. The result contains:
    1. `ifc_class`: the occurrence class, such as `IfcWall`.
    2. `storey_global_id`: the unique owning storey reached through native relationships.
-   3. `thermal_zone_global_id`: the unique thermal zone reached through a native IFC reference, enclosing room or physical room boundary.
+   3. `thermal_zone_global_id`: for an element with a direct thermal zone reference, the unique explicitly assigned zone. Otherwise this reports the unique thermal zone reached through the model's native zone and room relationships.
    4. `unresolved`: reasons for missing or ambiguous assignments. The corresponding GlobalId is null.
 2. Use a native class selector with the exact storey name or GlobalId. Query the actual room or zone from [room zone memberships](#create-provisional-thermal-zones-from-ifc-rooms). Follow its [feature relationships](#find-features-related-to-ifc-rooms-or-zones) for products on a physical room boundary.
-3. Keep authored properties, including user entries alongside historical classification fields. Use the model editor's ordinary property controls for an authorized user property edit. Confirm the selected occurrence, exact property set and field. If the set is shared, use an occurrence-specific edit to protect other objects. Save or undo through the same model. Classification reads the native relationships for class, storey and thermal zone.
+3. Keep authored properties, including user entries alongside historical classification fields. Use the model editor's ordinary property controls or the [editable IFC occurrence tags procedure](../../cad-model-navigation/references/object-tags.md#ifc4-and-ifc4x3). Confirm the selected occurrence, exact property set and field. If the set is shared, use an occurrence-specific edit to protect other objects. Save or undo through the same model. Classification reads the native relationships for class, storey and thermal zone.
 
 ```python
 from ifc_architecture import read_object_classification, search

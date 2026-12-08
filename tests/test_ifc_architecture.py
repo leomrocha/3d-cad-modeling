@@ -12,9 +12,10 @@ import unittest
 from unittest.mock import patch
 
 from format_translation.ifc_architecture import (
-    assign_catalogue_material, assign_model_catalogue_material, assign_model_room_zones, assign_model_storey,
+    assign_catalogue_material, assign_model_catalogue_material, assign_model_element_thermal_zone,
+    assign_model_room_zones, assign_model_storey,
     classify, classify_file,
-    classify_model_object, create_default_room_zones, edit_object_group, edit_object_tags, main,
+    classify_model_object, create_default_room_zones, edit_model_user_tags, edit_object_group, edit_object_tags, main,
     move_object_layer, read_model_construction, read_model_material_scalars, read_object_classification,
     read_model_zone_assignment, read_object_tags, regroup_model_rooms, regroup_rooms, related_room_features,
     rename_object, room_zone_memberships, search,
@@ -1403,6 +1404,87 @@ end Soil;
         self.assertEqual(value.NominalValue.wrappedValue, "Existing")
         model.undo()
         self.assertEqual(model.to_string(), before)
+
+    def test_authoring_edits_standard_classification_and_shared_user_tags(self):
+        import ifcopenshell
+        from ifcopenshell.api import run
+        from ifcopenshell.validate import json_logger, validate
+
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema=schema):
+                model, body, _, (first, second), (room, other_room) = self.building(schema)
+                target, _ = self.product(model, body, first, name="Selected")
+                sibling, _ = self.product(model, body, first, name="Sibling")
+                target_id, sibling_id = target.GlobalId, sibling.GlobalId
+                zones = []
+                boundaries = []
+                for bounded_room in (room, other_room):
+                    zone = run("root.create_entity", model, ifc_class="IfcSpatialZone",
+                               predefined_type="THERMAL")
+                    run("spatial.reference_structure", model, products=[bounded_room], relating_structure=zone)
+                    zones.append(zone)
+                    boundary = run("root.create_entity", model, ifc_class="IfcRelSpaceBoundary")
+                    boundary.RelatingSpace = bounded_room
+                    boundary.RelatedBuildingElement = target
+                    boundary.PhysicalOrVirtualBoundary = "PHYSICAL"
+                    boundary.InternalOrExternalBoundary = "INTERNAL"
+                    boundaries.append(boundary)
+                side_info = read_model_zone_assignment(model, target_id)["sides"]
+                self.assertIsNone(read_object_classification(model, target_id)["thermal_zone_global_id"])
+
+                edit_model_user_tags(model, target_id, {"finish": "Existing"})
+                pset = model.by_type("IfcPropertySet")[0]
+                run("pset.assign_pset", model, products=[sibling], pset=pset)
+                with self.assertRaisesRegex(ValueError, "native IFC"):
+                    edit_model_user_tags(model, target_id, {"level": "Other", "finish": "Unexpected"})
+                expected_tags = {"finish": "Timber", "access": ""}
+                edit_model_user_tags(model, target_id, expected_tags)
+                self.assertEqual(read_object_tags(model, target_id), expected_tags)
+                self.assertEqual(read_object_tags(model, sibling_id), {"finish": "Existing"})
+
+                selected_zone_id = zones[1].GlobalId
+                assign_model_element_thermal_zone(model, target_id, zones[0].GlobalId)
+                old_ref = run("spatial.reference_structure", model, products=[sibling], relating_structure=zones[0])
+                state = model.to_string()
+                assign_model_element_thermal_zone(model, target_id, selected_zone_id)
+                self.assertEqual(set(old_ref.RelatedElements), {room, sibling})
+                model.undo()
+                self.assertEqual(model.to_string(), state)
+                model.redo()
+                self.assertEqual(read_model_zone_assignment(model, target_id)["sides"], side_info)
+
+                # Associate a material and source reference before changing the storey/layer.
+                material = model.create_entity("IfcMaterial", Name="Concrete")
+                reference = model.create_entity("IfcLibraryReference", Identification="Soil.Concrete")
+                external = model.create_entity("IfcExternalReferenceRelationship", RelatingReference=reference,
+                                               RelatedResourceObjects=(material,))
+                material_relation = run("material.assign_material", model, products=[target], material=material)
+                material_state = (material_relation.to_string(), external.to_string())
+                assign_model_storey(model, target_id, second.GlobalId)
+                source_layer = run("layer.add_layer", model, name="Original display layer")
+                destination_layer = run("layer.add_layer", model, name="Edited display layer")
+                target_rep, = target.Representation.Representations
+                sibling_rep, = sibling.Representation.Representations
+                run("layer.assign_layer", model, items=[target_rep, sibling_rep], layer=source_layer)
+                move_object_layer(model, target_id, source_layer.id(), destination_layer.id())
+                classify(model)
+                state = model.to_string()
+                classify(model)
+                self.assertEqual(model.to_string(), state)
+                reopened = ifcopenshell.file.from_string(state)
+                self.assertEqual(read_object_tags(reopened, target_id), expected_tags)
+                self.assertEqual(read_object_tags(reopened, sibling_id), {"finish": "Existing"})
+                self.assertEqual(read_object_classification(reopened, target_id), {
+                    "ifc_class": "IfcWall", "storey_global_id": second.GlobalId,
+                    "thermal_zone_global_id": selected_zone_id, "unresolved": (),
+                })
+                self.assertEqual((reopened.by_id(material_relation.id()).to_string(),
+                                  reopened.by_id(external.id()).to_string()), material_state)
+                self.assertEqual(reopened.by_id(source_layer.id()).AssignedItems[0].id(), sibling_rep.id())
+                self.assertEqual(reopened.by_id(destination_layer.id()).AssignedItems[0].id(), target_rep.id())
+                logger = json_logger()
+                validate(reopened, logger, express_rules=True)
+                self.assertEqual(logger.statements, [])
 
     def test_open_classification_rolls_back_after_assignment_failure(self):
         model, body, _, levels, _ = self.building()
