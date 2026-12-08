@@ -179,6 +179,24 @@ def _check_linked_object_search(bpy, repair_blend):
     assert search(other_view, name=TARGET) == []
     assert (_view_state(view), _view_state(excluded_view), _view_state(other_view)) == initial
     assert bpy.context.view_layer == view
+    sibling = bpy.data.collections["Linked library"].objects[SIBLING]
+    local.color = (0.25, 0.5, 0.75, 1)
+    matches = search(view, name=TARGET, object_type="MESH")
+    assert search(view, within=matches, object_color=local.color) == [local]
+    assert search(view, within=[], name=TARGET) == []
+    assert set(repair_blend.select_search_objects(bpy.context, [linked, sibling])) == {linked, sibling}
+    assert view.objects.active == linked
+    for rejected in ([], [other]):
+        try:
+            repair_blend.select_search_objects(bpy.context, rejected)
+        except ValueError:
+            assert {obj for obj in view.objects if obj.select_get(view_layer=view)} == {linked, sibling}
+            assert view.objects.active == linked
+        else:
+            raise AssertionError("Invalid selection should fail")
+    assert repair_blend.select_search_objects(bpy.context, [local]) == [local]
+    assert view.objects.active == local
+    assert (_view_state(excluded_view), _view_state(other_view)) == initial[1:]
 
 
 def _snapshot(bpy, repair_blend, target_name=TARGET):

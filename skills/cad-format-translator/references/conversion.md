@@ -257,12 +257,15 @@ print(result["name"], result["ifc_class"], result["unresolved"])
    - `--query` accepts a native IfcOpenShell selector. Use existing data such as class, name, GlobalId, type, material, group, classification or property values.
    - `--storey` matches the exact name or GlobalId of the unique owning storey reached through containment, decomposition or native opening and filling host relationships. Use the GlobalId to distinguish storeys with the same name.
    - `--layer` matches the exact name or identifier of a native presentation layer.
+   - `--representation-type` matches the stored `RepresentationType` on at least one of the product's own shape representations, such as `SweptSolid`. For a mapped representation it matches the occurrence's stored type.
+   - Repeat `--within GLOBAL_ID` for the earlier result IDs to keep in scope. Use IDs from the same model revision. An unknown ID reports an error.
 2. Combine these options to narrow the matches. Each result gives the IFC GlobalId, native class and authored name. The command reads the source IFC and writes no file.
 3. Use clues present in the model. The command does not infer a shape or colour from rendered geometry. Native names, groups, classifications and property data keep their existing meanings.
 4. To find a room zone by name, use a selector such as `IfcZone, Name="Room A"`. To find it by GlobalId, pass the GlobalId as the selector. Pass that result to the [related-feature command](#find-features-related-to-ifc-rooms-or-zones) or the [rename operation](#rename-an-object-in-an-open-ifc-model).
-5. To find an object group, use the selector in [Edit membership in an IFC object group](#edit-membership-in-an-ifc-object-group). Search for groups and room zones with `--query` alone. Storey and layer searches return products.
+5. To find an object group, use the selector in [Edit membership in an IFC object group](#edit-membership-in-an-ifc-object-group). Search for groups and room zones with `--query` or their exact IDs with `--within`. Storey, layer and representation type clues restrict results to products.
 6. To refine a search by assigned IFC type, use `get_type` from `ifcopenshell.util.element` on a matching occurrence in the open model. Read the assigned type's `Name` and `GlobalId` when a type is present. The occurrence class describes the object, for example `IfcWall`. The assigned type is a separate IFC record that can be shared by multiple occurrences.
 7. Use `type="..."` in `--query` or `search(model, query=...)` to compare the supplied value with both the assigned type's name and GlobalId. Combine the query with the existing storey and layer filters. When the request specifies one exact type, keep only the candidates whose assigned type is the selected type in the same model.
+8. Use `search(model, within=[obj.GlobalId for obj in previous], ...)` to refine an earlier result in Python. An empty list keeps the search empty. Use `search(model, within=chosen_ids)` alone to resolve the chosen occurrences in the open IFC model. For editor selection, use the configured host's native selection and readback with the verified IFC-to-host identity mapping described in [host selection](../../cad-model-navigation/references/thermal-zones.md#select-blender-objects-and-read-back-the-selection).
 
 Example in the active Python session:
 

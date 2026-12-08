@@ -46,18 +46,25 @@ def fingerprint(obj):
     return digest.hexdigest()
 
 
-def search_objects(view_layer, *, name=None, object_type=None, collection=None, properties=None):
+def search_objects(view_layer, *, name=None, object_type=None, collection=None, properties=None,
+                   object_color=None, within=None):
     """Return Objects in an open view layer that match all supplied native clues."""
     collection_members = set(collection.all_objects) if collection is not None else None
+    candidates = set(within) if within is not None else None
+    color = tuple(object_color) if object_color is not None else None
     property_clues = tuple(properties.items()) if properties is not None else ()
     missing = object()
     matches = []
     for obj in view_layer.objects:
+        if candidates is not None and obj not in candidates:
+            continue
         if name is not None and obj.name != name:
             continue
         if object_type is not None and obj.type != object_type:
             continue
         if collection_members is not None and obj not in collection_members:
+            continue
+        if color is not None and tuple(obj.color) != color:
             continue
         for key, value in property_clues:
             actual = obj.get(key, missing)
@@ -66,6 +73,37 @@ def search_objects(view_layer, *, name=None, object_type=None, collection=None, 
         else:
             matches.append(obj)
     return matches
+
+
+def select_search_objects(context, results):
+    """Replace the Blender Object Mode selection with exact search results and read it back."""
+    if context.mode != "OBJECT":
+        raise ValueError("Select search results in Blender Object Mode")
+    view_layer = context.view_layer
+    objects = list(view_layer.objects)
+    targets = tuple(dict.fromkeys(results))
+    if not targets:
+        raise ValueError("Provide at least one Blender search result")
+    if not set(targets).issubset(context.selectable_objects):
+        raise ValueError("Each Blender search result must be selectable in the current view layer")
+
+    original = {obj for obj in objects if obj.select_get(view_layer=view_layer)}
+    original_active = view_layer.objects.active
+    expected = set(targets)
+    try:
+        for obj in original ^ expected:
+            obj.select_set(obj in expected, view_layer=view_layer)
+        view_layer.objects.active = targets[0]
+        selected = [obj for obj in objects if obj.select_get(view_layer=view_layer)]
+        if set(selected) != expected or view_layer.objects.active != targets[0]:
+            raise RuntimeError("Blender selection readback did not match the search results")
+    except Exception:
+        for obj in objects:
+            if obj.select_get(view_layer=view_layer) != (obj in original):
+                obj.select_set(obj in original, view_layer=view_layer)
+        view_layer.objects.active = original_active
+        raise
+    return selected
 
 
 def check_navigation(bpy, rows):

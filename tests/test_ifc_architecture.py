@@ -1622,6 +1622,19 @@ end Soil;
         self.assertEqual(search(model, query=query, layer=layer.Identifier, storey=levels[1].GlobalId), [])
         self.assertEqual(search(model, query=query, layer="Unknown layer"), [])
         self.assertEqual(search(model, query='IfcWall, location="Room B"'), [second])
+        initial = model.to_string()
+        ids = [result.GlobalId for result in search(model, query=query)]
+        representation_type = first.Representation.Representations[0].RepresentationType
+        self.assertEqual(search(model, query=query, within=ids, layer=layer.Identifier,
+                                representation_type=representation_type), [first])
+        self.assertEqual(search(model, query=query, within=[second.GlobalId], layer=layer.Identifier), [])
+        self.assertEqual(search(model, query=query, within=[]), [])
+        self.assertEqual(search(model, within=[first.GlobalId, first.GlobalId]), [first])
+        self.assertEqual(search(model, within=[group.GlobalId]), [group])
+        self.assertEqual(search(model, within=[group.GlobalId], representation_type=representation_type), [])
+        with self.assertRaisesRegex(ValueError, "No IfcProduct"):
+            search(model, within=["unknown"])
+        self.assertEqual(model.to_string(), initial)
 
     def test_search_cli_returns_identity_without_writing_the_ifc(self):
         model, body, _, levels, _ = self.building()
@@ -1636,6 +1649,11 @@ end Soil;
                 main(["search", str(source), "--query", wall.GlobalId])
             self.assertEqual(stdout.getvalue().split("\t")[:2], [wall.GlobalId, "IfcWall"])
             self.assertNotIn(other.GlobalId, stdout.getvalue())
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                main(["search", str(source), "--query", "IfcWall", "--within", other.GlobalId,
+                      "--representation-type", other.Representation.Representations[0].RepresentationType])
+            self.assertEqual(stdout.getvalue().split("\t")[:2], [other.GlobalId, "IfcWall"])
             self.assertEqual(source.read_bytes(), original)
             self.assertEqual(list(source.parent.iterdir()), [source])
 

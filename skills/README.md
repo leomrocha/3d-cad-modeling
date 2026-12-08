@@ -132,7 +132,7 @@ Choose a modeling operation using the [operation selection procedure](../docs/mo
 2. [Model repair](cad-model-repair/SKILL.md) checks the original geometry and native history, the repaired assignments, and repeat application. [Source-linked correction](cad-model-repair/SKILL.md#source-linked-correction) binds role, diameter and outline changes to the affected source revision and model feature, then checks the saved revision.
 3. [Assign a reviewed material to a Blender mesh object](cad-model-repair/SKILL.md#assign-a-reviewed-material-to-a-blender-mesh-object) saves the exact reviewed catalogue reference on one Blender Object and reads it from a saved `.blend` file.
 4. [Search an open Blender view layer](cad-model-repair/SKILL.md#search-an-open-blender-view-layer) returns native Object references that match the supplied clues.
-5. [Select a Blender search result](cad-model-repair/SKILL.md#select-a-blender-search-result) uses Blender's selection operator for one visible, uniquely named result in the current view layer.
+5. [Select a Blender search result](cad-model-repair/SKILL.md#select-a-blender-search-result) applies and verifies a selection of exact Object references in the current view layer. The same procedure covers single-object Select Pattern in the editor.
 6. [Name or classify a selected IFC object](cad-format-translator/references/conversion.md#name-or-classify-a-selected-object-in-an-open-ifc-model) applies when creating or inserting IFC occurrences or revising one by GlobalId. [Selected model object revision](cad-model-repair/SKILL.md#name-or-classify-a-selected-model-object) covers selection, history and reporting.
 
 ## Service clearance

@@ -34,6 +34,8 @@ Import `search_objects` from the [Blender repair helper](scripts/repair_blend.py
 2. `object_type` matches the native `Object.type` value.
 3. `collection` accepts a native Collection reference. It includes objects in descendant collections within the supplied view layer.
 4. `properties` accepts a mapping of existing Object custom property names to scalar values. Each key must exist and match the stored value and type.
+5. `object_color` matches the four stored `Object.color` values in red, green, blue and alpha order. Use values read from the model for exact matching. This field is the object colour used by Blender's Object colour mode.
+6. `within` limits the search to Object references from earlier results in the same view layer. Pass an empty list to keep the result empty.
 
 Each result satisfies all supplied clues. If local and linked objects share a matching name, return both. When displaying results, identify each object by its name and either its source library path or its local status.
 
@@ -42,6 +44,10 @@ Each result satisfies all supplied clues. If local and linked objects share a ma
 Visible features, shape and rendered colour require separate model interpretation. Search uses the stored fields above.
 
 ## Select a Blender search result
+
+Use `select_search_objects(bpy.context, chosen)` from the same helper to replace selection in the current view layer in Object Mode. Pass a nonempty sequence of exact native Object references from the search. The first chosen Object becomes active. The helper validates that each target is selectable before applying the selection and returns the Object references read back from Blender after verifying the selected set and active object. Local and linked Objects can share a name.
+
+For the editor's single-object Select Pattern procedure, use the following steps.
 
 1. In Object Mode, refine the search in `bpy.context.view_layer` and use the exact Object reference chosen for selection.
 2. Use Blender's Select Pattern operator when that object is selectable and is the only visible object with that name. If visible local and linked objects share the name, identify the chosen occurrence by its library and collection in Blender's Outliner.

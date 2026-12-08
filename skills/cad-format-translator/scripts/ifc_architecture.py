@@ -469,18 +469,25 @@ def _layer_products(model, assignment):
     return products
 
 
-def search(model, *, query=None, storey=None, layer=None):
-    """Find IFC products by selector, storey or layer. Find object groups and room zones by selector."""
-    if not any(clue and clue.strip() for clue in (query, storey, layer)):
-        raise ValueError("Provide an IFC selector, storey or layer to search")
+def search(model, *, query=None, storey=None, layer=None, representation_type=None, within=None):
+    """Find IFC products, groups or room zones and refine earlier results by GlobalId."""
+    if within is None and not any(
+        clue and clue.strip() for clue in (query, storey, layer, representation_type)
+    ):
+        raise ValueError("Provide an IFC selector, storey, layer, representation type or result GlobalIds")
 
-    matches = None
+    candidates = None if within is None else set(
+        _ifc_objects_by_id(model, within, ("IfcProduct", "IfcGroup", "IfcZone"))
+    )
+    matches = candidates
     if query and query.strip():
         from ifcopenshell.util.selector import filter_elements
         from lark.exceptions import LarkError
 
         try:
             matches = filter_elements(model, query)
+            if candidates is not None:
+                matches.intersection_update(candidates)
         except LarkError as error:
             raise ValueError(f"Invalid IFC selector: {error}") from None
 
@@ -491,7 +498,9 @@ def search(model, *, query=None, storey=None, layer=None):
                 layer_matches.update(_layer_products(model, assignment))
         matches = layer_matches if matches is None else matches & layer_matches
 
-    include_groups = matches is not None and storey is None and layer is None
+    include_groups = (
+        matches is not None and storey is None and layer is None and representation_type is None
+    )
     if matches is None:
         matches = model.by_type("IfcProduct")
     objects = (
@@ -509,6 +518,14 @@ def search(model, *, query=None, storey=None, layer=None):
             return storey in (owner.Name, owner.GlobalId)
 
         objects = filter(matches_storey, objects)
+    if representation_type is not None:
+        objects = (
+            item for item in objects
+            if item.Representation and any(
+                rep.RepresentationType == representation_type
+                for rep in item.Representation.Representations
+            )
+        )
     return sorted(objects, key=_identity)
 
 
@@ -1995,10 +2012,14 @@ def _search_main(argv):
     parser.add_argument("--query", help="native IfcOpenShell selector")
     parser.add_argument("--storey", help="exact owning storey name or GlobalId")
     parser.add_argument("--layer", help="exact presentation layer name or identifier")
+    parser.add_argument("--representation-type", help="exact stored IFC shape representation type")
+    parser.add_argument("--within", action="append", metavar="GLOBAL_ID",
+                        help="restrict to earlier result GlobalIds (repeat for multiple)")
     options = parser.parse_args(argv)
     try:
         model = _read_model(options.source)
-        matches = search(model, query=options.query, storey=options.storey, layer=options.layer)
+        matches = search(model, query=options.query, storey=options.storey, layer=options.layer,
+                         representation_type=options.representation_type, within=options.within)
     except (OSError, ValueError, RuntimeError, ImportError) as error:
         parser.exit(2, f"{error}\n")
     for obj in matches:
