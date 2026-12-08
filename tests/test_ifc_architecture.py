@@ -1761,6 +1761,38 @@ end Soil;
                                      [f"{wall.GlobalId}\tIfcWall\t'Clipped wall'"])
             self.assertEqual(path.read_bytes(), original)
 
+    def test_selected_history_follows_native_cursor_and_eviction(self):
+        model, body, _, (floor, _), _ = self.building()
+        wall, _ = self.product(model, body, floor, name="Panel")
+        sibling, _ = self.product(model, body, floor, name="Sibling")
+        model.set_history_size(2)
+        session = SelectedEditSession(model)
+        both = wall.GlobalId, sibling.GlobalId
+        session.select(both)
+        session.edit(rename_object, "Test")
+        session.select([sibling.GlobalId])
+        model.undo()
+        self.assertEqual(session.selection, both)
+        model.redo()
+        session.edit(rename_object, "Redirected")
+        self.assertEqual((wall.Name, sibling.Name), ("Test", "Redirected"))
+        model.undo()
+        model.undo()
+        self.assertEqual(session.selection, both)
+        session.edit(rename_object, "New")
+        self.assertEqual((wall.Name, sibling.Name), ("New", "New"))
+        self.assertFalse(model.future)
+        session.undo()
+        session.select([wall.GlobalId])
+        session.edit(rename_object, "Only wall")
+        self.assertEqual((wall.Name, sibling.Name), ("Only wall", "Test"))
+        rename_object(model, wall.GlobalId, "Foreign step 1")
+        rename_object(model, wall.GlobalId, "Foreign step 2")
+        self.assertEqual(session.selection, ())
+        with self.assertRaises(ValueError):
+            session.edit(rename_object, "Evicted")
+        self.assertEqual((wall.Name, sibling.Name), ("Foreign step 2", "Test"))
+
     def test_selected_history_rollback_branch_and_foreign_transaction(self):
         from ifcopenshell.guid import new
 

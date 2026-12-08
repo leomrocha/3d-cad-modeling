@@ -535,12 +535,18 @@ class SelectedEditSession:
 
     def __init__(self, model):
         self.model = model
-        self._selection = ()
         self._selections = WeakKeyDictionary()
 
     @property
     def selection(self):
-        return self._selection
+        # The host may move its native cursor between user and agent operations.
+        for transaction in reversed(self.model.history):
+            if transaction in self._selections:
+                return self._selections[transaction][1]
+        for transaction in reversed(self.model.future):
+            if transaction in self._selections:
+                return self._selections[transaction][0]
+        return ()
 
     def _check_history(self):
         if not self.model.history_size or self.model.transaction is not None:
@@ -548,22 +554,22 @@ class SelectedEditSession:
 
     def _apply(self, selected, operation=None):
         self._check_history()
-        if operation is None and selected == self.selection:
+        before = self.selection
+        if operation is None and selected == before:
             return self.selection
         self.model.begin_transaction()
         transaction = self.model.transaction
         try:
             if operation is not None:
                 operation()
-            if selected == self.selection and not transaction.operations:
+            if selected == before and not transaction.operations:
                 self.model.discard_transaction()
                 return self.selection
         except BaseException:
             self.model.discard_transaction()
             raise
         self.model.end_transaction()
-        self._selections[transaction] = self.selection, selected
-        self._selection = selected
+        self._selections[transaction] = before, selected
         return selected
 
     def select(self, global_ids):
@@ -592,6 +598,15 @@ class SelectedEditSession:
         return self._apply(self.selection, lambda: edit_object_group(
             self.model, group_id, relationship_id, **members))
 
+    def regroup_rooms(self, memberships, *, destination_zone_id=None, name=None):
+        """Regroup or split exactly the selected rooms and membership relationships."""
+        memberships = tuple(memberships)
+        selected = self.selection
+        if not selected or {room for room, relation in memberships} != set(selected):
+            raise ValueError("Provide thermal membership references for exactly the selected rooms")
+        return self._apply(selected, lambda: regroup_model_rooms(
+            self.model, memberships, destination_zone_id=destination_zone_id, name=name))
+
     def undo(self):
         self._check_history()
         history = self.model.history
@@ -599,7 +614,6 @@ class SelectedEditSession:
             raise ValueError("No current transaction belonging to this edit session")
         before, _ = self._selections[history[-1]]
         self.model.undo()
-        self._selection = before
         return before
 
     def redo(self):
@@ -609,7 +623,6 @@ class SelectedEditSession:
             raise ValueError("No next transaction belonging to this edit session")
         _, after = self._selections[future[-1]]
         self.model.redo()
-        self._selection = after
         return after
 
 
