@@ -196,17 +196,17 @@ PYTHONPATH="$CAD_SKILL_ROOT/scripts:$CATALOGUE_SKILL_ROOT/scripts" \
 
 ## Review and revise an IFC building classification
 
-1. Keep the same open IfcOpenShell model with native history enabled. For a review-only request, start with the search and membership inspection in steps 2 and 3. Run [`classify(model)`](#classify-an-ifc-model-by-storey) only when the requested operation authorizes classification. It fills missing names and assigns presentation layers by storey. Show the unresolved identifiers and their reported reasons.
-2. Use `search(model, ...)` for the [IFC search clues](#find-objects-in-an-ifc-model) in the current model. Show the matching names, classes and GlobalIds. Narrow the search with the user before choosing which objects to edit.
-3. Use `room_zone_memberships(model, room_ids)` to show each selected room's current zones. Use `related_room_features` to [find features associated with a room or zone](#find-features-related-to-ifc-rooms-or-zones) through the model's existing relationships. Show the returned feature and relationship GlobalIds so the user can choose the features. If the user requests provisional zones, [create them from the selected rooms](#create-provisional-thermal-zones-from-ifc-rooms).
-4. Confirm the selected identifiers and requested change before editing.
-   1. [Rename the object or room zone](#rename-an-object-in-an-open-ifc-model) by GlobalId. Supply a nonblank name to keep it through automatic name assignment.
-   2. [Move the object between two authored layers](#move-an-ifc-object-between-presentation-layers) by object GlobalId and the layers' STEP entity IDs. Its generated floor layer follows its storey containment.
-   3. [Edit object group membership](#edit-membership-in-an-ifc-object-group) by group GlobalId and the selected membership relationship GlobalId.
-   4. [Group or split rooms](#group-and-split-ifc-room-zones) by room GlobalId and source membership relationship GlobalId. Use the actual thermal designation and report ambiguous memberships before moving rooms.
-   5. [Read the IFC classification and preserve user properties](#read-ifc-classification-and-preserve-user-properties) by the selected object GlobalId.
-5. Rerun the relevant classification on the same model. Inspect the edited names, layer assignments, memberships and user properties by their exact identifiers. Show whether each requested change is still present. For a revised zone, read its feature relationships again and show the feature GlobalIds that the model links to it. Use [the wall-side report](#read-thermal-assignments-on-each-side-of-an-ifc-wall) for class, storey and both rooms' thermal assignments.
-6. Use `model.undo()` or `model.redo()` on the same model when requested. A changed classification can add its own undo step. Read the affected names and assignments after each history operation. When the user redirects an edit, undo the relevant step and apply the revised selection or values. Save a separate IFC only when requested.
+1. Keep the same open IFC4 or IFC4X3 IfcOpenShell model with native history enabled. For review, read the current names, class, owning storey, display layers, user properties and zone memberships. For confirmed object creation or insertion, [name or classify the selected occurrence](#name-or-classify-a-selected-object-in-an-open-ifc-model) and [assign the confirmed storey](#assign-an-ifc-object-to-a-storey). For a requested building-wide update, run [storey classification](#classify-an-ifc-model-by-storey). It fills missing names and assigns presentation layers by storey. Report names, classes, storeys, resulting layer IDs and unresolved assignments by GlobalId.
+2. On confirmed room creation or a request for default zones, [assign provisional thermal zones](#create-provisional-thermal-zones-from-ifc-rooms). Each eligible unassigned room gets its own zone. Existing thermal memberships, including a prior grouping or split, are retained. For review, use `room_zone_memberships(model, room_ids)` and [find features associated with the selected rooms or zones](#find-features-related-to-ifc-rooms-or-zones). Show room, zone, feature and membership relationship GlobalIds. For shared walls, [read each side separately](#read-thermal-assignments-on-each-side-of-an-ifc-wall).
+3. [Search the current model](#find-objects-in-an-ifc-model), show matching names, classes and GlobalIds, and refine within the earlier IDs. Select the confirmed GlobalIds in [one selected-edit session](#edit-the-selected-ifc-objects-and-restore-selection). To display a selection in a graphical host, resolve each GlobalId to a selectable host object and read its identity back. Report zones or other IDs that have no selectable host object.
+4. Apply the requested change on the confirmed targets.
+   1. [Rename an object or zone](#rename-an-object-in-an-open-ifc-model), or [set the confirmed native class](#name-or-classify-a-selected-object-in-an-open-ifc-model). Keep a nonblank authored name through repeat classification.
+   2. [Change the owning storey](#assign-an-ifc-object-to-a-storey) for a spatial move, or [move between authored presentation layers](#move-an-ifc-object-between-presentation-layers) for a display change.
+   3. [Edit group membership](#edit-membership-in-an-ifc-object-group) using the group's GlobalId and the exact membership relationship GlobalId.
+   4. [Read native classification and edit user properties](#read-ifc-classification-and-preserve-user-properties). Set a required direct element thermal assignment to one confirmed existing thermal spatial zone and review all room-side relationships.
+   5. [Group or split rooms](#group-and-split-ifc-room-zones) using the selected room and membership relationship GlobalIds. Use a destination zone ID for an existing zone or supply a name for a new one.
+5. Read back the selection, changed fields and relationships. Check a sibling and the selected objects' material references where applicable. When classification is requested again, compare the authored names, storeys, display layers, user tags, group and zone memberships and reported conflicts by exact ID. Read the zone features and wall sides again after a room edit.
+6. [Use history in the same model](#edit-the-selected-ifc-objects-and-restore-selection). To redirect a pending edit, select the new targets. To reverse an applied edit, inspect the next undo step, undo that transaction as requested, then select and edit the revised targets. Save the authored IFC when requested. For a separate export request, follow the [IFC export handoff](#ifc-export-handoff).
 
 ## Assign an IFC object to a storey
 
@@ -311,22 +311,28 @@ print(read_object_classification(model, selected_global_id))
 2. Select exact GlobalIds from search results. Use `refine` to search within the current selection. Use `select` with different GlobalIds to redirect subsequent edits. An empty selection clears the targets. Inspect `session.selection` after each operation.
 3. Apply a per-object architecture operation to all selected objects with `session.edit`. Supported examples include `rename_object`, `move_object_layer`, `edit_model_user_tags` and `assign_model_element_thermal_zone`. Supply the arguments required by that operation after the function name. Use `session.group(group_id, relationship_id)` to add the selected products to the specified group relationship or pass `remove=True` to remove them. A failed operation rolls back the batch.
    1. For a thermal zone regroup or split, select the rooms by GlobalId and call `session.regroup_rooms(memberships, name=requested_name)` for a new zone or pass `destination_zone_id` for an existing zone. Supply the (room GlobalId, membership relationship GlobalId) pairs for exactly those rooms. A split selects only the rooms to move. [Thermal membership procedure](#group-and-split-ifc-room-zones)
-4. Use `session.undo()` or `session.redo()` for each step. Each returns the restored selection. Read the corresponding properties and relationships on the open model. The session stops at another caller's transaction. Native history capacity limits the available steps. Reopening the IFC begins a new session.
+4. For a transaction made by this session, use `session.undo()` or `session.redo()`. Each returns the restored ordered selection and refuses to cross a transaction made by another caller. Direct operations such as building classification and provisional room assignment use `model.undo()` and `model.redo()` on the same open IFC model. Native history commands follow the current transaction cursor and can reach transactions made outside the selected-edit session. Read the affected properties and relationships and then read `session.selection` after a native history command. It reflects the latest applied session transaction's ending selection, or the next session transaction's starting selection when all session transactions are ahead of the cursor.
+   1. Enable native history and close any open transaction before a session action. Selection and edit steps occupy separate transactions. A failed batch rolls back. An unchanged operation leaves the redo branch available. A changed action after undo replaces that branch.
+   2. Native history capacity limits the available steps. When both native stacks contain no entry from the session, the selection is empty. Select the targets again before editing. Reopening the IFC begins a new model and history session.
 5. For a graphical CAD host, discover its model identity mapping, exact selection readback, transactional edit and undo/redo operations. Verify the active object and selected identities on that host after each step. The IFC session records Python-side selection. [Native Blender selection](../../cad-model-navigation/references/thermal-zones.md#select-blender-objects-and-read-back-the-selection)
 
 ```python
 from ifc_architecture import SelectedEditSession, rename_object, search
 
+# Both GlobalIds come from the user's confirmed search results in this open model.
 session = SelectedEditSession(model)
-panels = search(model, query='IfcWall, IfcColumn, Name="Panel"')
+panels = search(model, query='IfcWall, IfcColumn, Name="Panel"',
+                within=[wall_global_id, column_global_id])
 session.select(panel.GlobalId for panel in panels)
 session.refine(query="IfcWall")
 session.edit(rename_object, "West panel")
 session.select([column_global_id])
 session.edit(rename_object, "East column")
-session.undo()
-session.undo()
-session.redo()
+
+session.undo()  # Revert the column rename. The column remains selected.
+session.undo()  # Undo the redirect. The wall is selected.
+model.redo()    # Redo the redirect through the native history.
+print(session.selection)  # The column is selected.
 ```
 
 ## Rename an object in an open IFC model

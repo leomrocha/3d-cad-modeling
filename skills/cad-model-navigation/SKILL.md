@@ -23,6 +23,10 @@ For native classification, additional user tags and material retention across a 
 
 For room defaults, zone review, grouping, splitting and selection of associated architectural features, use the [thermal zone procedure](references/thermal-zones.md).
 
+For a building review or edit, use the CAD format translator's **Review and revise an IFC building classification** on the open model. For combined clues and selected edits in IFC, use **Find objects in an IFC model** and **Edit the selected IFC objects and restore selection**. For native Blender, use the model repair skill's **Search an open Blender view layer** and **Select a Blender search result**. Confirm the selected and active objects before editing.
+
+For a connected host, use the CAD MCP translator's **Bootstrap** procedure when required operations are missing from the saved inventory. Confirm occurrence lookup, writable fields, selection readback and history for the requested operation on the selected deployment. Report which steps used native model operations and which require the host's selection or history controls.
+
 For nested assemblies, cut joints, catalogue handoffs and recorded layer demonstrations, use the [saved assembly checks](references/assembly-validation.md).
 
 ## Indexed assembly occurrences
