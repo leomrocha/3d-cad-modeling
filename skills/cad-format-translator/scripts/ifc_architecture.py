@@ -246,9 +246,9 @@ def _localize_tag_set(model, product, pset):
     return localized
 
 
-def _is_label_property(prop):
+def _is_text_tag_property(prop, nominal_types):
     return prop.is_a("IfcPropertySingleValue") and prop.Unit is None and (
-        prop.NominalValue is None or prop.NominalValue.is_a("IfcLabel")
+        prop.NominalValue is None or prop.NominalValue.is_a() in nominal_types
     )
 
 
@@ -258,7 +258,8 @@ def _write_object_tags(model, product, pset, properties, values):
     pset = _localize_tag_set(model, product, pset)
     for name, value in values.items():
         prop = properties.get(name)
-        nominal = None if value is None else model.create_entity("IfcLabel", value)
+        nominal_type = prop.NominalValue.is_a() if prop is not None and prop.NominalValue is not None else "IfcLabel"
+        nominal = None if value is None else model.create_entity(nominal_type, value)
         if prop is None:
             properties[name] = model.create_entity("IfcPropertySingleValue", Name=name, NominalValue=nominal)
         elif len(model.get_inverse(prop)) > 1:
@@ -289,6 +290,7 @@ def _edit_occurrence_tags(model, global_id, tags, *, exporter_fields=False):
     product, = _ifc_objects_by_id(model, (global_id,), "IfcProduct")
     pset = _tag_set(product)
     properties = _tag_properties(pset)
+    nominal_types = ("IfcLabel",) if exporter_fields else ("IfcLabel", "IfcText", "IfcIdentifier")
     values = {}
     for name, value in tags.items():
         if not isinstance(name, str) or not name.strip():
@@ -301,8 +303,9 @@ def _edit_occurrence_tags(model, global_id, tags, *, exporter_fields=False):
         _validate_ifc_name(value, "IFC object tag value")
         prop = properties.get(name)
         if prop is not None:
-            if not _is_label_property(prop):
-                raise ValueError(f"{name} tag is not an IFC label property")
+            if not _is_text_tag_property(prop, nominal_types):
+                expected = "an IFC label property" if exporter_fields else "a unitless IFC text property"
+                raise ValueError(f"{name} tag is not {expected}")
             if _tag_value(prop) == value:
                 continue
         values[name] = value

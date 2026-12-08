@@ -1432,15 +1432,24 @@ end Soil;
                 side_info = read_model_zone_assignment(model, target_id)["sides"]
                 self.assertIsNone(read_object_classification(model, target_id)["thermal_zone_global_id"])
 
-                edit_model_user_tags(model, target_id, {"finish": "Existing"})
-                pset = model.by_type("IfcPropertySet")[0]
+                pset = run("pset.add_pset", model, product=target, name="CADToolsObjectTags")
+                original_tags = {"finish": "painted", "condition": "Existing", "asset": "A-01"}
+                nominal_types = {"finish": "IfcText", "condition": "IfcLabel", "asset": "IfcIdentifier"}
+                pset.HasProperties = [
+                    model.create_entity("IfcPropertySingleValue", Name=name,
+                                        NominalValue=model.create_entity(nominal_types[name], value))
+                    for name, value in original_tags.items()
+                ]
                 run("pset.assign_pset", model, products=[sibling], pset=pset)
+                self.assertEqual(read_object_tags(model, target_id), original_tags)
+                with self.assertRaisesRegex(ValueError, "IFC label property"):
+                    edit_object_tags(model, target_id, {"finish": "timber"})
                 with self.assertRaisesRegex(ValueError, "native IFC"):
                     edit_model_user_tags(model, target_id, {"level": "Other", "finish": "Unexpected"})
-                expected_tags = {"finish": "Timber", "access": ""}
+                expected_tags = {"finish": "timber", "condition": "Revised", "asset": "A-02", "access": ""}
                 edit_model_user_tags(model, target_id, expected_tags)
                 self.assertEqual(read_object_tags(model, target_id), expected_tags)
-                self.assertEqual(read_object_tags(model, sibling_id), {"finish": "Existing"})
+                self.assertEqual(read_object_tags(model, sibling_id), original_tags)
 
                 selected_zone_id = zones[1].GlobalId
                 assign_model_element_thermal_zone(model, target_id, zones[0].GlobalId)
@@ -1469,11 +1478,19 @@ end Soil;
                 move_object_layer(model, target_id, source_layer.id(), destination_layer.id())
                 classify(model)
                 state = model.to_string()
+                moved_side_info = read_model_zone_assignment(model, target_id)["sides"]
                 classify(model)
                 self.assertEqual(model.to_string(), state)
                 reopened = ifcopenshell.file.from_string(state)
                 self.assertEqual(read_object_tags(reopened, target_id), expected_tags)
-                self.assertEqual(read_object_tags(reopened, sibling_id), {"finish": "Existing"})
+                self.assertEqual(read_object_tags(reopened, sibling_id), original_tags)
+                for guid, expected_types in ((target_id, {**nominal_types, "access": "IfcLabel"}),
+                                             (sibling_id, nominal_types)):
+                    relation, = reopened.by_guid(guid).IsDefinedBy
+                    types = {prop.Name: prop.NominalValue.is_a()
+                             for prop in relation.RelatingPropertyDefinition.HasProperties}
+                    self.assertEqual(types, expected_types)
+                self.assertEqual(read_model_zone_assignment(reopened, target_id)["sides"], moved_side_info)
                 self.assertEqual(read_object_classification(reopened, target_id), {
                     "ifc_class": "IfcWall", "storey_global_id": second.GlobalId,
                     "thermal_zone_global_id": selected_zone_id, "unresolved": (),
