@@ -1,0 +1,4 @@
+units("mm")
+tube_flange = cyl(14, 4, segs=64, z0=0)
+  | add(cyl(9, 17, segs=64, z0=3))
+  | cut(cyl(6, 22, segs=64, z0=-1))

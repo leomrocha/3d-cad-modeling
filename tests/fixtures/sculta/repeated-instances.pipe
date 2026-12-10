@@ -1,0 +1,5 @@
+units("mm")
+def key() = extrude2d([(0,0),(8,0),(8,2),(3,2),(3,5),(0,5)], 0, 4)
+first = key() | move(-10,2,1)
+second = key() | rot(0,0,90) | move(18,-7,4)
+third = key() | rot(0,0,180) | move(10,18,-2)

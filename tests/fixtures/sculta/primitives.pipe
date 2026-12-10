@@ -1,0 +1,3 @@
+units("mm")
+block = box(12, 8, 6, z0=0)
+pin = cyl(3, 10, z0=1, segs=64) | move(18,0,0)

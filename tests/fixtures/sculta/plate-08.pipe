@@ -1,0 +1,4 @@
+units("mm")
+bore_radius = 4
+plate = box(40, 24, 6, z0=0) | cut(cyl(bore_radius, 8, z0=-1))
+marker = box(11, 7, 3, z0=13)

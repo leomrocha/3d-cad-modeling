@@ -1,0 +1,4 @@
+units("cm")
+bore_radius = 999
+marker = marker | move(0,0,50)
+bad = box(1,1,1) | unsupported_sculta_operation()
