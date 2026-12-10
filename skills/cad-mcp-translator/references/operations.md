@@ -46,7 +46,20 @@ Use the [fixture checker](../scripts/bore_check.py) only for its documented fixt
 
 ## Sculta MCP modeling and export
 
-1. Select an existing Sculta stdio MCP deployment and a job-owned directory. Discover its version and the `eval`, `inspect`, `tx` and `export` schemas through the configured client. Use a separate process and scene for the fixture. When the deployed server supports file roots, configure its root to the job directory. [Sculta MCP reference](https://github.com/wrong-nebula/sculta/blob/main/docs/reference/apis.md#mcp-tools)
+1. Select an existing Sculta stdio MCP deployment and a job-owned directory. Discover its version and the `eval`, `inspect`, `tx` and `export` schemas through the configured client. Use a separate process and scene for the fixture. The published npm server `sculta-3d@0.4.6` has no root flag. Its working directory resolves relative paths. Host and Node permissions control file access. [Sculta MCP reference](https://github.com/wrong-nebula/sculta/blob/main/docs/reference/apis.md#mcp-tools)
+   The following launch was tested with Node.js 24.11.1. From the job directory containing the existing `runtime/node_modules/sculta-3d` installation and the owned `fixture` directory, run:
+
+   ```sh
+   sculta_job_root="$PWD"
+   cd "$sculta_job_root/fixture" || exit 1
+   env -u NODE_OPTIONS -u SCULTA_MCP_LOG node --permission \
+     --allow-fs-read="$sculta_job_root/runtime" \
+     --allow-fs-read="$sculta_job_root/fixture" \
+     --allow-fs-write="$sculta_job_root/fixture" \
+     "$sculta_job_root/runtime/node_modules/sculta-3d/bin/sculta-mcp.mjs"
+   ```
+
+   Two sessions wrote a relative GLB inside the fixture and received a Node permission error on an ordinary absolute output path outside it. This check covers those paths on the tested deployment. The package declares Node.js >=18.0.0. Verify permission flag support on the selected runtime.
 2. Plan with the packaged translator. Add the discovered inventory and connection ID using the bootstrap procedure. An offline plan is documented evidence only. Check argument types and selector behavior against the actual schemas before calling tools.
 
 ```sh
@@ -57,8 +70,9 @@ python3 "$SKILL_ROOT/scripts/translator.py" --application sculta \
 3. Copy the [Sculta-Pipe fixture](../fixtures/sculta-plate.pipe) into the job directory. Preserve that file as the baseline. Use strict `eval` without export arguments and inspect `plate` and `marker` by name. Both are in a right-handed Z-up frame. Expected source bounds are 40 × 24 × 6 mm for the plate at Z = 0 to 6 mm and 11 × 7 × 3 mm for the marker at Z = 13 to 16 mm. The baseline bore diameter is 8 mm. Use the job ledger for mutations.
 4. On the owned baseline session, checkpoint with `tx` and submit an invalid operation through strict `eval`. Check the reported error and read back both named parts. Also check that inspecting an unknown part reports an error. When discovery cannot connect, report the unavailable endpoint and keep the documented plan.
 5. In a separate saved revision change only `bore_radius` from 4 mm to 5 mm. Replay the revised source in a new empty session and check the intended edit and unchanged marker. Save source revisions in the job directory for replay. A runtime checkpoint does not replace the saved source.
-6. Export each required format to a fresh path. Set `part: "plate"` for a single part and `scene: true` for the whole scene. Reopen STEP and GLB with independent readers. Check one solid for the part and two for the scene. Check the names where the writer represents them and compare the plate and marker extents and their relative placement. STEP declares millimetres and retains Z-up. Check the bore across its full depth and record whether the wall is analytic or faceted. GLB uses metres and maps source `(x, y, z)` to `(x, z, -y)`. Apply scene transforms before measuring. For this fixture use 0.01 mm for analytic STEP dimensions and 0.05 mm for GLB bounds and bore vertex radii converted to millimetres. Record representation and measurement method beside each value. [Sculta format reference](https://github.com/wrong-nebula/sculta/blob/main/docs/reference/language-and-formats.md)
-7. Record source and export hashes, Sculta version, binding, reader versions and measured results in the job receipt. Report each output separately. Retain the source and exports and close the fixture sessions after readback.
+6. Use a separate `export` call for each required output and write to a fresh path. Set `part: "plate"` for a single part and `scene: true` for the whole scene. Reopen STEP and GLB with independent readers. Check one solid for the part and two for the scene. Check the names where the writer represents them and compare the plate and marker extents and their relative placement. STEP declares millimetres and retains Z-up. Check the bore across its full depth and record whether the wall is analytic or faceted. GLB uses metres and maps source `(x, y, z)` to `(x, z, -y)`. Apply scene transforms before measuring. For this fixture use 0.01 mm for analytic STEP dimensions and 0.05 mm for GLB bounds and bore vertex radii converted to millimetres. Record representation and measurement method beside each value. [Sculta format reference](https://github.com/wrong-nebula/sculta/blob/main/docs/reference/language-and-formats.md)
+7. If recovering a combined `eval(out=[...])` call on 0.4.6, a successful evaluation updates the scene before the server writes the outputs in order. A later write error can leave the edit and earlier files in place even with `strict: true`. Before retrying, inspect the original session, check each requested path and reopen each existing output. Record the observed scene state and each file result separately in the ledger. Restore the intended model from a checkpoint or by replaying the saved source in a fresh session. Checkpoint rollback restores scene state and leaves previously written files on disk.
+8. Record source and export hashes, Sculta version, binding, reader versions and measured results in the job receipt. Report each output separately. Retain the source and exports and close the fixture sessions after readback.
 
 ## Using the local state ledger
 
