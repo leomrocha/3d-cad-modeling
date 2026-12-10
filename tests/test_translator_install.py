@@ -77,6 +77,13 @@ class TranslatorInstallation(unittest.TestCase):
                           '--bridge', 'Nilusche/OpenscadMCP', '--operation', 'edit-bore-diameter')
             self.assertEqual(planned.returncode, 0, planned.stderr)
             self.assertEqual(json.loads(planned.stdout)['status'], 'DOCUMENTED')
+            sculta = run(package / 'scripts/translator.py', '--application', 'sculta',
+                         '--bridge', 'wrong-nebula/sculta', '--operation', 'model-edit-export')
+            self.assertEqual(sculta.returncode, 0, sculta.stderr)
+            sculta_plan = json.loads(sculta.stdout)
+            self.assertEqual(sculta_plan['status'], 'DOCUMENTED')
+            self.assertEqual({step['tool'] for step in sculta_plan['steps']},
+                             {'eval', 'inspect', 'tx', 'export'})
             fixture = package / 'fixtures/plate.scad'
             original = fixture.read_bytes()
             fixture.write_bytes(original + b'// tamper')

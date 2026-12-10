@@ -8,11 +8,15 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "305e823f63ddd4f5a700fe865854edd6f93a58568d267646a135d7c17ce69ae3"
+      "sha256": "93a1499d82066663957d52f88d42f33e0d387e474553d88314a1fdc117a1e23e"
     },
     "fixtures/plate.scad": {
       "source": "fixtures/plate.scad",
       "sha256": "9a608b265b5423845e4cd3d334ce8925d2c1a3c2846792df40c12e5a7ff8f172"
+    },
+    "fixtures/sculta-plate.pipe": {
+      "source": "fixtures/sculta-plate.pipe",
+      "sha256": "a6496a0fee14490bfe1c2ca7319930adbf9778b20be18a8b4c470d101edcb2ee"
     },
     "mappings/freecad.json": {
       "source": "mappings/freecad.json",
@@ -26,6 +30,10 @@
       "source": "mappings/openscad.json",
       "sha256": "07797b38684f61b7c60d0cbdf10af61ff9a693c3f8a1ead7608599e6dce76108"
     },
+    "mappings/sculta.json": {
+      "source": "mappings/sculta.json",
+      "sha256": "eb02165387a99631ad446b042276454695c4916b3d82432fadf1289bf0e4e83a"
+    },
     "references/contributing.md": {
       "source": "references/contributing.md",
       "sha256": "a6d665f5ce6f405eb13f026fb97f54cd2b09842199198ad082eab8bd2963ea43"
@@ -36,7 +44,7 @@
     },
     "references/operations.md": {
       "source": "references/operations.md",
-      "sha256": "b2e73fafe1377e4e732601352f0ca975f445f3cdde7f9e49b76848d439e650fb"
+      "sha256": "4f4ea5d9e490dc4fce56a14543af6bea215aaf7f4854d80fd0c1f06d74ab873f"
     },
     "requirements.txt": {
       "source": "requirements.txt",
@@ -76,7 +84,7 @@
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",
-      "sha256": "1ea9c36a0ff86748a9a82ddba6916a5a83f7c92f87bf2716c42e507c3dfa13ee"
+      "sha256": "feb6e652c84ddb51e2e80d8befc8456cb451992a6107a2f6e43b9b35e1c2ab37"
     },
     "scripts/state.py": {
       "source": "scripts/state.py",

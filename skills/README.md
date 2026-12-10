@@ -126,6 +126,7 @@ Choose a modeling operation using the [operation selection procedure](../docs/mo
 
 1. [Bootstrap, adapt and verify one operation](cad-mcp-translator/references/operations.md).
 2. [Contribute a translator improvement](cad-mcp-translator/references/contributing.md).
+3. [Model, edit and export through Sculta MCP](cad-mcp-translator/references/operations.md#sculta-mcp-modeling-and-export).
 
 ## Navigation and repair
 

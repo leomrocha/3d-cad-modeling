@@ -33,7 +33,7 @@ TRANSLATOR_MODULES = ('translator.py', 'state.py', 'bore_check.py', 'package_che
 TRANSLATOR_ASSETS = (
     'SKILL.md', 'references/operations.md', 'references/contributing.md',
     'mappings/openscad.json', 'mappings/freecad.json', 'mappings/fusion.json',
-    'fixtures/plate.scad',
+    'mappings/sculta.json', 'fixtures/plate.scad', 'fixtures/sculta-plate.pipe',
 )
 TRANSLATOR_SUITES = (
     'test_translator.py', 'test_translator_state.py', 'test_translator_bore.py',

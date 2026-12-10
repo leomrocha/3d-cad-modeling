@@ -31,6 +31,7 @@ The translator reads its packaged mapping and the source procedure. With a confi
 2. **FreeCAD.** A documented edit of a named sketch constraint through the Yonosoft bridge. Offline tests cover tool selection, missing tools and changed schemas. Native save, reopen and measured readback require evidence from the selected session.
 3. **Fusion.** A discovery procedure for Autodesk's desktop MCP server. The tool mapping is filled from the running installation.
 4. **Other bridges.** The agent can create an operation mapping locally from an installed procedure, publisher documentation and the selected server's tool inventory. A successful test applies to that operation and binding.
+5. **Sculta.** The packaged mapping covers evaluation of saved Sculta-Pipe source, named part inspection and STEP or GLB export. Live checks use the selected Sculta MCP deployment. [Sculta MCP procedure](../skills/cad-mcp-translator/references/operations.md#sculta-mcp-modeling-and-export)
 
 For an offline example after installation, set SKILL_ROOT to the translator's installed directory:
 

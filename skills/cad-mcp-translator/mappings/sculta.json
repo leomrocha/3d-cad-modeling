@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "application": "sculta",
+  "bridge": "wrong-nebula/sculta",
+  "operation": "model-edit-export",
+  "source": "https://github.com/wrong-nebula/sculta/blob/main/docs/reference/apis.md#mcp-tools",
+  "quantity": "linear dimensions",
+  "unit": "mm",
+  "steps": [
+    {"action": "evaluate saved source", "tool": "eval"},
+    {"action": "inspect named parts", "tool": "inspect"},
+    {"action": "checkpoint before editing", "tool": "tx"},
+    {"action": "evaluate revised source in a fresh session", "tool": "eval"},
+    {"action": "inspect revised part and unchanged part", "tool": "inspect"},
+    {"action": "export one named part and then the whole scene", "tool": "export"}
+  ],
+  "readback": "Replay the saved Sculta-Pipe source in an owned session. Independently check the STEP and GLB files for selection scope, dimensions, units and placement."
+}
