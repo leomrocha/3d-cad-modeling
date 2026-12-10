@@ -241,7 +241,8 @@ def build(check=False, committed=False):
                 if path.is_dir():
                     continue
                 relative = path.relative_to(target)
-                if relative.parts[:2] == ('scripts', '__pycache__') and path.suffix == '.pyc':
+                if (relative.parts[0] == 'scripts' and relative.parent.name == '__pycache__'
+                        and relative.suffix == '.pyc'):
                     continue
                 if relative.as_posix() not in files:
                     raise ValueError('Unregistered asset for ' + name + ': ' + str(path.relative_to(target)))
