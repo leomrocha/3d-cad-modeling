@@ -1,5 +1,6 @@
 """Verify IFC derivatives using independent reads of native DXF and IFC."""
 
+from contextlib import contextmanager
 from functools import partial
 import hashlib
 import importlib.util
@@ -44,6 +45,12 @@ class DXFIFCExport(unittest.TestCase):
             "source_record_id": "Soil.Concrete", "revision": 1,
         }
         self.review_fixture("+\t2250")
+
+    @contextmanager
+    def export_case(self, **parameters):
+        with self.subTest(**parameters), TemporaryDirectory(dir=self.directory) as directory:
+            with patch.object(self, "directory", Path(directory)):
+                yield
 
     def review_fixture(self, density):
         source = self.directory / "manual.json"
@@ -114,8 +121,8 @@ class DXFIFCExport(unittest.TestCase):
         self.assertEqual(logger.statements, [])
         product, = result.by_type("IfcProduct")
         self.assertEqual(product.Tag, handle)
-        self.assertEqual(result.by_type("IfcRelContainedInSpatialStructure"), [])
-        self.assertEqual(result.by_type("IfcMaterialLayerSet"), [])
+        self.assertEqual(len(result.by_type("IfcRelContainedInSpatialStructure")), 0)
+        self.assertEqual(len(result.by_type("IfcMaterialLayerSet")), 0)
         association, = result.by_type("IfcRelAssociatesMaterial")
         self.assertEqual(association.RelatedObjects, (product,))
         self.assertEqual(association.RelatingMaterial.Name, "Concrete")
@@ -138,7 +145,7 @@ class DXFIFCExport(unittest.TestCase):
 
         source, handle, _ = self.drawing()
         for schema in ("IFC4", "IFC4X3_ADD2"):
-            with self.subTest(schema=schema):
+            with self.export_case(schema=schema):
                 original = self.run_export(source, handle, schema)
                 self.addCleanup(original.unlink, missing_ok=True)
                 baseline = original.read_bytes()
@@ -211,7 +218,7 @@ class DXFIFCExport(unittest.TestCase):
         for product, message in ((wall, "already has"), (typed_wall, "inherits"), (opening, "cannot have")):
             with self.subTest(product=product), self.assertRaisesRegex(ValueError, message):
                 assign_catalogue_material(model, product.GlobalId, catalogue_directory=self.catalogue, **self.identity)
-        self.assertEqual(model.by_type("IfcMaterial"), [material])
+        self.assertEqual(tuple(model.by_type("IfcMaterial")), (material,))
         self.assertEqual(layer_set.MaterialLayers, (layer,))
         self.assertEqual(model.to_string(), before)
         self.assertEqual(model.history, [])
@@ -232,7 +239,8 @@ class DXFIFCExport(unittest.TestCase):
         existing = ifcopenshell.open(str(original))
         exact = get_material(existing.by_guid(global_id))
         stored_density = self.material_properties(existing, exact, "Pset_MaterialCommon")
-        self.assertNotEqual(stored_density["MassDensity"].wrappedValue, float(density))
+        expected = ifcopenshell.create_entity("IfcMassDensityMeasure", model.schema_identifier, float(density))
+        self.assertEqual(stored_density["MassDensity"].to_string(), expected.to_string())
         rename_object(existing, global_id, "New name")
         existing.undo()
         before = existing.to_string()
@@ -241,7 +249,7 @@ class DXFIFCExport(unittest.TestCase):
         ), exact)
         self.assertEqual(existing.to_string(), before)
         self.assertEqual(len(existing.future), 1)
-        for conflict in ("value", "type", "unit", "duplicate"):
+        for conflict in ("value", "density", "type", "unit", "duplicate"):
             with self.subTest(conflict=conflict):
                 changed = ifcopenshell.open(str(original))
                 material = get_material(changed.by_guid(global_id))
@@ -249,6 +257,10 @@ class DXFIFCExport(unittest.TestCase):
                 prop, = (item for item in group.Properties if item.Name == "ThermalConductivity")
                 if conflict == "value":
                     prop.NominalValue = changed.create_entity("IfcThermalConductivityMeasure", 12.5)
+                elif conflict == "density":
+                    common, = (item for item in material.HasProperties if item.Name == "Pset_MaterialCommon")
+                    mass_density, = (item for item in common.Properties if item.Name == "MassDensity")
+                    mass_density.NominalValue = changed.create_entity("IfcMassDensityMeasure", float(density) + 0.001)
                 elif conflict == "type":
                     prop.NominalValue = changed.create_entity("IfcReal", 1.25)
                 elif conflict == "unit":
@@ -349,7 +361,7 @@ class DXFIFCExport(unittest.TestCase):
             ("IFC4", native, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
             ("IFC4X3_ADD2", rotated, (100.0, -25.0, 17.0), (0.0, -1.0, 0.0)),
         ):
-            with self.subTest(schema=schema):
+            with self.export_case(schema=schema):
                 source, handle, _ = self.drawing(binary=True, sab=source_data)
                 source_digest = hashlib.sha256(source.read_bytes()).digest()
                 target = self.run_export(source, handle, schema)
@@ -486,7 +498,7 @@ class DXFIFCExport(unittest.TestCase):
         from ifcopenshell.validate import json_logger, validate
 
         for binary, schema in ((False, "IFC2X3"), (False, "IFC4"), (True, "IFC4X3_ADD2")):
-            with self.subTest(binary=binary, schema=schema):
+            with self.export_case(binary=binary, schema=schema):
                 source, handle, expected, frame = self.drawing_with_opening(binary)
                 output = self.run_export(source, handle, schema)
                 model, product, material = self.reopened(output, handle)
@@ -564,7 +576,7 @@ class DXFIFCExport(unittest.TestCase):
             (True, "IFC4X3_ADD2", True),
         )
         for binary, schema, move_layer in cases:
-            with self.subTest(binary=binary, schema=schema, move_layer=move_layer):
+            with self.export_case(binary=binary, schema=schema, move_layer=move_layer):
                 def translate(body):
                     offset = Matrix44.translate(20, 35, -4)
                     if body.transform.is_none:

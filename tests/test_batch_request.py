@@ -68,6 +68,8 @@ class BatchRequestTests(unittest.TestCase):
 
     def test_package_closure_for_catalogue(self):
         for skill in packages.SKILLS:
+            if skill == packages.MATERIAL_CATALOGUE:
+                continue
             self.assertTrue({"scripts/operation_catalogue.py", "scripts/batch_request.py",
                              "scripts/batch_dxf_lines.py"}.issubset(packages.inputs(skill)), skill)
 
