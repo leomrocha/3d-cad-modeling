@@ -22,6 +22,21 @@ class CurrentPackages(unittest.TestCase):
     def test_catalogues_cover_current_tools(self):
         self.assertEqual(builder.check_registrations()['result'], 'PASS')
 
+    def test_material_catalogue_contains_only_its_own_workflow(self):
+        package = ROOT / 'skills/material-catalogue'
+        files = json.loads((package / 'package-manifest.json').read_text())['files']
+        self.assertLessEqual({
+            'scripts/material_catalogue.py',
+            'scripts/material_catalogue_cli.py',
+            'scripts/material_catalogue_download.py',
+            'scripts/material_catalogue_store.py',
+            'scripts/package_check.py',
+        }, files.keys())
+        for helper in ('operation_catalogue.py', 'batch_request.py', 'batch_dxf_lines.py'):
+            with self.subTest(helper=helper):
+                self.assertNotIn(f'scripts/{helper}', files)
+                self.assertFalse((package / 'scripts' / helper).exists())
+
 
 class PackageLifecycle(unittest.TestCase):
     def setUp(self):

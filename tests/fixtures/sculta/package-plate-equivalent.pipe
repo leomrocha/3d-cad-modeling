@@ -1,0 +1,4 @@
+units("mm")
+bore = 10
+plate = box(60,40,10,z0=0) | move(30,20,0)
+  | cut(cyl(bore/2,12,segs=96,z0=-1) | move(17,23,0))

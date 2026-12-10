@@ -1,10 +1,13 @@
 """Optional acceptance tests for the published Sculta MCP 0.4.6 server.
 
 Set SCULTA_MCP_ENTRY to the local published entry point. Run with an existing
-Python interpreter providing CadQuery, OCP, NumPy and trimesh. Optionally set
+Python interpreter providing CadQuery, OCP, NumPy, trimesh, NetworkX, Pillow
+and Shapely. Optionally set
 SCULTA_TEST_EVIDENCE to a directory for retaining job-owned run files.
 """
+from base64 import b64decode
 from hashlib import sha256
+from io import BytesIO
 import json
 import math
 import os
@@ -16,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +32,8 @@ TOOLS = {'eval', 'inspect', 'tx', 'export'}
 LOFT_CORNERS = {(-7.5, -4.5, 9.0), (7.5, -4.5, 9.0),
                 (-7.5, 4.5, 9.0), (7.5, 4.5, 9.0)}
 LOFT_MISSING = {(-7.5, 4.5, 9.0), (7.5, -4.5, 9.0)}
+LOFT_HEIGHTS = (.001, 4.5, 9, 13.5, 17.999)
+MOVE_MARKER = 'marker = marker | move(0,0,9)'
 
 
 def fixture(name):
@@ -94,16 +101,28 @@ class StdioSession:
         self.process.stdin.write(json.dumps(message) + '\n')
         self.process.stdin.flush()
 
-    def request(self, method, params):
+    def send_request(self, method, params):
         self.request_id += 1
         self.send(id=self.request_id, method=method, params=params)
+
+    def wait_readable(self, method):
         if not self.selector.select(timeout=15):
             raise TimeoutError(f'{method} request {self.request_id}')
+
+    def request(self, method, params):
+        self.send_request(method, params)
+        self.wait_readable(method)
         reply = json.loads(self.process.stdout.readline())
         self.events.append({'server': reply})
         if reply.get('id') != self.request_id or 'result' not in reply:
             raise AssertionError(reply)
         return reply['result']
+
+    def abandon_response(self, method, params):
+        self.send_request(method, params)
+        self.wait_readable(method)
+        self.events.append({'client_read_abandoned': self.request_id})
+        return self.close()
 
     def close(self):
         if self.process.stdin.closed:
@@ -187,13 +206,16 @@ class ScultaMcpAcceptance(unittest.TestCase):
         self.assertEqual(session.close(), 0)
         self.assertEqual((session.path / 'server.stderr').read_text(), '')
 
-    def call(self, session, tool, error=False, **args):
+    def call_content(self, session, tool, error=False, **args):
         schema = session.schemas[tool]
         self.assertLessEqual(set(args), set(schema['inputSchema']['properties']))
         self.assertLessEqual(set(schema['inputSchema'].get('required', [])), set(args))
         result = session.request('tools/call', dict(name=schema['name'], arguments=args))
         self.assertIs(result['isError'], error, result)
-        return result['content'][0]['text']
+        return result['content']
+
+    def call(self, session, tool, error=False, **args):
+        return self.call_content(session, tool, error, **args)[0]['text']
 
     def evaluate(self, session, name, source=None):
         code = fixture(name) if source is None else source
@@ -243,6 +265,31 @@ class ScultaMcpAcceptance(unittest.TestCase):
 
     def near(self, actual, expected, tolerance=.01):
         self.np.testing.assert_allclose(actual, expected, rtol=0, atol=tolerance)
+
+    def step_vertices(self, solid):
+        return frozenset(tuple(round(c, 5) for c in v.toTuple()) for v in solid.Vertices())
+
+    def mesh_vertices(self, mesh):
+        return frozenset(tuple(v) for v in self.np.round(mesh.vertices, 5))
+
+    def assert_same_scene(self, actual, expected):
+        actual_step, actual_meshes = actual
+        expected_step, expected_meshes = expected
+        a = {self.step_vertices(solid): solid for solid in actual_step.solids().vals()}
+        b = {self.step_vertices(solid): solid for solid in expected_step.solids().vals()}
+        self.assertEqual(len(actual_step.solids().vals()), len(expected_step.solids().vals()))
+        self.assertEqual(a.keys(), b.keys())
+        for key in a:
+            self.near(self.bounds(a[key]), self.bounds(b[key]))
+            self.near(a[key].Volume(), b[key].Volume())
+            self.assertCountEqual([face.geomType() for face in a[key].Faces()],
+                                  [face.geomType() for face in b[key].Faces()])
+        self.assertEqual(actual_meshes.keys(), expected_meshes.keys())
+        for name, mesh in actual_meshes.items():
+            other = expected_meshes[name]
+            self.assertEqual(self.mesh_vertices(mesh), self.mesh_vertices(other))
+            self.assertEqual(mesh.euler_number, other.euler_number)
+            self.near(mesh.volume, other.volume)
 
     def single(self, session, part, bounds=None, volume=None, mesh_volume=None):
         inspected = self.call(session, 'inspect', part=part)
@@ -297,7 +344,14 @@ class ScultaMcpAcceptance(unittest.TestCase):
                 scene, meshes = self.export(session, 'whole-scene')
                 self.assertEqual(len(scene.solids().vals()), 2)
                 self.assertEqual(set(meshes), {'plate', 'marker'})
-                self.near(meshes['marker'].bounds, [[-5.5, -3.5, 13], [5.5, 3.5, 16]], .05)
+                marker_bounds = [[-5.5, -3.5, 13], [5.5, 3.5, 16]]
+                scene_plate, scene_marker = sorted(scene.solids().vals(),
+                                                   key=lambda solid: solid.BoundingBox().zmin)
+                self.assert_same_scene((scene.newObject([scene_plate]), {'plate': meshes['plate']}),
+                                       (step, {'plate': mesh}))
+                self.near(self.bounds(scene_marker), marker_bounds)
+                self.near(scene_marker.Volume(), 231)
+                self.near(meshes['marker'].bounds, marker_bounds, .05)
                 self.near(meshes['marker'].volume, 231, .1)
                 self.close_session(session)
 
@@ -370,6 +424,8 @@ class ScultaMcpAcceptance(unittest.TestCase):
         self.assertEqual(len(face.Vertices()), 8)
 
     def measure_rectangular_loft(self, name, source=None):
+        from shapely.geometry import Polygon
+
         session = self.open_session(name)
         self.evaluate(session, name, source)
         step, mesh, inspection = self.single(session, 'taper', [[-10, -6, 0], [10, 6, 18]])
@@ -379,26 +435,60 @@ class ScultaMcpAcceptance(unittest.TestCase):
         missing = LOFT_CORNERS - vertices
         inspected_volume = float(re.search(r'\bvol=([\d.]+)', inspection)[1])
         values = [inspected_volume, solid.Volume(), mesh.volume, face.Area()]
-        return session, values, missing
+        self.assertEqual(mesh.euler_number, 2)
+        self.assertEqual(len(solid.Shells()), 1)
+        # Independent readback of the released 0.4.6 default, with collinear samples simplified.
+        signature = json.loads((FIXTURES / 'tapered-loft-0.4.6-sections.json').read_text())
+        outlines = {}
+        for z in LOFT_HEIGHTS:
+            section, = step.section(z).faces().vals()
+            self.assertEqual(len(section.Wires()), 1)
+            self.assertTrue(all(edge.geomType() == 'LINE' for edge in section.Edges()))
+            step_xy = [(v.X, v.Y) for v in section.outerWire().Vertices()]
+            loop, = mesh.section(plane_origin=[0, 0, z], plane_normal=[0, 0, 1]).discrete
+            self.near(loop[0], loop[-1])
+            a, b = [axis * (1 - z / 36) for axis in (10, 6)]
+            nominal = Polygon([(-a, -b), (a, -b), (a, b), (-a, b)])
+            for fmt, xy in (('step', step_xy), ('glb', loop[:, :2].tolist())):
+                outline = Polygon(xy)
+                self.assertTrue(outline.is_valid and outline.area > 0, (fmt, z, xy))
+                recorded = Polygon(signature[fmt][str(z)])
+                outlines.setdefault(fmt, {})[z] = dict(
+                    xy_mm=xy, area_mm2=outline.area,
+                    nominal_difference_mm2=outline.symmetric_difference(nominal).area,
+                    signature_difference_mm2=outline.symmetric_difference(recorded).area,
+                    nominal_boundary_distance_mm=outline.boundary.hausdorff_distance(nominal.boundary),
+                    signature_boundary_distance_mm=outline.boundary.hausdorff_distance(recorded.boundary))
+        return session, values, missing, outlines
+
+    def assert_loft_outline(self, outlines, reference):
+        for fmt, sections in outlines.items():
+            for z, data in sections.items():
+                self.assertLess(data[f'{reference}_difference_mm2'], .002, (fmt, z, data))
+                self.assertLess(data[f'{reference}_boundary_distance_mm'], .002, (fmt, z, data))
 
     def test_rectangular_loft_explicit_segments_control(self):
-        session, values, missing = self.measure_rectangular_loft('tapered-loft-segs16', loft_control())
+        session, values, missing, outlines = self.measure_rectangular_loft('tapered-loft-segs16', loft_control())
+        dump(session.path / 'S06-control.json', dict(values=values, outlines=outlines))
         self.near(values, [2520, 2520, 2520, 135])
         self.assertEqual(missing, set())
-        dump(session.path / 'S06-control.json', dict(status='PASS', values=values))
+        self.assert_loft_outline(outlines, 'nominal')
 
     def test_rectangular_loft_default_segments_provider_signature(self):
-        session, values, missing = self.measure_rectangular_loft('tapered-loft')
+        session, values, missing, outlines = self.measure_rectangular_loft('tapered-loft')
         nominal = [2520, 2520, 2520, 135]
         report = session.path / 'S06-geometry.json'
+        evidence = dict(values=values, missing_corners_mm=sorted(missing),
+                        nominal_values=nominal, outlines=outlines)
+        dump(report, dict(geometry_status='FAIL', **evidence))
         if not missing and self.np.allclose(values, nominal, atol=.01, rtol=0):
-            dump(report, dict(status='PASS', values=values))
+            self.assert_loft_outline(outlines, 'nominal')
+            dump(report, dict(geometry_status='PASS', **evidence))
             return
         self.near(values, [2501.333, 2501.3333296, 2501.3331851, 133.9999999])
         self.assertEqual(missing, LOFT_MISSING)
-        dump(report, dict(status='KNOWN_PROVIDER_DEFECT', version='0.4.6', values=values,
-                          missing_corners_mm=sorted(missing), nominal_values=nominal))
-        self.skipTest(f'Sculta 0.4.6 S06 provider geometry defect reproduced. Evidence: {report}')
+        self.assert_loft_outline(outlines, 'signature')
+        dump(report, dict(geometry_status='FAIL', signature_status='PASS', version='0.4.6', **evidence))
 
     def test_shifted_three_section_loft(self):
         session = self.open_session('shifted-loft')
@@ -414,6 +504,8 @@ class ScultaMcpAcceptance(unittest.TestCase):
         self.evaluate(session, 'repeated-instances')
         step, meshes = self.export(session, 'whole-scene')
         self.assertEqual(set(meshes), {'first', 'second', 'third'})
+        raw_scene = self.trimesh.load_scene(session.path / 'exports/whole-scene.glb')
+        self.assertEqual(len({raw_scene.graph[node][1] for node in raw_scene.graph.nodes_geometry}), 1)
         profile = [(0, 0), (8, 0), (8, 2), (3, 2), (3, 5), (0, 5)]
         expected = set()
         for name, rotation, shift in (
@@ -425,70 +517,229 @@ class ScultaMcpAcceptance(unittest.TestCase):
             xy = self.np.array(profile) @ self.np.array(rotation).T + shift[:2]
             vertices = frozenset((x, y, z) for x, y in xy for z in (shift[2], shift[2] + 4))
             expected.add(vertices)
-            self.assertEqual({tuple(v) for v in self.np.round(meshes[name].vertices, 3)}, vertices)
+            self.assertEqual(self.mesh_vertices(meshes[name]), vertices)
             self.near(meshes[name].volume, 100, .1)
+            named_step, named_meshes = self.export(session, name, part=name)
+            named_solid, = named_step.solids().vals()
+            self.assertEqual(self.step_vertices(named_solid), vertices)
+            self.near(named_solid.Volume(), 100)
+            self.assertEqual(set(named_meshes), {name})
+            self.assertEqual(self.mesh_vertices(named_meshes[name]), vertices)
+            self.near(named_meshes[name].volume, 100, .1)
         self.assertEqual(len(step.solids().vals()), 3)
-        self.assertEqual({
-            frozenset(tuple(round(c, 3) for c in v.toTuple()) for v in solid.Vertices())
-            for solid in step.solids().vals()
-        }, expected)
+        self.assertEqual({self.step_vertices(solid) for solid in step.solids().vals()}, expected)
 
-    def test_inch_exports_reopen_at_physical_scale(self):
-        session = self.open_session('inch')
-        self.evaluate(session, 'units-in')
+    def test_unit_exports_reopen_at_physical_scale(self):
         bounds = [[-7.62, -13.97, 2.54], [17.78, -1.27, 8.89]]
-        self.single(session, 'unit_block', bounds, 25.4 * 12.7 * 6.35)
-        self.assertIn("'INCH'", (session.path / 'exports/unit_block.step').read_text())
+        volume = 25.4 * 12.7 * 6.35
+        for unit, name, scale, declaration in (
+            ('mm', 'millimeter', 1, '.MILLI.'), ('cm', 'centimeter', 10, '.CENTI.'),
+            ('m', 'meter', 1000, 'SI_UNIT($,.METRE.)'), ('in', 'inch', 25.4, "'INCH'"),
+        ):
+            with self.subTest(unit=unit):
+                session = self.open_session(f'units-{unit}')
+                self.evaluate(session, f'units-{unit}')
+                self.single(session, 'unit_block', bounds, volume)
+                raw_step = (session.path / 'exports/unit_block.step').read_text()
+                assigned, = re.findall(r'GLOBAL_UNIT_ASSIGNED_CONTEXT\(\(([^)]+)\)\)', raw_step)
+                units = set(assigned.split(','))
+                length_unit, = [line for line in raw_step.splitlines() if 'LENGTH_UNIT()' in line
+                                and line.split('=', 1)[0] in units]
+                self.assertIn(declaration, length_unit)
+                for fmt in ('3mf', 'stl', 'obj'):
+                    rel_path = f'exports/unit_block.{fmt}'
+                    self.call(session, 'export', path=rel_path, part='unit_block')
+                    path = session.path / rel_path
+                    if fmt == '3mf':
+                        with ZipFile(path) as archive:
+                            model_path, = [p for p in archive.namelist() if p.endswith('.model')]
+                            model = ElementTree.fromstring(archive.read(model_path))
+                        self.assertEqual(model.attrib['unit'], name)
+                        vertices = self.np.array([[float(v.attrib[axis]) for axis in 'xyz']
+                                                  for v in model.findall('.//{*}vertex')])
+                        native_bounds = [vertices.min(axis=0), vertices.max(axis=0)]
+                    else:
+                        mesh = self.trimesh.load_mesh(path)
+                        self.assertTrue(mesh.is_watertight)
+                        native_bounds = mesh.bounds
+                    scaled = self.np.array(native_bounds) * scale
+                    self.near(scaled, bounds, .05)
+                    dump(session.path / f'{fmt}-readback.json', dict(
+                        bounds_mm=scaled.tolist(), sha256=sha256(path.read_bytes()).hexdigest()))
 
-    def test_transaction_failure_undo_reset_and_replay(self):
+    def test_selected_svg_and_png_readback(self):
+        from PIL import Image
+
+        session = self.open_session('visual-exports')
+        self.evaluate(session, 'plate-08')
+        self.call(session, 'export', path='exports/plate.svg', part='plate')
+        svg_path = session.path / 'exports/plate.svg'
+        svg = ElementTree.parse(svg_path).getroot()
+        self.assertEqual(svg.tag, '{http://www.w3.org/2000/svg}svg')
+        self.assertEqual(svg.attrib['viewBox'], '0 0 1200 900')
+        lines = svg.findall('.//{*}line')
+        self.assertGreater(len(lines), 4)
+        self.assertTrue(all(math.isfinite(float(line.attrib[key]))
+                            for line in lines for key in ('x1', 'y1', 'x2', 'y2')))
+
+        content = self.call_content(session, 'export', path='exports/plate.png',
+                                    part='plate', size=320, view='top')
+        inline, = [block for block in content if block['type'] == 'image']
+        self.assertEqual(inline['mimeType'], 'image/png')
+        data = b64decode(inline['data'], validate=True)
+        self.assertEqual(data, (session.path / 'exports/plate.png').read_bytes())
+        with Image.open(BytesIO(data), formats=('PNG',)) as image:
+            image.load()
+            self.assertEqual(image.size, (320, 320))
+            self.assertEqual(image.mode, 'RGB')
+            self.assertTrue(any(low != high for low, high in image.getextrema()))
+        dump(session.path / 'visual-readback.json', dict(
+            svg=dict(viewbox=svg.attrib['viewBox'], lines=len(lines),
+                     sha256=sha256(svg_path.read_bytes()).hexdigest()),
+            png=dict(size_px=[320, 320], mode='RGB', inline_matches_disk=True,
+                     sha256=sha256(data).hexdigest())))
+
+    def test_relative_mesh_import_and_editable_equivalent(self):
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+
+        bounds = [[0, 0, 0], [60, 40, 10]]
+        source = FIXTURES / 'imported-plate.stl'
+        session = self.open_session('imported-mesh')
+        shutil.copyfile(source, session.path / source.name)
+        original = self.trimesh.load_mesh(source)
+        expected_volume = 24000 - 10 * 48 * 5**2 * math.sin(math.tau / 96)
+        self.assertTrue(original.is_watertight)
+        self.near(original.volume, expected_volume, .1)
+        self.evaluate(session, 'imported-mesh')
+        selected, mesh, _ = self.single(session, 'imported_plate', bounds, expected_volume)
+        scene, meshes = self.export(session, 'whole-scene')
+        self.assert_same_scene((scene, meshes), (selected, {'imported_plate': mesh}))
+        editable = self.open_session('editable-plate')
+        self.evaluate(editable, 'package-plate-equivalent')
+        editable_step, editable_mesh, _ = self.single(
+            editable, 'plate', bounds, 24000 - 250 * math.pi, expected_volume)
+        cylinder_wall, = [f for f in editable_step.faces().vals() if f.geomType() == 'CYLINDER']
+        cylinder = BRepAdaptor_Surface(cylinder_wall.wrapped).Cylinder()
+        self.near(cylinder.Location().Coord()[:2], [17, 23])
+        self.near(cylinder.Radius(), 5)
+        self.near([cylinder_wall.BoundingBox().zmin, cylinder_wall.BoundingBox().zmax], [0, 10])
+
+        solid, = selected.solids().vals()
+        vertices, faces = solid.tessellate(.005)
+        imported_step_mesh = self.trimesh.Trimesh(vertices=[v.toTuple() for v in vertices], faces=faces)
+        for model in (original, mesh, imported_step_mesh, editable_mesh):
+            self.assertTrue(model.is_watertight)
+            self.assertEqual(model.euler_number, 0)
+            self.near(model.bounds, bounds)
+            for z in (.01, 2, 5, 8, 9.99):
+                section = model.section(plane_origin=[0, 0, z], plane_normal=[0, 0, 1])
+                outer, bore = sorted(section.discrete, key=lambda loop: self.np.ptp(loop[:, 0]), reverse=True)
+                self.near([outer[:, :2].min(axis=0), outer[:, :2].max(axis=0)], [[0, 0], [60, 40]])
+                self.near([bore[:, :2].min(axis=0), bore[:, :2].max(axis=0)], [[12, 18], [22, 28]])
+                radii = self.np.linalg.norm(bore[:, :2] - [17, 23], axis=1)
+                self.assertGreaterEqual(radii.size, 96)
+                self.near(radii, 5, .01)
+
+        missing = self.open_session('missing-mesh')
+        refusal = self.call(missing, 'eval', error=True,
+                            code='imported_plate = load("absent-live-mesh.stl")', strict=True)
+        self.assertIn('absent-live-mesh.stl', refusal)
+        self.assertIn('parts=0', self.call(missing, 'inspect'))
+
+    def test_transaction_failure_undo_rollback_and_reset(self):
         session = self.open_session('transaction')
         self.evaluate(session, 'plate-08')
+        before = self.export(session, 'baseline')
         self.call(session, 'tx', action='checkpoint', tag='baseline')
-        self.call(session, 'eval', error=True, code=fixture('rollback-failure'), strict=True)
-        self.call(session, 'inspect', error=True, part='bad')
+        invalid = self.call(session, 'eval', error=True, code=fixture('rollback-failure'), strict=True)
+        self.assertIn("unknown pipeline op 'unsupported_sculta_operation'", invalid)
+        self.assertIn("unknown part 'bad'", self.call(session, 'inspect', error=True, part='bad'))
+        self.assertIn('parts=2 unit=mm', self.call(session, 'inspect'))
+        self.assert_same_scene(self.export(session, 'after-failure'), before)
         self.evaluate(session, 'rollback-scalar-probe')
         self.single(session, 'rollback_scalar_probe', [[-2, -1, -1], [2, 1, 1]], 16)
-        self.call(session, 'eval', code='marker = marker | move(0,0,9)', strict=True)
+        before_move = self.export(session, 'with-scalar-probe')
+        self.call(session, 'eval', code=MOVE_MARKER, strict=True)
+        self.near(self.export(session, 'moved')[1]['marker'].bounds[:, 2], [22, 25])
         self.call(session, 'tx', action='undo')
-        self.single(session, 'marker', [[-5.5, -3.5, 13], [5.5, 3.5, 16]], 231)
+        self.assert_same_scene(self.export(session, 'after-undo'), before_move)
+        self.call(session, 'tx', action='rollback', tag='baseline')
+        self.assert_same_scene(self.export(session, 'after-rollback'), before)
         self.call(session, 'tx', action='reset')
-        self.call(session, 'inspect', error=True, part='marker')
-        self.close_session(session)
-        replay = self.open_session('transaction-replay')
-        self.call(replay, 'inspect', error=True, part='marker')
+        self.assertIn('parts=0', self.call(session, 'inspect'))
+        missing_scalar = self.call(session, 'eval', error=True, code=fixture('rollback-scalar-probe'),
+                                   strict=True)
+        self.assertIn("unknown identifier 'bore_radius'", missing_scalar)
+        missing_checkpoint = self.call(session, 'tx', error=True, action='rollback', tag='baseline')
+        self.assertIn("unknown checkpoint 'baseline'", missing_checkpoint)
+        self.assertIn('parts=0', self.call(session, 'inspect'))
+
+    def test_abandoned_response_disconnect_and_explicit_replay(self):
+        original = self.open_session('replay-original')
+        self.evaluate(original, 'plate-08')
+        pre = self.export(original, 'pre-edit')
+        self.call(original, 'eval', code=MOVE_MARKER, strict=True)
+        post = self.export(original, 'post-edit')
+        self.near(pre[1]['marker'].bounds[:, 2], [13, 16])
+        self.near(post[1]['marker'].bounds[:, 2], [22, 25])
+        for scene, marker_z in ((pre[0], [13, 16]), (post[0], [22, 25])):
+            plate, marker = sorted(scene.solids().vals(), key=lambda solid: solid.BoundingBox().zmin)
+            self.near(self.np.array(self.bounds(plate))[:, 2], [0, 6])
+            self.near(self.np.array(self.bounds(marker))[:, 2], marker_z)
+        self.close_session(original)
+
+        discarded = self.open_session('replay-disconnect')
+        self.evaluate(discarded, 'plate-08')
+        self.assert_same_scene(self.export(discarded, 'pre-edit'), pre)
+        self.assertEqual(discarded.abandon_response('tools/call', dict(
+            name=discarded.schemas['eval']['name'], arguments=dict(code=MOVE_MARKER, strict=True))), 0)
+        self.assertEqual(discarded.events[-2:], [
+            {'client_read_abandoned': discarded.request_id}, {'process_exit': 0}])
+
+        replay = self.open_session('replay-fresh')
+        self.assertIn('parts=0', self.call(replay, 'inspect'))
         self.evaluate(replay, 'plate-08')
-        self.single(replay, 'marker', [[-5.5, -3.5, 13], [5.5, 3.5, 16]], 231)
+        self.assert_same_scene(self.export(replay, 'pre-edit'), pre)
+        self.call(replay, 'eval', code=MOVE_MARKER, strict=True)
+        self.assert_same_scene(self.export(replay, 'post-edit'), post)
 
     def test_partial_export_isolation_and_checkpoint_recovery(self):
         session = self.open_session('partial-export')
         self.evaluate(session, 'plate-08')
         self.call(session, 'tx', action='checkpoint', tag='baseline')
+        baseline = self.export(session, 'baseline')
         forbidden = self.run_dir / 'outside.glb'
-        self.call(session, 'export', error=True, path=str(forbidden), part='plate')
+        denied = self.call(session, 'export', error=True, path=str(forbidden), part='plate')
+        self.assertIn('Access to this API has been restricted. Use --allow-fs-write', denied)
         self.assertFalse(forbidden.exists())
         self.assertEqual(session.request('ping', {}), {})
-        self.call(session, 'inspect', error=True, part='missing')
-        self.call(session, 'export', error=True, path='exports/refused.invalid', part='plate')
+        missing = self.call(session, 'inspect', error=True, part='missing')
+        self.assertIn("unknown part 'missing'", missing)
+        unsupported = self.call(session, 'export', error=True, path='exports/refused.invalid', part='plate')
+        self.assertIn("unsupported export extension '.invalid'", unsupported)
         self.assertFalse((session.path / 'exports/refused.invalid').exists())
-        self.single(session, 'plate', [[-20, -12, 0], [20, 12, 6]])
+        self.assert_same_scene(self.export(session, 'after-refusals'), baseline)
         first = 'exports/partial.glb'
         second = f'{first}/output.glb'
         failed = self.call(session, 'eval', error=True, code='plate = plate | move(0,0,30)',
                            strict=True, out=[first, second], part='plate')
         self.assertRegex(failed, r'failed after eval succeeded.*?r2')
+        self.assertIn('EEXIST', failed)
+        self.assertIn(second, failed)
         self.assertIn('rev=r2', self.call(session, 'inspect', part='plate'))
         output = session.path / first
         self.assertTrue(output.is_file())
         self.assertFalse((session.path / second).exists())
         digest = sha256(output.read_bytes()).hexdigest()
         self.near(self.glb(output)['plate'].bounds[:, 2], [30, 36], .05)
-        _, moved = self.export(session, 'moved')
+        moved_step, moved = self.export(session, 'moved')
+        marker, plate = sorted(moved_step.solids().vals(), key=lambda solid: solid.BoundingBox().zmin)
+        self.near(self.np.array(self.bounds(marker))[:, 2], [13, 16])
+        self.near(self.np.array(self.bounds(plate))[:, 2], [30, 36])
         self.near(moved['plate'].bounds[:, 2], [30, 36], .05)
         self.near(moved['marker'].bounds[:, 2], [13, 16], .05)
         self.call(session, 'tx', action='rollback', tag='baseline')
-        _, restored = self.export(session, 'restored')
-        self.near(restored['plate'].bounds[:, 2], [0, 6], .05)
-        self.near(restored['marker'].bounds[:, 2], [13, 16], .05)
+        self.assert_same_scene(self.export(session, 'restored'), baseline)
         self.assertEqual(sha256(output.read_bytes()).hexdigest(), digest)
         dump(session.path / 'partial-readback.json', dict(
             first=first, sha256=digest, bounds_mm=self.glb(output)['plate'].bounds.tolist(),
