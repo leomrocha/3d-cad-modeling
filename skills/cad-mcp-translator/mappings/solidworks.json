@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "application": "solidworks",
+  "bridge": "hjbaard/SolidWorks-MCP",
+  "operation": "edit-part-dimension",
+  "source": "https://github.com/hjbaard/SolidWorks-MCP/blob/ae04021213833a4c66c5922ae630507a9a6c9e8d/src/solidworks_mcp/server.py",
+  "quantity": "driving linear size",
+  "unit": "mm",
+  "steps": [
+    {"action": "open the job-owned native part copy", "tool": "open_part"},
+    {"action": "identify the exact named driving linear dimension", "tool": "list_dimensions"},
+    {"action": "set the dimension in millimetres and inspect rebuild diagnostics", "tool": "set_dimension"},
+    {"action": "rebuild the current part", "tool": "rebuild"},
+    {"action": "read back the named dimension independently of the write response", "tool": "list_dimensions"},
+    {"action": "save the revised native part to a fresh SLDPRT path", "tool": "save_part"},
+    {"action": "export STEP from the confirmed current part", "tool": "export"}
+  ],
+  "readback": "Follow references/solidworks.md for document selection and Windows paths. Verify the dimension after rebuild and from the saved native revision. Save As can change the current document path. STEP uses the SOLIDWORKS export settings; independently check the exchange file's schema, units, frame and geometry."
+}

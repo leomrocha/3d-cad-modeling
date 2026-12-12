@@ -20,6 +20,12 @@ Run that command from a checkout containing the skill. Select the skill in the n
 
 The local conversions use whichever optional runtime the route requires. The planner and SCAD-to-Python translator use the Python standard library. A successful local CLI or library check applies to that route. Each live MCP endpoint needs its own readback evidence.
 
+## SOLIDWORKS file exchange
+
+1. Use STEP AP214 for 3D geometry in either direction. Specify the length units, coordinate origin and axes, and required assembly hierarchy and component placements. Use the existing STEP route to inspect the delivered geometry. Confirm the AP214 schema on files sent to SOLIDWORKS. [STEP inspection and conversion](../skills/cad-format-translator/references/conversion.md)
+2. Use DWG or DXF for 2D drawings or sketches. Specify the sheets or sketch, units, origin and scale.
+3. Use Pack and Go when the recipient needs editable SOLIDWORKS parts, assembly mates, linked drawings, or other referenced files. Include a separate STEP copy if the recipient also needs exchange geometry. [SOLIDWORKS file handoff](solidworks-workflows.md#3-file-exchange)
+
 ## Blender native files
 
 Convert an STL mesh to a new Blender scene (.blend), or export a named mesh from a .blend file to STL. Specify the receiving unit. If the source has no physical scale, the agent asks how long one coordinate unit is or which dimension should match another model. For example, “Export the Bracket mesh in millimetres. The two mounting-hole centres should be 50.8 mm apart, as on the reference part.” The agent reopens the result and checks that distance.

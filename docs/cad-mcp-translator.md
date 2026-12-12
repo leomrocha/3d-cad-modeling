@@ -32,6 +32,7 @@ The translator reads its packaged mapping and the source procedure. With a confi
 3. **Fusion.** A discovery procedure for Autodesk's desktop MCP server. The tool mapping is filled from the running installation.
 4. **Other bridges.** The agent can create an operation mapping locally from an installed procedure, publisher documentation and the selected server's tool inventory. A successful test applies to that operation and binding.
 5. **Sculta.** The packaged mapping covers evaluation of saved Sculta-Pipe source, named part inspection and STEP or GLB export. Live checks use the selected Sculta MCP deployment. [Sculta MCP procedure](../skills/cad-mcp-translator/references/operations.md#sculta-mcp-modeling-and-export)
+6. **SOLIDWORKS.** The packaged mapping prepares a documented offline plan for a named part dimension edit through `hjbaard/SolidWorks-MCP`. The procedure states which operations the pinned bridge exposes. [SOLIDWORKS handoff guide](solidworks-workflows.md) · [Bundled procedure](../skills/cad-mcp-translator/references/solidworks.md)
 
 For an offline example after installation, set SKILL_ROOT to the translator's installed directory:
 

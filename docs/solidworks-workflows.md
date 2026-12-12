@@ -1,0 +1,28 @@
+---
+layout: default
+title: SOLIDWORKS operation and file handoffs
+---
+
+# SOLIDWORKS operation and file handoffs
+
+## 1. MCP operation plan
+
+1. **Inputs.** The part revision, exact driving linear dimension name, target in millimetres, readback tolerance, and a fixed datum. Supply Windows paths for the scratch part, native output and STEP output, plus the corresponding caller-side file locations.
+2. **Outputs.** An offline plan for the pinned `hjbaard/SolidWorks-MCP` bridge with the seven ordered operations, tool arguments, document checks and output requirements. The recipient uses a job-owned part copy and supplies the SOLIDWORKS STEP settings. [Bundled MCP procedure](../skills/cad-mcp-translator/references/solidworks.md#1-prepare-the-mcp-plan)
+3. **Example request.** “Prepare a SOLIDWORKS MCP plan offline for `Bracket.SLDPRT`. Set `D1@Sketch1` to 12 mm. Use `C:\CAD\job\Bracket-Working.SLDPRT` as the scratch part and `C:\CAD\job\Bracket-Revised.SLDPRT` and `C:\CAD\job\Bracket-Revised.step` as the outputs. Check a 0.01 mm readback tolerance and record the length between the two unchanged mounting faces.”
+
+## 2. VBA macro handoff
+
+1. **Inputs.** The source `.SLDPRT` path, dimension name, target in millimetres, and fresh native and STEP output paths. The example uses a self-contained, single-configuration part.
+2. **Outputs.** A VBA module and recipient instructions. The macro reports the dimension readback, rebuild result, native save and STEP export. [VBA procedure](../skills/cad-mcp-translator/references/solidworks.md#3-prepare-the-vba-handoff) · [VBA module](../skills/cad-mcp-translator/examples/EditPartDimension.bas)
+3. **Example request.** “Prepare the VBA handoff for `C:\CAD\source\Bracket.SLDPRT`. Set `D1@Sketch1` to 12 mm. Write `C:\CAD\job\Bracket-Revised.SLDPRT` and `C:\CAD\job\Bracket-Revised.step`. Include the rebuild result and the dimension readback in millimetres.”
+
+## 3. File exchange
+
+1. **Inputs.** The source files, direction of exchange, target file type, length units, coordinate origin and axes, and required assembly hierarchy. Identify the sheets or sketch entities for a 2D handoff and the native dependencies for an editable handoff.
+2. **SOLIDWORKS → 3dmodeling.** Use **File > Save As**, select STEP AP214 and open **Options**. Select solid or surface geometry to match the request. Select the intended output coordinate system or use the document origin and axes. Record that choice and the source configuration. For an assembly exported as separate STEP component files, include the top-level file and all referenced files. Retain any generated `.err` file with the export record. On receipt, check the STEP header for the AP214 `AUTOMOTIVE_DESIGN` schema, inspect the declared length units, and compare the dimensions, solid count, and assembly occurrence placements with the request. [SOLIDWORKS STEP export options](https://help.solidworks.com/2026/english/SolidWorks/sldworks/HIDD_EXPORT_OPTIONS_STEP.htm?id=18.18.28.2) · [STEP inspection](../skills/cad-format-translator/references/conversion.md#inspect-step-bodies-by-occurrence)
+3. **3dmodeling → SOLIDWORKS.** Produce STEP AP214 with a writer that supports the protocol and the required assembly structure. Check the header, record the unit and frame, and supply one reference dimension and the required component hierarchy and placements. The recipient opens the file with the **STEP AP203/214/242** filter, selects the import settings for the intended structure, and compares the import with the handoff record. [SOLIDWORKS STEP support](https://help.solidworks.com/2026/english/SolidWorks/Sldworks/c_Step_Files.htm) · [SOLIDWORKS STEP import](https://help.solidworks.com/2024/english/SolidWorks/sldworks/t_reading_step_iges_acis_sw.htm?id=18.18.8) · [Existing conversion routes](cad-format-translator.md)
+4. **2D DWG or DXF.** Use a drawing export when the handoff needs sheets and views. Record the sheets, views, scale, units and any layer mapping. For a sketch export from a part, select the sketch view under **Annotation views** in the DXF/DWG output and inspect the cleanup preview. Record the sketch plane, origin, axes, units and entities. On import into SOLIDWORKS, the DXF/DWG Import Wizard can create a drawing or a 2D sketch in a part. Compare an imported dimension with the reference value. [SOLIDWORKS drawing export](https://help.solidworks.com/2026/english/SolidWorks/slddxf/t_map_entities_on_export_to_dwg.htm?id=17.22.8) · [Part sketch export](https://help.solidworks.com/2026/english/SolidWorks/sldworks/c_color_exported_sketch.htm?id=17.18.10.10) · [SOLIDWORKS DWG and DXF import](https://help.solidworks.com/2025/english/SolidWorks/slddxf/t_importingdxfdwg.htm?format=P&value=)
+5. **Editable native handoff.** Use Pack and Go for the `.SLDPRT`, `.SLDASM` and `.SLDDRW` files and the required references. Include linked drawings as needed and preserve the folders or verify the flattened names are unique. Native parts and assemblies carry the editable feature history and assembly mates. Include a separate STEP copy when `3dmodeling` also needs the geometry. [SOLIDWORKS Pack and Go](https://help.solidworks.com/2026/English/SolidWorks/sldworks/c_pack_and_go.htm)
+6. **Outputs.** The requested STEP, DWG or DXF, or Pack and Go folder or ZIP, with a record of the units, frame, structure, and required checks.
+7. **Example request.** “Prepare the file exchange for the `Bracket Mount` assembly. Request STEP AP214 in millimetres with the assembly origin and axes, component hierarchy and placements. Request a Pack and Go ZIP with the editable assembly, all referenced parts and its linked drawing.”

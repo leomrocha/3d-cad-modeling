@@ -84,6 +84,14 @@ class TranslatorInstallation(unittest.TestCase):
             self.assertEqual(sculta_plan['status'], 'DOCUMENTED')
             self.assertEqual({step['tool'] for step in sculta_plan['steps']},
                              {'eval', 'inspect', 'tx', 'export'})
+            solidworks = run(package / 'scripts/translator.py', '--application', 'solidworks',
+                             '--bridge', 'hjbaard/SolidWorks-MCP', '--operation', 'edit-part-dimension')
+            self.assertEqual(solidworks.returncode, 0, solidworks.stderr)
+            solidworks_plan = json.loads(solidworks.stdout)
+            self.assertEqual(solidworks_plan['status'], 'DOCUMENTED')
+            self.assertEqual([step['tool'] for step in solidworks_plan['steps']],
+                             ['open_part', 'list_dimensions', 'set_dimension', 'rebuild',
+                              'list_dimensions', 'save_part', 'export'])
             fixture = package / 'fixtures/plate.scad'
             original = fixture.read_bytes()
             fixture.write_bytes(original + b'// tamper')

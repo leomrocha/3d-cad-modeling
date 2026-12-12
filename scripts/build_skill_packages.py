@@ -31,9 +31,10 @@ FORMAT_ASSETS = ('SKILL.md', 'references/conversion.md', 'fixtures/plate.scad', 
 SKILLS = ('cad-ocs-engineering', 'cad-drawing-inspection', 'cad-source-intake', *INDEPENDENT_SKILLS)
 TRANSLATOR_MODULES = ('translator.py', 'state.py', 'bore_check.py', 'package_check.py')
 TRANSLATOR_ASSETS = (
-    'SKILL.md', 'references/operations.md', 'references/contributing.md',
+    'SKILL.md', 'references/operations.md', 'references/contributing.md', 'references/solidworks.md',
     'mappings/openscad.json', 'mappings/freecad.json', 'mappings/fusion.json',
-    'mappings/sculta.json', 'fixtures/plate.scad', 'fixtures/sculta-plate.pipe',
+    'mappings/sculta.json', 'mappings/solidworks.json',
+    'fixtures/plate.scad', 'fixtures/sculta-plate.pipe', 'examples/EditPartDimension.bas',
 )
 TRANSLATOR_SUITES = (
     'test_translator.py', 'test_translator_state.py', 'test_translator_bore.py',

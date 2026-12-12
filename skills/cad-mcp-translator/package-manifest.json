@@ -10,6 +10,10 @@
       "source": "SKILL.md",
       "sha256": "93a1499d82066663957d52f88d42f33e0d387e474553d88314a1fdc117a1e23e"
     },
+    "examples/EditPartDimension.bas": {
+      "source": "examples/EditPartDimension.bas",
+      "sha256": "d4ef8c6bfca14639bf2055778740a4113b2fe1c7410dc74bd1b87bdf12ed4339"
+    },
     "fixtures/plate.scad": {
       "source": "fixtures/plate.scad",
       "sha256": "9a608b265b5423845e4cd3d334ce8925d2c1a3c2846792df40c12e5a7ff8f172"
@@ -34,6 +38,10 @@
       "source": "mappings/sculta.json",
       "sha256": "eb02165387a99631ad446b042276454695c4916b3d82432fadf1289bf0e4e83a"
     },
+    "mappings/solidworks.json": {
+      "source": "mappings/solidworks.json",
+      "sha256": "996bb89d61c173d0aec32e9c9b2383b65696f42b8e2b71d17a3eee248dd6f2b6"
+    },
     "references/contributing.md": {
       "source": "references/contributing.md",
       "sha256": "a6d665f5ce6f405eb13f026fb97f54cd2b09842199198ad082eab8bd2963ea43"
@@ -44,7 +52,11 @@
     },
     "references/operations.md": {
       "source": "references/operations.md",
-      "sha256": "19cddb0164b3daac224402b2d7bb1f04b641908fbb60780ad22f91ef715590bf"
+      "sha256": "fa218f2bedd53ea9428f326764e822d1245019423bc29fe1bfcbd9948878207b"
+    },
+    "references/solidworks.md": {
+      "source": "references/solidworks.md",
+      "sha256": "5e74643ad596da3c9335205aa51810ace246131bca448171f09fa7862193fccd"
     },
     "requirements.txt": {
       "source": "requirements.txt",
@@ -84,7 +96,7 @@
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",
-      "sha256": "feb6e652c84ddb51e2e80d8befc8456cb451992a6107a2f6e43b9b35e1c2ab37"
+      "sha256": "205b31699a86de48605c7a85631567bc314339eba425f05c86865b839fbe896a"
     },
     "scripts/state.py": {
       "source": "scripts/state.py",
