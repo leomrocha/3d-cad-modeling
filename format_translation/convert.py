@@ -63,8 +63,7 @@ def inspect_stl(path, *, include_mesh=False):
         ]
         if not any(cross):
             raise ValueError("Degenerate triangle")
-        if include_mesh:
-            faces.append([vertex_ids.setdefault(point, len(vertex_ids)) for point in points])
+        faces.append([vertex_ids.setdefault(point, len(vertex_ids)) for point in points])
         volume += sum(a[i] * cross[i] for i in range(3)) / 6
         edges.update(zip(points, points[1:] + points[:1]))
         count += 1
@@ -72,6 +71,15 @@ def inspect_stl(path, *, include_mesh=False):
         raise ValueError("Expected one closed positive-volume STL")
     if any(n != 1 or edges[b, a] != 1 for (a, b), n in edges.items()):
         raise ValueError("Open, duplicated or nonmanifold mesh edges")
+    # The source checkout keeps shared helpers in scripts/. Installed packages
+    # place them beside this command.
+    if Path(__file__).parent.name == "format_translation":
+        helper_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+        if helper_dir not in sys.path:
+            sys.path.append(helper_dir)
+    from mesh_topology import noncycle_vertex_links
+    if noncycle_vertex_links(faces):
+        raise ValueError("Nonmanifold mesh vertex links")
     result = dict(triangles=count, bounds_mm=[low, high], signed_volume_mm3=volume)
     if include_mesh:
         result.update(vertices=list(vertex_ids), faces=faces)
@@ -195,24 +203,64 @@ def body_reports(shape):
     return [report]
 
 
+def step_representation_units(model):
+    """Read the length units referenced by shape representation contexts."""
+    from OCP.StepBasic import StepBasic_ConversionBasedUnitAndLengthUnit, StepBasic_SiUnitAndLengthUnit
+    from OCP.StepShape import StepShape_ShapeRepresentation
+
+    names = set()
+    missing = 0
+    for index in range(1, model.NbEntities() + 1):
+        shape_rep = model.Value(index)
+        if not isinstance(shape_rep, StepShape_ShapeRepresentation):
+            continue
+        context = shape_rep.ContextOfItems()
+        declared = set()
+        if hasattr(context, "NbUnits"):
+            for position in range(1, context.NbUnits() + 1):
+                unit = context.UnitsValue(position)
+                if isinstance(unit, StepBasic_SiUnitAndLengthUnit):
+                    prefix = unit.Prefix().name.removeprefix("StepBasic_sp") if unit.HasPrefix() else ""
+                    declared.add((prefix + unit.Name().name.removeprefix("StepBasic_sun")).lower())
+                elif isinstance(unit, StepBasic_ConversionBasedUnitAndLengthUnit):
+                    name = unit.Name()
+                    if name and name.ToCString().strip():
+                        declared.add(name.ToCString().strip())
+        if not declared:
+            missing += 1
+        names.update(declared)
+    return sorted(names), missing
+
+
 def inspect_step(source):
     import cadquery as cq
 
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+
     original = sha(source)
+    reader = STEPControl_Reader()
+    if reader.ReadFile(str(source)) != IFSelect_RetDone:
+        raise ValueError("Unable to read STEP representation units")
+    declared_units, missing_units = step_representation_units(reader.StepModel())
     root = cq.Assembly.load(str(source), importType="STEP")
     rows = []
 
-    def visit(node, parent):
+    def visit(node, parent, parent_location):
         path = [*parent, node.name]
+        location = parent_location * node.loc
         if node.obj is not None:
-            rows.append(dict(occurrence=path, bodies=body_reports(cq_shape(node.obj))))
+            rows.append(dict(occurrence=path, bodies=body_reports(cq_shape(node.obj)),
+                             component_to_world=[*cadquery_location_rows(location), [0, 0, 0, 1]]))
         for child in node.children:
-            visit(child, path)
+            visit(child, path, location)
 
-    visit(root, [])
+    visit(root, [], cq.Location())
     if sha(source) != original:
         raise ValueError("STEP source changed during inspection")
-    return dict(source_sha256=original, units="mm", frame="component-local", components=rows)
+    return dict(source_sha256=original, units="mm", frame="component-local", components=rows,
+                source_length_units=declared_units,
+                shape_representations_without_length_unit=missing_units)
 
 
 def measures(shape):

@@ -516,7 +516,7 @@
     },
     "scripts/mesh_checks.py": {
       "source": "scripts/mesh_checks.py",
-      "sha256": "5eaeb4e208a5308f61c6eb7a2aeade473ea2cb78c6a4efe1c679245b39a22889"
+      "sha256": "fcc89a8ac762ff1f835de43e4c4e75ed76a429b5bf2d405ce4f144a0a70e651d"
     },
     "scripts/mesh_dxf.py": {
       "source": "scripts/mesh_dxf.py",
@@ -526,9 +526,13 @@
       "source": "scripts/mesh_repair_evidence.py",
       "sha256": "9831029d3735d4afe88f0114d906452bc91f6d21661ce45e52c965f562670c95"
     },
+    "scripts/mesh_topology.py": {
+      "source": "scripts/mesh_topology.py",
+      "sha256": "a5c91427b91ece6b05ad68df35a61c8dbcbb690585cc42b6a6a528285a8fddc0"
+    },
     "scripts/model_inventory.py": {
       "source": "scripts/model_inventory.py",
-      "sha256": "085e9e9764432fcafbf4ee5c682df00f4c145552c74d193d8960ce185f9e59df"
+      "sha256": "4b66863dcae173bd63f7399a4555fc6180276b0abc29f06be23687b712b17d54"
     },
     "scripts/mounting_pattern.py": {
       "source": "scripts/mounting_pattern.py",
@@ -556,7 +560,7 @@
     },
     "scripts/ocs_document_cleanup.py": {
       "source": "scripts/ocs_document_cleanup.py",
-      "sha256": "437a34e827f2d2051ab735f9a05fa980f74c9c905834ba066cc1282c9db3506c"
+      "sha256": "60ce35a9a1bb9641a421efa49b9599051e5cf76c2000a21ab570c447968bcdc8"
     },
     "scripts/ocs_material_assignment.py": {
       "source": "scripts/ocs_material_assignment.py",

@@ -23,6 +23,15 @@ class ExistingModelTests(unittest.TestCase):
         self.part['existing_cad']='parts/existing.dwg'
         result=self.check({'state':'NOT_STARTED'})
         self.assertEqual(result['action'],'SKIP_EXISTING_MODEL');self.assertEqual(result['models'][0]['path'],str(p))
+    def test_native_solidworks_parts_and_assemblies(self):
+        for suffix in ('.SLDPRT', '.SLDASM'):
+            with self.subTest(suffix=suffix):
+                model = self.cad / 'parts' / ('component' + suffix)
+                model.write_bytes(b'Native model inventory fixture')
+                result = self.check({'native_model':str(model)})
+                self.assertEqual(result['action'], 'SKIP_EXISTING_MODEL')
+                self.assertEqual(result['models'][0]['path'], str(model))
+
     def test_completed_bmw_style_record_is_not_reopened(self):
         p=self.cad/'parts/module.dwg';p.write_bytes(b'AC1032 fixture')
         self.assertEqual(self.check({'state':'IN_PROGRESS','model':str(p)})['action'],'SKIP_EXISTING_MODEL')
@@ -69,6 +78,14 @@ class ExistingModelTests(unittest.TestCase):
         work.write_text(json.dumps({'jobs':[{'part_id':'M','state':'DONE'},{'part_id':'P','state':'NOT_STARTED','geometry_inputs':['M']}]}))
         result=audit(self.index,work,self.cad,self.root)['components'][1]
         self.assertEqual(result['action'],'NEW_MODEL_REQUIRED');self.assertEqual(len(result['dependency_models']),1)
+        job = self.non_geometric_job()
+        job.update(part_id='P', geometry_inputs=['M'])
+        work.write_text(json.dumps({'jobs':[{'part_id':'M'}, job]}))
+        result = audit(self.index,work,self.cad,self.root)['components'][1]
+        self.assertEqual(result['action'], 'SKIP_NON_GEOMETRIC')
+        self.assertIs(result['geometry_requirement']['cad_required'], False)
+        self.assertEqual(len(result['dependency_models']), 1)
+
     def test_completed_manifest_also_prevents_rebuilding(self):
         self.part['cad_state']='DONE'
         self.assertEqual(self.check({'state':'NOT_STARTED'})['action'],'LOCATE_COMPLETED_MODEL')

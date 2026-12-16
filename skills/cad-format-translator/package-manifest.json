@@ -20,7 +20,7 @@
     },
     "references/conversion.md": {
       "source": "references/conversion.md",
-      "sha256": "97e29416679d85e3c7c5c451cee089163bc56450a20279d33eb426c042c7ad66"
+      "sha256": "a4e935acb99dbc8b63d49e3144f63cdd52e69def2c84b31645e38fb559c2d25d"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
@@ -56,7 +56,7 @@
     },
     "scripts/convert.py": {
       "source": "scripts/convert.py",
-      "sha256": "e4d29ce17ca4431a2b25fcdb49be421a6fdccf20b42b5a79867df28eec34de05"
+      "sha256": "f133177a0d8ec9970387502bb1f05417258e34996a211fe424d4951644e67c50"
     },
     "scripts/fusion_exchange.py": {
       "source": "scripts/fusion_exchange.py",
@@ -64,7 +64,7 @@
     },
     "scripts/ifc_architecture.py": {
       "source": "scripts/ifc_architecture.py",
-      "sha256": "7b4e3f4e6afbacc092e10945c34aae6ab4c61f02f9f93ac594042ef9d63022d1"
+      "sha256": "9c84f194ad9ed587587c1f22a4e1e6afb23965081f2edf0b95a5dd797571391b"
     },
     "scripts/ifc_dxf.py": {
       "source": "scripts/ifc_dxf.py",
@@ -73,6 +73,10 @@
     "scripts/ifc_dxf_sweep.py": {
       "source": "scripts/ifc_dxf_sweep.py",
       "sha256": "a62acf0e1d6a7f634bbdee2ab6b363a07168c01327f5e6b766a72d75d9c347be"
+    },
+    "scripts/mesh_topology.py": {
+      "source": "scripts/mesh_topology.py",
+      "sha256": "a5c91427b91ece6b05ad68df35a61c8dbcbb690585cc42b6a6a528285a8fddc0"
     },
     "scripts/opencv_probe.py": {
       "source": "scripts/opencv_probe.py",

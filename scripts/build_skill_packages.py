@@ -156,7 +156,7 @@ def inputs(name, committed=False):
     if name == 'cad-opencv-setup':
         return availability
     if name == FORMAT:
-        return ['format_translation/' + module for module in FORMAT_MODULES] + ['scripts/package_check.py', *availability]
+        return ['format_translation/' + module for module in FORMAT_MODULES] + ['scripts/mesh_topology.py', 'scripts/package_check.py', *availability]
     if name == TRANSLATOR:
         return ['translator/' + module for module in TRANSLATOR_MODULES] + availability
     if name == 'cad-source-intake':

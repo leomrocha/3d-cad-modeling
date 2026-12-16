@@ -28,7 +28,9 @@ Public Sub main()
     Dim rebuilt As Boolean
     Dim previousMm As Double
     Dim readbackMm As Double
-    Dim documentTitle As String
+    Dim stagedNative As String
+    Dim stagedStep As String
+    Dim persisted As SldWorks.ModelDoc2
 
     On Error GoTo Failed
 
@@ -47,6 +49,9 @@ Public Sub main()
     Require Len(Trim$(DIMENSION_NAME)) > 0, "Enter the SOLIDWORKS dimension name."
     Require TARGET_MM > 0#, "Enter a positive linear size in millimetres."
 
+    Require READBACK_TOLERANCE_MM >= 0#, "Enter a nonnegative dimension tolerance."
+    stagedNative = StagePath(fileSystem, nativePath)
+    stagedStep = StagePath(fileSystem, stepPath)
     stage = "Copy source to the job folder"
     scratchPath = fileSystem.BuildPath(fileSystem.GetParentFolderName(nativePath), _
                                       "edit-" & fileSystem.GetTempName & ".SLDPRT")
@@ -85,28 +90,36 @@ Public Sub main()
                 " mm, readback=" & readbackMm & " mm, tolerance=" & READBACK_TOLERANCE_MM & " mm"
     Require Abs(readbackMm - TARGET_MM) <= READBACK_TOLERANCE_MM, "Dimension readback is outside tolerance."
 
-    stage = "Save native revision"
-    SaveFresh part, fileSystem, nativePath
-    Require SamePath(part.GetPathName, nativePath), "Native Save As did not select the revision."
-
-    stage = "Activate native revision and export STEP"
-    Set part = ActivatePart(app, part.GetTitle, nativePath)
+    stage = "Stage native copy and STEP export"
+    SaveFresh part, fileSystem, stagedNative, swSaveAsOptions_Silent Or swSaveAsOptions_Copy
+    Require SamePath(part.GetPathName, scratchPath), "Native copy changed the working path."
+    Set part = ActivatePart(app, part.GetTitle, scratchPath)
     Debug.Print "SOLIDWORKS STEP application protocol setting=" & app.GetUserPreferenceIntegerValue(swStepAP)
-    SaveFresh part, fileSystem, stepPath
+    SaveFresh part, fileSystem, stagedStep, swSaveAsOptions_Silent
+    Require SamePath(part.GetPathName, scratchPath), "STEP export changed the working path."
 
-    stage = "Close the saved revision"
-    Require SamePath(part.GetPathName, nativePath), "Current path changed during STEP export."
-    Require Not part.GetSaveFlag, "The native revision has pending changes."
-    documentTitle = part.GetTitle
-    app.CloseDoc documentTitle
-    Set part = app.GetOpenDocumentByName(nativePath)
-    Require part Is Nothing, "Saved revision is still open."
-    Set part = app.GetOpenDocumentByName(scratchPath)
-    Require part Is Nothing, "Working copy is still open."
-    fileSystem.DeleteFile scratchPath
+    stage = "Publish native revision"
+    Name stagedNative As nativePath
+    Debug.Print "Published native revision: " & nativePath
+    stage = "Publish STEP"
+    Name stagedStep As stepPath
+    Debug.Print "Published STEP: " & stepPath
 
+    stage = "Check persisted native dimension"
+    Set persisted = app.GetOpenDocumentByName(nativePath)
+    Require persisted Is Nothing, "Published revision already open."
+    Set persisted = app.OpenDoc6(nativePath, swDocPART, swOpenDocOptions_Silent, "", errors, warnings)
+    Debug.Print "Persisted OpenDoc6 errors=" & errors & " warnings=" & warnings
+    Require Not persisted Is Nothing And errors = 0, "Could not reopen the published revision."
+    Require SamePath(persisted.GetPathName, nativePath), "Reopened part path differs."
+    Set namedDimension = persisted.Parameter(DIMENSION_NAME)
+    Require Not namedDimension Is Nothing, "Saved dimension is missing."
+    readbackMm = ReadMillimetres(namedDimension)
+    Debug.Print "Persisted " & DIMENSION_NAME & "=" & readbackMm & " mm"
+    Require Abs(readbackMm - TARGET_MM) <= READBACK_TOLERANCE_MM, "Saved dimension is outside tolerance."
     MsgBox "Native file: " & nativePath & vbCrLf & "STEP file: " & stepPath & vbCrLf & _
-           "Dimension readback: " & readbackMm & " mm. See the Immediate window for status codes.", _
+           "Saved dimension: " & readbackMm & " mm. Complete the independent STEP checks " & _
+           "before closing the job documents. Working copy: " & scratchPath, _
            vbInformation, "SOLIDWORKS dimension edit"
     Exit Sub
 
@@ -119,6 +132,14 @@ End Sub
 Private Function LocalPath(ByVal fileSystem As Object, ByVal path As String) As String
     Require Mid$(path, 2, 2) = ":\", "Use an absolute drive-letter Windows path: " & path
     LocalPath = fileSystem.GetAbsolutePathName(path)
+End Function
+
+Private Function StagePath(ByVal fileSystem As Object, ByVal destination As String) As String
+    Dim folder As Object
+    Set folder = fileSystem.CreateFolder(fileSystem.BuildPath(fileSystem.GetParentFolderName(destination), _
+                                         "edit-" & fileSystem.GetTempName))
+    StagePath = fileSystem.BuildPath(folder.Path, fileSystem.GetFileName(destination))
+    Debug.Print "Staging path: " & StagePath
 End Function
 
 Private Sub RequireFreshPath(ByVal fileSystem As Object, ByVal path As String)
@@ -148,14 +169,15 @@ Private Function ReadMillimetres(ByVal dimension As SldWorks.Dimension) As Doubl
     ReadMillimetres = CDbl(values(LBound(values))) * MM_PER_METRE
 End Function
 
-Private Sub SaveFresh(ByVal part As SldWorks.ModelDoc2, ByVal fileSystem As Object, ByVal path As String)
+Private Sub SaveFresh(ByVal part As SldWorks.ModelDoc2, ByVal fileSystem As Object, _
+                      ByVal path As String, ByVal options As Long)
     Dim errors As Long
     Dim warnings As Long
     Dim saved As Boolean
 
     RequireFreshPath fileSystem, path
     part.ClearSelection2 True
-    saved = part.Extension.SaveAs3(path, swSaveAsCurrentVersion, swSaveAsOptions_Silent, _
+    saved = part.Extension.SaveAs3(path, swSaveAsCurrentVersion, options, _
                                   Nothing, Nothing, errors, warnings)
     Debug.Print "SaveAs3 " & path & " saved=" & saved & " errors=" & errors & " warnings=" & warnings
     Require saved And errors = 0, "SOLIDWORKS reported a write error: " & path

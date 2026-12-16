@@ -57,6 +57,7 @@ class PackageLifecycle(unittest.TestCase):
             'scripts/package_check.py': 'VALUE = 1\n',
             'scripts/operation_catalogue.py': 'VALUE = 1\n',
             'scripts/opencv_probe.py': 'VALUE = 1\n',
+            'scripts/mesh_topology.py': 'VALUE = 1\n',
             'scripts/source_intake.py': 'VALUE = 1\n',
             'scripts/dxf_inspect.py': 'VALUE = 1\n',
             'scripts/raster_text.py': 'VALUE = 1\n',

@@ -3,7 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 import os
 from pathlib import Path, PurePosixPath
 import posixpath
@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from urllib.parse import unquote, urlsplit
 
 
@@ -128,7 +129,116 @@ def dates(line):
             yield match.span(), match[0]
 
 
-def scan_line(path, number, line, *, filename=False):
+CATALOGUES = {
+    'skills/material-catalogue/references/materials-catalogue-sources.md',
+    'docs/materials-catalogue.md',
+}
+CATALOGUE_OBSERVATION = re.compile(
+    r'(?:\b(?:created|updated|published|released|retrieved|checked|observed|inspected|acquired|'
+    r'hashed|available|read|accessed|modified|search-indexed|package version date|dataset update|'
+    r'SHA-256 recorded on|for licensees accepting on or after|search-only discovery on|'
+    r'curl` attempt on|database version) |DELPHIN [\d.]+ on |'
+    r'installed EnergyPlus schema [\d.]+ on |curve entries on )$', re.I)
+FIXTURE_DATE_TESTS = {
+    'tests/test_ifc_architecture.py', 'tests/test_material_catalogue_adapters.py',
+    'tests/test_material_catalogue_store.py', 'tests/test_material_catalogue_core.py',
+    'tests/test_skill_packages.py',
+}
+
+
+ARTIFACT_STRING = re.compile(
+    r"""(?P<quote>["'])(?:(?P<day>\d{4}-\d{2}-\d{2})(?P<time>T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)"""
+    r"""|https://files\.pythonhosted\.org/packages/(?P<digest>[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{60})/[^"'\s]+)(?P=quote)""")
+ARTIFACT_TABLE = re.compile(r"""^\s*(?:(?:sdist|wheels|"sdist"|"wheels"|'sdist'|'wheels')\s*=\s*)?(?:\[\s*)?\{""")
+
+
+def lock_artifact_spans(body):
+    """Use TOML field membership to identify the exact source spans to exempt."""
+    marker = 'audit_artifact_'
+    while marker in body:
+        marker += '_'
+    candidates = {}
+    marked = []
+    for number, line in enumerate(body.splitlines(), 1):
+        if not ARTIFACT_TABLE.match(line):
+            marked.append(line)
+            continue
+
+        def mark(match):
+            if match['day']:
+                try:
+                    datetime.fromisoformat(match['day'] + match['time'])
+                except ValueError:
+                    return match[0]
+                field, span, rule = 'upload-time', match.span('day'), 'package-upload-date'
+            else:
+                field, span, rule = 'url', match.span('digest'), 'package-object-digest'
+            token = marker + str(len(candidates))
+            candidates[token] = (number, field, span, rule)
+            return match['quote'] + token + match['quote']
+        marked.append(ARTIFACT_STRING.sub(mark, line))
+    try:
+        lock = tomllib.loads('\n'.join(marked))
+    except tomllib.TOMLDecodeError:
+        return {}
+    spans = {}
+    packages = lock.get('package', [])
+    for package in [lock, *(packages if isinstance(packages, list) else [])]:
+        if not isinstance(package, dict):
+            continue
+        wheels = package.get('wheels', [])
+        for artifact in [package.get('sdist'), *(wheels if isinstance(wheels, list) else [])]:
+            if not isinstance(artifact, dict):
+                continue
+            for field in ('url', 'upload-time'):
+                token = artifact.get(field)
+                if isinstance(token, str) and token in candidates:
+                    number, expected, span, rule = candidates[token]
+                    if field == expected:
+                        spans.setdefault(number, []).append((span, rule))
+    return spans
+
+
+def provenance_rule(path, line, span, catalogue_section):
+    """Classify this date span only. Other text and links keep their normal checks."""
+    start, end = span
+    before, after = line[:start], line[end:]
+    if path in CATALOGUES:
+        if re.fullmatch(r'\*\*(?:Catalogue edition|Source observation date)\*\* ', before):
+            return 'catalogue-provenance'
+        if re.fullmatch(r'\d+\. \*\*Research basis\.\*\* The ', before) and after.startswith(' reports '):
+            return 'catalogue-provenance'
+        if re.match(r'^\[source-\d+-link-\d+\]: https?://\S+$', line):
+            return 'publisher-url'
+        if re.match(r'^\s*\d+\. ', line):
+            source_section = catalogue_section in {
+                'Source findings', 'Catalogue fields',
+                'Primary-page retrieval and licence evidence',
+            }
+            if source_section and CATALOGUE_OBSERVATION.search(before):
+                return 'catalogue-provenance'
+            if (re.search(r'\*\*Filename\*\* [^\s]*$', before)
+                    or re.search(r'as `[^\s`]+$', before) and re.match(r'[^\s`]*`', after)):
+                return 'publisher-filename'
+            if re.search(r'\*\*Release\*\* .*; $', before) and after.startswith(' (database)'):
+                return 'publisher-release'
+    fixture_date = re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})', line[start:end])
+    if not fixture_date or not valid_date(*fixture_date.groups()) or '#' in before:
+        return None
+    if path in FIXTURE_DATE_TESTS:
+        if re.search(r"""(?:acquired_at=|["']Measurement date["']\]?, |self\.catalogue\.observation_date, )["']$""", before):
+            return 'fixture-provenance'
+        # Material measurement CSV fixture rows end in the ISO measurement date.
+        if (re.search(r"""(?:['"]|\\n)[\w-]+,[\w-]+,.+,$""", before)
+                and re.match(r"""(?:\\{1,2}r)?\\{1,2}n["']""", after)):
+            return 'fixture-measurement-date'
+    if path == 'tests/test_translator_sculta_live.py':
+        if re.search(r"""(?:protocolVersion=|info\[['"]protocolVersion['"]\], )['"]$""", before):
+            return 'protocol-version'
+    return None
+
+
+def scan_line(path, number, line, *, filename=False, catalogue_section=None, artifact_spans=None):
     for pattern, rule in ((PRIVATE_REFERENCE, 'private-reference'),
                           (HISTORICAL_PROSE, 'historical-prose')):
         for match in pattern.finditer(line):
@@ -153,8 +263,19 @@ def scan_line(path, number, line, *, filename=False):
             labelled[attribution.span(1)] = "source-attribution"
             yield Finding(path, number, "source-attribution", attribution[1], blocking=False)
 
+    if path == 'uv.lock' and not filename and artifact_spans is None:
+        artifact_spans = lock_artifact_spans(line).get(1, [])
     for span, value in dates(line):
-        if span not in labelled:
+        if span in labelled:
+            continue
+        rule = None if filename else provenance_rule(path, line, span, catalogue_section)
+        for (start, end), artifact_rule in artifact_spans or ():
+            if start <= span[0] and span[1] <= end:
+                rule = artifact_rule
+                break
+        if rule:
+            yield Finding(path, number, rule, value, blocking=False)
+        else:
             yield Finding(path, number, 'dated-path' if filename else 'calendar-date', value)
 
 
@@ -193,8 +314,13 @@ def scan_text(path, body, tracked, directories):
     markdown = path.endswith(('.md', '.markdown'))
     html = path.endswith(('.html', '.htm'))
     fence = None
+    catalogue_section = None
+    artifacts = lock_artifact_spans(body) if path == 'uv.lock' else {}
     for number, line in enumerate(body.splitlines(), 1):
-        yield from scan_line(path, number, line)
+        if path in CATALOGUES and line.startswith('#'):
+            catalogue_section = line.lstrip('#').strip()
+        yield from scan_line(path, number, line, catalogue_section=catalogue_section,
+                             artifact_spans=artifacts.get(number, ()))
         if not (markdown or html):
             continue
         marker = FENCE.match(line) if markdown else None

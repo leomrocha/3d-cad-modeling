@@ -90,10 +90,47 @@ class RepositoryAuditTests(unittest.TestCase):
         self.assertIn('NOTICE.md:2: REVIEW protocol-version:', result.stdout)
         self.assertIn('NOTICE.md:3: ERROR calendar-date:', result.stdout)
 
+    def test_provenance_fields_leave_other_dates_on_same_line_blocking(self):
+        day = date.today().isoformat()
+        self.write('uv.lock', f'sdist = {{ upload-time = "{day}T08:00:00Z" }} # {day}\n')
+        self.write('docs/materials-catalogue.md',
+                   f'#### Source findings\n1. Publisher observed {day}. Meeting {day}.\n'
+                   f'#### Instructions\n1. Changes published {day}.\n')
+        self.write('tests/test_material_catalogue_store.py',
+                   f'row = "example,roof,Ceramic sample,{day}\\n" # {day}\n')
+        self.git('add', '--all')
+        result = self.audit('--index')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('REVIEW package-upload-date', result.stdout)
+        self.assertIn('REVIEW catalogue-provenance', result.stdout)
+        self.assertIn('REVIEW fixture-measurement-date', result.stdout)
+        self.assertEqual(result.stdout.count('ERROR calendar-date'), 4, result.stdout)
+
+    def test_lock_exemptions_follow_artifact_fields(self):
+        day = date.today().isoformat()
+        timestamp = day + "T08:00:00Z"
+        digest = "/".join(["71", "43", "1947" + "a" * 56])
+        url = f"https://files.pythonhosted.org/packages/{digest}/sample.whl"
+        self.write("uv.lock", f"""[[package]]
+sdist = {{ url = "https://example.test/x" }} # Previous upload-time = "{timestamp}", url = "{url}"
+wheels = [
+    {{ url = "{url}", upload-time = "{timestamp}", note = 'upload-time = "{timestamp}", url = "{url}"' }},
+]
+metadata = [
+    {{ url = "{url}", upload-time = "{timestamp}" }},
+]
+""")
+        self.git("add", "--", "uv.lock")
+        result = self.audit("--index")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.count("REVIEW package-upload-date"), 1, result.stdout)
+        self.assertEqual(result.stdout.count("REVIEW package-object-digest"), 1, result.stdout)
+        self.assertEqual(result.stdout.count("ERROR calendar-date"), 6, result.stdout)
+
     def test_stale_package_is_detected_even_with_a_current_worktree_copy(self):
-        # Seed the temporary repository from tracked package inputs and generate fresh copies.
+        # Seed the temporary repository from current package inputs, including new helpers.
         files = subprocess.check_output(
-            ['git', 'ls-files', '-z', '--', 'scripts/', 'skills/', 'translator/',
+            ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', 'scripts/', 'skills/', 'translator/',
              'format_translation/', 'LICENSE', 'requirements-native.txt',
              'docs/modeling-operation-selection.md'], cwd=ROOT).decode().split('\0')
         for name in filter(None, files):

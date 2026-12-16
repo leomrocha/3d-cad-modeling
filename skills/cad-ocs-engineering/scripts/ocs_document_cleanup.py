@@ -145,7 +145,7 @@ def _file_sha256_once(path):
 
 
 def _blocked(status, reason, active, docs, owned, *, closed_document_id=None,
-             request_id=None):
+             request_id=None, close_acknowledged=False):
     return {
         "cleanup_status": status,
         "result": status,
@@ -153,9 +153,55 @@ def _blocked(status, reason, active, docs, owned, *, closed_document_id=None,
         "active_document_id": active,
         "remaining_owned_document_ids": sorted(set(docs) & set(owned)),
         "closed_document_id": closed_document_id,
-        "close_confirmed": closed_document_id is not None,
+        "close_confirmed": close_acknowledged and closed_document_id is not None and closed_document_id not in docs,
+        "close_acknowledged": close_acknowledged,
         "request_id": request_id,
     }
+
+
+def _active_close_baseline(client, request_id, target_id, evidence):
+    """Bind the saved pre-close state to this session, intent and owned target."""
+    intent = client.journal.requests[request_id]
+    request = intent.get("request", {})
+    if (request.get("request_id") != request_id or request.get("op") != "close"
+            or _document_id(request.get("document_id"), "journal document_id") != target_id):
+        raise CleanupError("Journal intent does not identify this document close")
+    session_id = getattr(client, "descriptor", {}).get("session_id")
+    if not session_id or intent.get("context") != {"document_id": target_id, "session_id": session_id}:
+        raise CleanupError("Journal close session or document differs")
+    revision = _revision(request.get("revision"), "journal revision")
+    epoch = _revision(request.get("geometry_revision"), "journal geometry_revision")
+    snapshot = None
+    with client.journal.path.open(encoding="utf-8") as stream:
+        for line in stream:
+            event = json.loads(line)
+            if event.get("event") == "intent" and event["request"].get("request_id") == request_id:
+                break
+            if event.get("event") == "cleanup_snapshot" and event.get("request_id") == request_id:
+                snapshot = event
+    if (not snapshot or snapshot.get("active_document_id") != target_id
+            or snapshot.get("revision", revision) != revision
+            or snapshot.get("geometry_revision", epoch) != epoch):
+        raise CleanupError("Original pre-close snapshot is missing or differs from the intent")
+    _, _, docs = _session_snapshot(dict(
+        ok=True, document_id=target_id, geometry_revision=epoch,
+        documents=[dict(row, id=int(key)) for key, row in snapshot["documents"].items()]))
+    target = docs[target_id]
+    if (epoch != evidence["expected_geometry_revision"] or target["path"] != evidence["expected_path"]
+            or request.get("discard") is not target["dirty"]
+            or target["dirty"] and not evidence["dirty_discard_allowed"]):
+        raise CleanupError("Journal close target differs from the ownership evidence")
+    return revision, epoch, docs
+
+
+def _close_acknowledged(response, target_id, *, allow_implicit_id=False):
+    result = response.get("result") if isinstance(response, dict) else None
+    if not isinstance(result, dict) or result.get("closed") is not True:
+        return False
+    if "closed_document_id" not in result:
+        return allow_implicit_id
+    identity = result["closed_document_id"]
+    return type(identity) is int and identity == target_id
 
 
 def cleanup_active_owned_document(*, state_reader, client_factory,
@@ -192,6 +238,7 @@ def cleanup_active_owned_document(*, state_reader, client_factory,
                         "Active document is not in the caller's owned-document evidence.",
                         active, docs, owned)
 
+    revision = _revision(state.get("revision"), "revision")
     evidence = owned[active]
     observed = docs[active]
     if observed["path"] != evidence["expected_path"]:
@@ -244,19 +291,39 @@ def cleanup_active_owned_document(*, state_reader, client_factory,
     client = client_factory(active, namespace)
     label = f"close-owned-document-{active}"
     request_id = namespace + ":" + label
-    journal=getattr(client,'journal',None)
-    if journal is not None and request_id not in journal.requests:
-        journal.append(dict(event='cleanup_snapshot',request_id=request_id,active_document_id=active,
-                            documents={str(k):dict(path=v['path'],dirty=v['dirty']) for k,v in docs.items()}))
+    journal = getattr(client, "journal", None)
+    recovering = journal is not None and request_id in journal.requests
+    if recovering:
+        try:
+            revision, geometry_revision, docs = _active_close_baseline(client, request_id, active, evidence)
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            return _blocked("CLOSE_INTENT_MISMATCH", str(error), active, docs, owned,
+                            request_id=request_id)
+        observed = docs[active]
+    elif journal is not None:
+        journal.append(dict(event="cleanup_snapshot", request_id=request_id, active_document_id=active,
+                            revision=revision, geometry_revision=geometry_revision,
+                            documents={str(k): dict(path=v["path"], dirty=v["dirty"]) for k, v in docs.items()}))
+
+    def close_status(status, reason, current_active, current_docs, *, target_absent=None, acknowledged=False):
+        result = _blocked(status, reason, current_active, current_docs, owned, request_id=request_id,
+                          close_acknowledged=acknowledged,
+                          closed_document_id=active if acknowledged and target_absent else None)
+        if status in {"POSTCHECK_DOCUMENT_SET_CHANGED", "POSTCHECK_OTHER_DOCUMENT_CHANGED"}:
+            result["other_documents_unchanged"] = False
+        return dict(result, revision=revision, geometry_revision=geometry_revision, target_absent=target_absent)
+
     try:
-        if request_id in getattr(getattr(client,'journal',None),'requests',{}):
-            response=client.recover(request_id)
+        if recovering:
+            response = client.recover(request_id)
         else:
-            response = client.mutate(label, "close", discard=observed["dirty"],
-                                     geometry_revision=geometry_revision)
+            try:
+                response = client.mutate(label, "close", discard=observed["dirty"],
+                                         expected_revision=revision, geometry_revision=geometry_revision)
+            except uncertain_type:
+                response = client.recover(request_id)
     except uncertain_type:
-        # Query the same stable request identity. Never replay the mutation.
-        response = client.recover(request_id)
+        raise
     except Exception as error:
         # The close request may be rejected by the runtime's fresh-state CAS.
         # Read state once to report the guard outcome; never retry the mutation.
@@ -264,37 +331,29 @@ def cleanup_active_owned_document(*, state_reader, client_factory,
             rejected_state = state_reader()
             rejected_active, rejected_revision, rejected_docs = _session_snapshot(rejected_state)
         except Exception:
-            return _blocked("CLOSE_REJECTED_STATE_UNKNOWN",
-                            "Close failed and its post-failure state could not be read.",
-                            active, docs, owned, request_id=request_id)
-        if active in rejected_docs and rejected_revision != geometry_revision:
-            return _blocked("GEOMETRY_REVISION_CHANGED_BEFORE_CLOSE",
-                            "The runtime rejected close after the geometry epoch changed.",
-                            rejected_active, rejected_docs, owned, request_id=request_id)
+            return close_status("CLOSE_REJECTED_STATE_UNKNOWN",
+                                "Close failed and its post-failure state could not be read.", active, docs)
+        if rejected_active == active and rejected_revision != geometry_revision:
+            return close_status("GEOMETRY_REVISION_CHANGED_BEFORE_CLOSE",
+                                "The runtime rejected close after the geometry epoch changed.",
+                                rejected_active, rejected_docs, target_absent=False)
         if active in rejected_docs:
-            return _blocked("CLOSE_REJECTED", str(error), rejected_active,
-                            rejected_docs, owned, request_id=request_id)
-        return _blocked("CLOSE_OUTCOME_UNCERTAIN",
-                        "Close raised an error and the owned document is absent; inspect its journal.",
-                        rejected_active, rejected_docs, owned, closed_document_id=active,
-                        request_id=request_id)
-    response_result = response.get("result") if isinstance(response, dict) else None
-    if not isinstance(response_result, dict) or response_result.get("closed") is not True:
-        return _blocked("CLOSE_NOT_CONFIRMED",
-                        "OCS did not confirm closure for the stable close request.",
-                        active, docs, owned, request_id=request_id)
+            return close_status("CLOSE_REJECTED", str(error), rejected_active, rejected_docs, target_absent=False)
+        return close_status("CLOSE_OUTCOME_UNCERTAIN",
+                            "The target is absent after a close error. The original request outcome is unknown.",
+                            rejected_active, rejected_docs, target_absent=True)
 
-    after_state = state_reader()
+    acknowledged = _close_acknowledged(response, active, allow_implicit_id=True)
     try:
-        active_after, _, after_docs = _session_snapshot(after_state)
-    except CleanupError as error:
-        return _blocked("POSTCHECK_STATE_INVALID", str(error), active, docs, owned,
-                        closed_document_id=active, request_id=request_id)
+        active_after, _, after_docs = _session_snapshot(state_reader())
+    except (CleanupError, OSError, RuntimeError) as error:
+        return close_status("POSTCHECK_STATE_INVALID", str(error), active, docs, acknowledged=acknowledged)
+    if not acknowledged:
+        return close_status("CLOSE_NOT_CONFIRMED", "OCS did not acknowledge a close for this document.",
+                            active_after, after_docs, target_absent=active not in after_docs)
     if active in after_docs:
-        return _blocked("POSTCHECK_DOCUMENT_REMAINS",
-                        "Closed document ID remains in OCS state.",
-                        active_after, after_docs, owned, closed_document_id=active,
-                        request_id=request_id)
+        return close_status("POSTCHECK_DOCUMENT_REMAINS", "Closed document ID remains in OCS state.",
+                            active_after, after_docs, target_absent=False, acknowledged=True)
     expected_ids = set(docs) - {active}
     replacement_id = None
     if not expected_ids and len(after_docs) == 1:
@@ -303,18 +362,16 @@ def cleanup_active_owned_document(*, state_reader, client_factory,
                 and candidate["dirty"] is False):
             replacement_id = candidate_id
     if set(after_docs) != expected_ids and replacement_id is None:
-        return _blocked("POSTCHECK_DOCUMENT_SET_CHANGED",
-                        "OCS document set changed beyond removal of the owned active document.",
-                        active_after, after_docs, owned, closed_document_id=active,
-                        request_id=request_id)
+        return close_status("POSTCHECK_DOCUMENT_SET_CHANGED",
+                            "OCS document set changed beyond removal of the owned active document.",
+                            active_after, after_docs, target_absent=True, acknowledged=True)
     changed = [identity for identity in expected_ids
                if any(after_docs[identity][key] != docs[identity][key]
                       for key in ("path", "dirty"))]
     if changed:
-        return _blocked("POSTCHECK_OTHER_DOCUMENT_CHANGED",
-                        "Other document path or dirty state changed: " +
-                        ", ".join(map(str, sorted(changed))), active_after, after_docs,
-                        owned, closed_document_id=active, request_id=request_id)
+        return close_status("POSTCHECK_OTHER_DOCUMENT_CHANGED",
+                            "Other document path or dirty state changed: " + ", ".join(map(str, sorted(changed))),
+                            active_after, after_docs, target_absent=True, acknowledged=True)
 
     return {
         "cleanup_status": "CLOSED",
@@ -322,6 +379,11 @@ def cleanup_active_owned_document(*, state_reader, client_factory,
         "document_id": active,
         "document_path": observed["path"],
         "geometry_revision": geometry_revision,
+        "revision": revision,
+        "closed_document_id": active,
+        "close_acknowledged": True,
+        "close_confirmed": True,
+        "target_absent": True,
         "dirty_construction_copy_discarded": observed["dirty"],
         "saved_model_sha256": actual_hash,
         "persistence_receipt": {"result": "PASS", "saved_path": receipt_path,
@@ -378,27 +440,56 @@ def cleanup_owned_documents(*,state_reader,client,owned_documents,namespace,
     for target_id,evidence in owned.items():
         before=state_reader();active,epoch,docs=_session_snapshot(before)
         close_id=namespace+':close-inactive-'+str(target_id)
+        active_key = namespace + ':close-owned-document-' + str(target_id)
+        inactive_intent = close_id in client.journal.requests
+        active_intent = active_key in client.journal.requests
+        if inactive_intent or (active_intent and active != target_id):
+            if inactive_intent and active_intent:
+                raise CleanupError("Two close intents exist for the same owned document")
+            if active_intent:
+                close_id = active_key
+                revision, original_epoch, original_docs = _active_close_baseline(client, close_id, target_id, evidence)
+                others = {str(k): dict(path=v["path"], dirty=v["dirty"])
+                          for k, v in original_docs.items() if k != target_id}
+            intent = client.journal.requests[close_id]
+            original = intent["request"]
+            if (original.get("request_id") != close_id or original.get("op") != "close"
+                    or _document_id(original.get("document_id"), "journal document_id") != target_id):
+                raise CleanupError("Journal intent does not identify this document close")
+            if inactive_intent:
+                context = intent["context"]
+                target = context.get("target", {})
+                if (original.get("discard") is not False or target.get("dirty") is not False
+                        or target.get("path") != evidence["expected_path"]):
+                    raise CleanupError("Inactive close intent differs from the owned target")
+                others = context["other_documents"]
+                revision = _revision(original.get("revision"), "journal revision")
+                original_epoch = _revision(original.get("geometry_revision"), "journal geometry_revision")
+            try:
+                response = _journalled_control(client, original, {})
+            except Uncertain:
+                results.append(dict(cleanup_status='UNKNOWN', document_id=target_id, request_id=close_id))
+                break
+            active_after, _, after_docs = _session_snapshot(state_reader())
+            current = {str(k): dict(path=v["path"], dirty=v["dirty"]) for k, v in after_docs.items()}
+            matching = current == others
+            if active_intent and not others and len(current) == 1:
+                replacement, = current.values()
+                matching = replacement == {"path": None, "dirty": False}
+            if inactive_intent:
+                matching = matching and active_after == context["active_document_id"]
+            absent = target_id not in after_docs
+            acknowledged = _close_acknowledged(response, target_id)
+            passed = absent and acknowledged and matching
+            results.append(dict(cleanup_status='CLOSED' if passed else 'POSTCHECK_FAILED', document_id=target_id,
+                                response=response, request_id=close_id, revision=revision, geometry_revision=original_epoch,
+                                target_absent=absent, close_acknowledged=acknowledged, close_confirmed=absent and acknowledged,
+                                other_documents_unchanged=matching))
+            if not passed:
+                break
+            continue
         if target_id not in docs:
-            active_key=namespace+':close-owned-document-'+str(target_id)
-            was_active=close_id not in client.journal.requests and active_key in client.journal.requests
-            if was_active:close_id=active_key
-            if close_id in client.journal.requests:
-                intent=client.journal.requests[close_id];original=intent['request']
-                try:response=_journalled_control(client,original,{})
-                except Uncertain:
-                    results.append(dict(cleanup_status='UNKNOWN',document_id=target_id,request_id=close_id));break
-                context=intent['context'];snapshot=context.get('other_documents',{})
-                current={str(k):dict(path=v['path'],dirty=v['dirty']) for k,v in docs.items()}
-                if was_active:
-                    events=[json.loads(line) for line in client.journal.path.read_text().splitlines()]
-                    snapshots=[e for e in events if e.get('event')=='cleanup_snapshot' and e.get('request_id')==close_id]
-                    if not snapshots:raise CleanupError('Original close snapshot required for restart post-check')
-                    snapshot={k:v for k,v in snapshots[-1]['documents'].items() if k!=str(target_id)}
-                    matching=(current==snapshot if snapshot else len(current)==1 and all(v['path'] is None and not v['dirty'] for v in current.values()))
-                else:matching=active==context.get('active_document_id') and current==snapshot
-                passed=(response.get('result',{}).get('closed') is True and response['result'].get('closed_document_id')==target_id and matching)
-                results.append(dict(cleanup_status='CLOSED' if passed else 'POSTCHECK_FAILED',document_id=target_id,response=response,request_id=close_id))
-            else:results.append(dict(cleanup_status='ABSENT_WITHOUT_CLOSE_RECEIPT',document_id=target_id))
+            results.append(dict(cleanup_status='ABSENT_WITHOUT_CLOSE_RECEIPT', document_id=target_id))
             continue
         target=docs[target_id]
         if target['path']!=evidence['expected_path']:
@@ -435,7 +526,14 @@ def cleanup_owned_documents(*,state_reader,client,owned_documents,namespace,
         except Uncertain:
             results.append(dict(cleanup_status='UNKNOWN',document_id=target_id,request_id=close_id));break
         after=state_reader();after_active,_,after_docs=_session_snapshot(after)
-        passed=(response.get('result',{}).get('closed') is True and response['result'].get('closed_document_id')==target_id and target_id not in after_docs and after_active==active and set(after_docs)==set(docs)-{target_id} and all(after_docs[k]['path']==docs[k]['path'] and after_docs[k]['dirty']==docs[k]['dirty'] for k in after_docs))
-        results.append(dict(cleanup_status='CLOSED' if passed else 'POSTCHECK_FAILED',document_id=target_id,request_id=close_id,close_confirmed=target_id not in after_docs,other_documents_unchanged=passed))
+        acknowledged = _close_acknowledged(response, target_id)
+        absent = target_id not in after_docs
+        matching = (after_active == active and set(after_docs) - {target_id} == set(docs) - {target_id}
+                    and all(after_docs[k]['path'] == docs[k]['path'] and after_docs[k]['dirty'] == docs[k]['dirty']
+                            for k in docs if k != target_id))
+        passed = acknowledged and absent and matching
+        results.append(dict(cleanup_status='CLOSED' if passed else 'POSTCHECK_FAILED', document_id=target_id,
+                            request_id=close_id, target_absent=absent, close_acknowledged=acknowledged,
+                            close_confirmed=acknowledged and absent, other_documents_unchanged=matching))
         if not passed:break
     return dict(results=results,result='PASS' if all(r['cleanup_status']=='CLOSED' for r in results) else 'INCOMPLETE')

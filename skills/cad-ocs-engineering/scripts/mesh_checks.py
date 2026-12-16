@@ -1,6 +1,7 @@
 """Offline triangular mesh gates; observations retain caller units and UV frame."""
 import math
 from collections import Counter
+from mesh_topology import noncycle_vertex_links, reachable
 from cadtools.geometry import vector, finite
 
 
@@ -53,17 +54,6 @@ def triangle_mesh_check(vertices, faces, *, minimum_area, uv_vertices=None,
                 scope='triangle arrays, numerical area and oriented edge incidence')
 
 
-def _reachable(adjacency, start):
-    seen = {start}
-    pending = [start]
-    while pending:
-        for node in adjacency[pending.pop()]:
-            if node not in seen:
-                seen.add(node)
-                pending.append(node)
-    return seen
-
-
 def _tetrahedron_volume(a, b, c, origin):
     x, y, z = ([p[i] - origin[i] for i in range(3)] for p in (a, b, c))
     return math.fsum((
@@ -88,30 +78,22 @@ def shell_components(vertices, faces, *, minimum_area=0):
     gate = triangle_mesh_check(vertices, faces, minimum_area=minimum_area, require_closed=True)
     vertex_faces = defaultdict(list)
     neighbours = defaultdict(set)
-    links = defaultdict(list)
+    singular_vertices = noncycle_vertex_links(faces)
     for index, (a, b, c) in enumerate(faces):
         for v, x, y in ((a, b, c), (b, c, a), (c, a, b)):
             vertex_faces[v].append(index)
             neighbours[v].update((x, y))
-            links[v].append((x, y))
 
     pending = set(vertex_faces)
     components = []
     for first in vertex_faces:
         if first not in pending:
             continue
-        used = _reachable(neighbours, first)
+        used = reachable(neighbours, first)
         pending.difference_update(used)
         indices = sorted({i for v in used for i in vertex_faces[v]})
         edges = sum(len(neighbours[v]) for v in used) // 2
-        singular = []
-        for v in sorted(used):
-            link = defaultdict(set)
-            for x, y in links[v]:
-                link[x].add(y)
-                link[y].add(x)
-            if any(len(adj) != 2 for adj in link.values()) or len(_reachable(link, next(iter(link)))) != len(link):
-                singular.append(v)
+        singular = sorted(singular_vertices & used)
         # Each component receives its own gate even when another component fails.
         subset = [faces[i] for i in indices]
         if len(subset) == len(faces):

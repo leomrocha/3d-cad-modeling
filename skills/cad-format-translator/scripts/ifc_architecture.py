@@ -1303,7 +1303,7 @@ def _observation_data(entity):
             ))
         return info
 
-    return order_properties(entity.get_info_2(recursive=True, include_identifier=False))
+    return order_properties(entity.get_info(recursive=True, include_identifier=False))
 
 
 def _existing_model_material_observations(material, record):

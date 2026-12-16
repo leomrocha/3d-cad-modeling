@@ -1313,7 +1313,7 @@ Source research and register by Leo for [Energy Sim 3D](https://github.com/leomr
     2. [premium registration/pricing — MatWeb, MatWeb LLC: linked page][source-008-link-3].
     3. [export help — MatWeb, MatWeb LLC: linked page][source-008-link-4].
     4. [license terms — MatWeb, MatWeb LLC: licence or use-conditions page][source-008-link-5].
-    5. Search results identify material sheets, but no particular MatWeb record was opened in this session.
+    5. Search results identify material sheets, but the source inspection covered search results only.
     6. concrete value evidence is therefore `NOT INSPECTED`.
 3. **Families/properties:** broad engineering materials database with polymer, metal and other material property sheets.
     1. premium page advertises more than 1,000 searchable property criteria, and the SolidWorks help says its collection has more than 195,000 data sheets.

@@ -12,7 +12,7 @@
     },
     "examples/EditPartDimension.bas": {
       "source": "examples/EditPartDimension.bas",
-      "sha256": "d4ef8c6bfca14639bf2055778740a4113b2fe1c7410dc74bd1b87bdf12ed4339"
+      "sha256": "7344d316654505540c168c14f1208e3e04d6554d5317a66b60a182163cb64229"
     },
     "fixtures/plate.scad": {
       "source": "fixtures/plate.scad",
@@ -56,7 +56,7 @@
     },
     "references/solidworks.md": {
       "source": "references/solidworks.md",
-      "sha256": "5e74643ad596da3c9335205aa51810ace246131bca448171f09fa7862193fccd"
+      "sha256": "221059bc1678ee0b032d14625273fd7e717ed8f99cbf826e946553dce5fd15b3"
     },
     "requirements.txt": {
       "source": "requirements.txt",

@@ -27,7 +27,7 @@ class FakeSession:
         self.revision_change_before_mutation = None
 
     def state(self):
-        return {'ok': True, 'document_id': self.active,
+        return {'ok': True, 'document_id': self.active, 'revision': 22,
                 'geometry_revision': self.revisions.get(self.active, 0),
                 'command': None, 'modal': None,
                 'documents': [dict(row) for row in self.documents.values()]}
@@ -156,7 +156,7 @@ class DocumentCleanupTests(unittest.TestCase):
                           'dirty': True},
                          {key: session.documents[20][key] for key in ('path', 'dirty')})
         self.assertEqual(('close-owned-document-10', 'close',
-                          {'discard': False, 'geometry_revision': 17}),
+                          {'discard': False, 'geometry_revision': 17, 'expected_revision': 22}),
                          clients[0].mutations[0])
 
     def test_owned_dirty_construction_copy_closes_at_matching_epoch(self):
@@ -289,6 +289,38 @@ class DocumentCleanupTests(unittest.TestCase):
         result, _ = self.run_cleanup(session, [self.evidence()])
         self.assertEqual('POSTCHECK_DOCUMENT_SET_CHANGED', result['cleanup_status'])
         self.assertEqual(10, result['closed_document_id'])
+
+    def test_acknowledged_close_requires_absent_target(self):
+        session = self.session()
+        session.close = lambda identity, discard: {'result': {'closed': True}}
+        result, _ = self.run_cleanup(session, [self.evidence()])
+        self.assertEqual(result['cleanup_status'], 'POSTCHECK_DOCUMENT_REMAINS')
+        self.assertTrue(result['close_acknowledged'])
+        self.assertFalse(result['close_confirmed'])
+        self.assertIsNone(result['closed_document_id'])
+
+    def test_absence_without_matching_acknowledgment(self):
+        for raise_error in (True, False):
+            with self.subTest(raise_error=raise_error):
+                session = self.session()
+                close = session.close
+
+                def remove_target(identity, discard):
+                    close(identity, discard)
+                    if raise_error:
+                        raise RuntimeError("close response unavailable")
+                    return {"result": {"closed": True, "closed_document_id": 99}}
+
+                session.close = remove_target
+                result, clients = self.run_cleanup(session, [self.evidence()])
+                status = "CLOSE_OUTCOME_UNCERTAIN" if raise_error else "CLOSE_NOT_CONFIRMED"
+                self.assertEqual(result["cleanup_status"], status)
+                self.assertEqual(len(clients[0].mutations), 1)
+                self.assertEqual(set(session.documents), {20})
+                self.assertTrue(result["target_absent"])
+                self.assertFalse(result["close_confirmed"])
+                self.assertFalse(result["close_acknowledged"])
+                self.assertIsNone(result["closed_document_id"])
 
     def test_postcheck_failure_preserves_confirmed_closed_identity(self):
         session = self.session()

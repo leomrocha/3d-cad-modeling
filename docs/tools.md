@@ -211,6 +211,7 @@ For a fixed-axis rotation sampled at increasing angles, `sampled_rotation_cleara
 - [Job history archive](../scripts/job_history_archive.py) stores all regular files in a revision directory and verifies the manifest by streaming a read-only inventory.
 - [Photo constraints](../scripts/photo_constraints.py) bounds undirected lines through a vanishing point using pick disks and back-projects a feasible line into its world plane.
 - [Mounting patterns](../scripts/mounting_pattern.py) screens injective assignments against distance bounds and checks finite pin clearance at a supplied planar pose.
+- [Mesh topology](../scripts/mesh_topology.py) checks for one incident triangle cycle at each vertex.
 - [Mesh checks](../scripts/mesh_checks.py) reports shell components, closed-manifold vertex links, Euler characteristic and signed volume.
 - [Source trim loops](../scripts/source_trim_loop.py) follows oriented edge uses, computes shared trim corners and independently checks curve endpoint and surface inverse residuals.
 - [Finite solid contact](../scripts/finite_solid_contact.py) classifies finite solid pairs, checks inside witnesses and tests axial bore withdrawal with a numerical reserve with a caller-supplied OpenCascade environment.

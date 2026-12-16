@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import math
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -111,17 +112,77 @@ class CorrectionTests(unittest.TestCase):
             box = cq.Solid.makeBox(2,3,4)
             model = cq.Assembly(name="assembly")
             model.add(box,name="block")
-            model.add(box.Faces()[0],name="surface",loc=cq.Location((8,0,0)))
+            group = cq.Assembly(name="group")
+            group.add(box.Faces()[0],name="surface",loc=cq.Location((20,0,0)))
+            model.add(group, loc=cq.Location((80,0,0)))
             path = root/"assembly.step"
             model.export(str(path))
             convert("step-inspect",path,root/"report.json")
-            rows = json.loads((root/"report.json").read_text())["components"]
+            report = json.loads((root/"report.json").read_text())
+            self.assertEqual(report["source_length_units"], ["millimetre"])
+            rows = report["components"]
+            origins = {r["occurrence"][-1]:r["component_to_world"][0][3] for r in rows}
+            self.assertEqual(origins, {"block":0, "surface":100})
             by_name = {r["occurrence"][-1]:r["bodies"][0] for r in rows}
             self.assertEqual(by_name["block"]["classification"],"closed solid")
             self.assertAlmostEqual(by_name["block"]["volume_mm3"],24)
             self.assertEqual(by_name["surface"]["classification"],"surface geometry")
             self.assertTrue(by_name["surface"]["planes"])
             self.assertNotIn("volume_mm3",by_name["surface"])
+            centimetres = root/"centimetres.step"
+            content = path.read_text()
+            self.assertIn("SI_UNIT(.MILLI.,.METRE.)", content)
+            centimetres.write_text(content.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)"))
+            receipt = convert("step-inspect", centimetres, root/"centimetres.json")["checks"]
+            self.assertEqual(receipt["units"], "mm")
+            self.assertEqual(receipt["source_length_units"], ["centimetre"])
+            surface, = [r for r in receipt["components"] if r["occurrence"][-1] == "surface"]
+            self.assertAlmostEqual(surface["component_to_world"][0][3], 1000)
+
+    def test_nested_step_length_unit_contexts(self):
+        import cadquery as cq
+        from convert import inspect_step
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nested.step"
+            group = cq.Assembly(name="Group")
+            group.add(cq.Solid.makeBox(1, 2, 3), name="Part",
+                      loc=cq.Location(cq.Vector(2, 0, 0), cq.Vector(1, 0, 0), 90))
+            root = cq.Assembly(name="Root")
+            root.add(group, loc=cq.Location(cq.Vector(0, 5, 0), cq.Vector(0, 0, 1), 90))
+            root.add(cq.Solid.makeBox(2, 3, 4), name="Other")
+            root.export(str(path))
+            source = path.read_text()
+            self.assertIn("AUTOMOTIVE_DESIGN", source)
+            unit = "SI_UNIT(.MILLI.,.METRE.)"
+            units = source.split(unit)
+            self.assertEqual(len(units), 5)
+            length_ref = r"(GLOBAL_UNIT_ASSIGNED_CONTEXT\s*\(\s*\()#\d+,"
+
+            def centimetres(index):
+                return unit.join(units[:index + 1]) + unit.replace("MILLI", "CENTI") + unit.join(units[index + 1:])
+
+            for label, content, names, missing, volume in [
+                ("millimetres", source, ["millimetre"], 0, 6),
+                ("mixed root", centimetres(0), ["centimetre", "millimetre"], 0, 6),
+                ("mixed child", centimetres(2), ["centimetre", "millimetre"], 0, 6000),
+                ("partial", re.sub(length_ref, r"\1", source, count=1), ["millimetre"], 1, 6),
+                ("absent", re.sub(length_ref, r"\1", source), [], 4, 6),
+            ]:
+                with self.subTest(label=label):
+                    path.write_text(content)
+                    report = inspect_step(path)
+                    self.assertEqual(report["source_length_units"], names)
+                    self.assertEqual(report["shape_representations_without_length_unit"], missing)
+                    parts = {r["occurrence"][-1]: r for r in report["components"]}
+                    self.assertAlmostEqual(parts["Part"]["bodies"][0]["volume_mm3"], volume)
+                    self.assertAlmostEqual(parts["Other"]["bodies"][0]["volume_mm3"], 24)
+                    if label == "millimetres":
+                        matrix = parts["Part"]["component_to_world"]
+                        expected = [[0, 0, 1, 0], [1, 0, 0, 7], [0, 1, 0, 0], [0, 0, 0, 1]]
+                        for row, expected_row in zip(matrix, expected, strict=True):
+                            for value, expected_value in zip(row, expected_row, strict=True):
+                                self.assertAlmostEqual(value, expected_value)
 
 
 @unittest.skipUnless(importlib.util.find_spec("numpy"), "requires NumPy for cylinder fit")

@@ -913,6 +913,50 @@ class Relationships(unittest.TestCase):
 
 
 class CleanupAndInsertion(unittest.TestCase):
+    def test_active_close_restart_uses_original_intent_and_snapshot(self):
+        for case in ("unchanged", "changed other", "original target inactive", "wrong operation", "wrong target"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                c, evidence, state, docs, completed = self.cleanup_fixture(tmp)
+                key = "cleanup:close-owned-document-2"
+                c.journal.append(dict(event="cleanup_snapshot", request_id=key, active_document_id=2,
+                                      documents={str(k): dict(path=v["path"], dirty=v["dirty"])
+                                                 for k, v in docs.items()}))
+                op = "activate" if case == "wrong operation" else "close"
+                target = 1 if case == "wrong target" else 2
+                c.journal.intent(dict(op=op, document_id=target, request_id=key, discard=False,
+                                      revision=21, geometry_revision=20), dict(session_id="s", document_id=2))
+                c.journal = Journal(c.journal.path)
+                if case == "changed other":
+                    docs[1]["dirty"] = False
+
+                def active_state():
+                    if 2 in docs and case != "original target inactive":
+                        return dict(state(), document_id=2, revision=22, geometry_revision=20)
+                    return state()
+
+                def poll(descriptor, payload, timeout):
+                    self.assertEqual(payload["op"], "operation")
+                    self.assertEqual(payload["request_id"], key)
+                    docs.pop(2)
+                    return completed
+
+                c.helper.request.side_effect = poll
+                receipt = cleanup_owned_documents(state_reader=active_state, client=c,
+                                                  owned_documents=[evidence], namespace="cleanup")
+                row, = receipt["results"]
+                if case.startswith("wrong"):
+                    self.assertEqual(row["cleanup_status"], "CLOSE_INTENT_MISMATCH")
+                    self.assertEqual(set(docs), {1, 2})
+                    c.helper.request.assert_not_called()
+                else:
+                    expected = "POSTCHECK_OTHER_DOCUMENT_CHANGED" if case == "changed other" else "CLOSED"
+                    self.assertEqual(row["cleanup_status"], expected)
+                    self.assertEqual((row["revision"], row["geometry_revision"]), (21, 20))
+                    self.assertTrue(row["close_confirmed"])
+                    self.assertEqual(set(docs), {1})
+                    c.helper.request.assert_called_once()
+                c.helper.execute_checked.assert_not_called()
+
     def test_active_cleanup_preserves_unknown_outcome(self):
         with tempfile.TemporaryDirectory() as tmp:
             c,e,state,docs,_=self.cleanup_fixture(tmp)
@@ -948,6 +992,24 @@ class CleanupAndInsertion(unittest.TestCase):
             requests=[call.args[1] for call in c.helper.request.call_args_list]
             self.assertEqual(sum(r['op']=='close' for r in requests),1)
             self.assertEqual(requests[-1]['request_id'],requests[0]['request_id'])
+
+    def test_inactive_wrong_acknowledged_id_leaves_close_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c, evidence, state, docs, completed = self.cleanup_fixture(tmp)
+            completed["result"]["closed_document_id"] = 1
+            for attempt in ("initial", "restart"):
+                with self.subTest(attempt=attempt):
+                    c.journal = Journal(c.journal.path)
+                    result = cleanup_owned_documents(state_reader=state, client=c, owned_documents=[evidence],
+                                                     namespace="cleanup", exclusive_interval=True, allow_inactive_clean=True)
+                    row, = result["results"]
+                    self.assertEqual(row["cleanup_status"], "POSTCHECK_FAILED")
+                    self.assertTrue(row["target_absent"])
+                    self.assertFalse(row["close_acknowledged"])
+                    self.assertFalse(row["close_confirmed"])
+                    self.assertEqual(set(docs), {1})
+            ops = [call.args[1]["op"] for call in c.helper.request.call_args_list]
+            self.assertEqual(ops, ["close", "operation"])
     def test_inactive_route_requires_serialization_and_checks_other_changes(self):
         for serialize,changed in [(False,False),(True,True)]:
             with tempfile.TemporaryDirectory() as tmp:

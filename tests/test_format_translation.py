@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "format_translation"))
 from routes import plan  # noqa: E402
-from convert import convert  # noqa: E402
+from convert import convert, inspect_stl  # noqa: E402
 from scad_source import translate  # noqa: E402
 
 PACKAGE = ROOT / "skills/cad-format-translator"
@@ -88,6 +88,25 @@ class FormatRoutes(unittest.TestCase):
             self.assertFalse(output.exists())
             with self.assertRaisesRegex(ValueError, "trusted"):
                 convert("scad-stl", source, out.with_suffix(".stl"))
+
+    def test_stl_rejects_tetrahedra_joined_only_at_a_vertex(self):
+        points = [(0,0,0), (1,0,0), (0,1,0), (0,0,1)]
+        faces = [(0,2,1), (0,1,3), (0,3,2), (1,2,3)]
+        facets = []
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "shells.stl"
+            for sign in (1, -1):
+                for face in faces:
+                    vertices = [points[index] for index in (face if sign == 1 else reversed(face))]
+                    rows = ["vertex " + " ".join(str(sign*v) for v in point) for point in vertices]
+                    facets.extend(["facet normal 0 0 0", "outer loop", *rows, "endloop", "endfacet"])
+                path.write_text("\n".join(["solid shells", *facets, "endsolid shells"]))
+                if sign == 1:
+                    self.assertAlmostEqual(inspect_stl(path)["signed_volume_mm3"], 1/6)
+                else:
+                    for include_mesh in (False, True):
+                        with self.assertRaisesRegex(ValueError, "vertex links"):
+                            inspect_stl(path, include_mesh=include_mesh)
 
     def test_extrusion_and_alternative_cylinder(self):
         source = "h=5; linear_extrude(height=h) square([4,3]);"

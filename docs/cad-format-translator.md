@@ -22,7 +22,7 @@ The local conversions use whichever optional runtime the route requires. The pla
 
 ## SOLIDWORKS file exchange
 
-1. Use STEP AP214 for 3D geometry in either direction. Specify the length units, coordinate origin and axes, and required assembly hierarchy and component placements. Use the existing STEP route to inspect the delivered geometry. Confirm the AP214 schema on files sent to SOLIDWORKS. [STEP inspection and conversion](../skills/cad-format-translator/references/conversion.md)
+1. Use STEP AP214 for 3D geometry in either direction. Specify the length units, coordinate origin and axes, and required assembly hierarchy and component placements. Use the existing STEP route to inspect the delivered geometry. Confirm the AP214 schema on files sent to SOLIDWORKS. [STEP inspection and conversion](https://github.com/leomrocha/3d-cad-modeling/blob/master/skills/cad-format-translator/references/conversion.md)
 2. Use DWG or DXF for 2D drawings or sketches. Specify the sheets or sketch, units, origin and scale.
 3. Use Pack and Go when the recipient needs editable SOLIDWORKS parts, assembly mates, linked drawings, or other referenced files. Include a separate STEP copy if the recipient also needs exchange geometry. [SOLIDWORKS file handoff](solidworks-workflows.md#3-file-exchange)
 

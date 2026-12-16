@@ -1569,7 +1569,7 @@ end Soil;
             self.assertEqual(get_layers(model, product), [])
         for storey in levels:
             self.assertIn("no assignable representation", issues[storey.GlobalId])
-        self.assertEqual(model.by_type("IfcPresentationLayerAssignment"), [])
+        self.assertFalse(model.by_type("IfcPresentationLayerAssignment"))
 
     def test_mapped_occurrence_wrappers_get_layers_without_changing_shared_map(self):
         from ifcopenshell.api import run

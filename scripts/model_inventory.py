@@ -17,7 +17,7 @@ try:
 except ImportError:
     from .component_records import validate_geometry_requirement, RecordError
 
-MODEL_SUFFIXES={'.dwg','.step','.stp','.iges','.igs','.stl','.obj','.glb','.gltf','.blend','.3mf','.fcstd'}
+MODEL_SUFFIXES={'.dwg','.step','.stp','.iges','.igs','.stl','.obj','.glb','.gltf','.blend','.3mf','.fcstd','.sldprt','.sldasm'}
 
 
 def resolve_locator(value, base, root_map=None):
@@ -276,7 +276,11 @@ def audit(index_path,work_index,cad_root,project_root,root_map=None,configuratio
         related=[m for m in row['candidates'] if owners.get(m['path'],set()) & dependencies]
         row['dependency_models']=related
         row['candidates']=[m for m in row['candidates'] if m not in related]
-        if row['action']=='REVIEW_EXISTING_CANDIDATES' and not row['candidates']:row['action']='NEW_MODEL_REQUIRED'
+        if row['action']=='REVIEW_EXISTING_CANDIDATES' and not row['candidates']:
+            if row.get('geometry_requirement') is not None:
+                row['action']='SKIP_NON_GEOMETRIC'
+            else:
+                row['action']='NEW_MODEL_REQUIRED'
     return dict(inventory=inventory,components=components)
 
 
