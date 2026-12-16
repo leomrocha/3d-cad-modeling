@@ -18,6 +18,22 @@
       "source": "agents/openai.yaml",
       "sha256": "0c244b9dd1be5d294e210ec6502fb304dd2431e4da247a99d79c5e7801ac905e"
     },
+    "examples/sculta-bends-qualification.json": {
+      "source": "examples/sculta-bends-qualification.json",
+      "sha256": "8bace889e888574f5f0061ce4532f24968dc10767a708596e283a69d6b159a9e"
+    },
+    "examples/sculta-bends-source.json": {
+      "source": "examples/sculta-bends-source.json",
+      "sha256": "9d285ee721ac62f269f9e6bdc0737b2b487d1cbda29f49fe1019f1722de7d4ec"
+    },
+    "examples/sculta-bends.json": {
+      "source": "examples/sculta-bends.json",
+      "sha256": "c9ccb624f2a13ec02cfbed160fbf8edd2f0de803d8b8f493fb8fe655c5b5fdb3"
+    },
+    "examples/sculta-bends.sculta": {
+      "source": "examples/sculta-bends.sculta",
+      "sha256": "3c66737c1347df2130a67443080b49330af6246e8b34931940304d9e37be5dc7"
+    },
     "examples/sculta-plate.json": {
       "source": "examples/sculta-plate.json",
       "sha256": "302526d50e2aeffa00cd0ea974827a11eddfcf00d86ab965248b34844fe2727d"
@@ -228,7 +244,7 @@
     },
     "references/sculta-ifc.md": {
       "source": "references/sculta-ifc.md",
-      "sha256": "a1d8e6a33f75639d8ce0a167822c8cb19feb10ccc883412f88dc917c0048c149"
+      "sha256": "81a3f00e71a2cfbeeca0a5c8fd3c307e319e57b6c37af20509ea1b6ff03d318f"
     },
     "references/service-clearance.md": {
       "source": "references/service-clearance.md",
@@ -494,6 +510,10 @@
       "source": "scripts/hollow_sweeps.py",
       "sha256": "a659ae2f6f5a68dff659713eb419bb0d93fcd6bcff53d2e9fcab1fa661542bc7"
     },
+    "scripts/ifc_interfaces.py": {
+      "source": "scripts/ifc_interfaces.py",
+      "sha256": "11518af57315d09906092b03234d3c448a3780f091a35ee8eace3041814a5d2e"
+    },
     "scripts/image_observations.py": {
       "source": "scripts/image_observations.py",
       "sha256": "020d32b4d93267ff35360b25ef8eb5ab052e283db54fa8beb6b62847d7432f4d"
@@ -688,15 +708,15 @@
     },
     "scripts/sculta_ifc_job.py": {
       "source": "scripts/sculta_ifc_job.py",
-      "sha256": "a1af426e94b474847684ded203d4c4efa92f38053b1e7cf6bff26d8ca6f07b33"
+      "sha256": "dfca9e9b15a1f262cca5ec1a31659e15978c5d93cd82bb6678d4a97908c6cb9a"
     },
     "scripts/sculta_ifc_recipe.py": {
       "source": "scripts/sculta_ifc_recipe.py",
-      "sha256": "f0f3456268b728a1a7eeeba8e69d9257c1930d451dd917fb28b4de06d86674a5"
+      "sha256": "ea1b74a836264679d567e2e88f096dc33f93ab2dbd3040788c1786b5e5284593"
     },
     "scripts/sculta_ifc_workflow.py": {
       "source": "scripts/sculta_ifc_workflow.py",
-      "sha256": "c33321e995eaef813e4931439897ac2919b109d0ef00337dcbc17759bcb39de1"
+      "sha256": "470893c65749c705662872331331aa1413cf63247f0bb2c4c6ba4f3a0b52c76d"
     },
     "scripts/service_clearance.py": {
       "source": "scripts/service_clearance.py",

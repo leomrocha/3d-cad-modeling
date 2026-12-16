@@ -40,7 +40,7 @@ def qualification_plan(manifest):
         if size in sizes:
             raise ValueError(f'Duplicate qualification size {size!r}')
         sizes.add(size)
-        selected = preview_size(raw_recipe, raw_template, size)
+        selected = preview_size(raw_recipe, raw_template, size, base=recipe.parent)
         match = case.get('match_vertices', False)
         if type(match) is not bool or (match and 'baseline' not in case):
             raise ValueError('match_vertices requires a baseline and a boolean value')
@@ -161,6 +161,13 @@ def companion(job, preview):
                       markdown_text(receipt['source_reference']), ''])
         for key, value in receipt['parameters'].items():
             lines.append(f'- `{markdown_text(key)}` = `{value}`')
+        lines.append('')
+    if 'representation' in receipt:
+        lines.extend([markdown_text(receipt['representation']), ''])
+    for group in receipt.get('provenance', []):
+        keys = ', '.join(group['parameters'])
+        lines.append(markdown_text(f"{keys} ({group['unit']}) — {group['evidence_status']}, "
+                                   f"{group['source']} {group['source_location']}, SHA-256 {group['source_sha256']}"))
         lines.append('')
     for name, row in receipt['products'].items():
         lines.append(f"- {markdown_text(name)}. {row['ifc_class']}, {row['representation']}. "

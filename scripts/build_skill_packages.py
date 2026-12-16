@@ -46,6 +46,8 @@ CAD_EXAMPLE_ASSETS = (
     'examples/sculta-plate.sculta', 'examples/sculta-plate.json',
     'examples/sculta-tube.sculta', 'examples/sculta-tube.json',
     'examples/sculta-tube-qualification.json',
+    'examples/sculta-bends.sculta', 'examples/sculta-bends.json',
+    'examples/sculta-bends-source.json', 'examples/sculta-bends-qualification.json',
 )
 HOST_ONLY = {'scripts/build_skill_packages.py'}
 AVAILABILITY = ('scripts/operation_catalogue.py', 'scripts/opencv_probe.py')
@@ -315,7 +317,7 @@ def complete(regenerate=False, cli_root=None, reader_root=None):
     env = dict(os.environ, SKILLS_CLI_ROOT=str(cli_root), NATIVE_READER_ROOT=str(reader_root),
                PYTHONDONTWRITEBYTECODE='1', DISABLE_TELEMETRY='1', DO_NOT_TRACK='1')
     for pattern in ('test_skill_package_build.py', 'test_sculta_ifc_job.py',
-                    'test_sculta_family_workflow.py', 'test_skill_packages.py',
+                    'test_sculta_family_workflow.py', 'test_sculta_interfaces.py', 'test_skill_packages.py',
                     *TRANSLATOR_SUITES):
         process = subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover',
                                   '-s', 'tests', '-p', pattern, '-v'], cwd=ROOT, env=env,

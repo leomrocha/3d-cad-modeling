@@ -45,6 +45,24 @@ def vector(value, size):
     return [number(coordinate) for coordinate in value]
 
 
+def bore_dimensions(spec):
+    fields(spec, 'bore pattern', ('axis', 'centers_mm', 'entry_mm', 'end_mm', 'diameter_mm',
+                                  'counterbore_mm', 'depth_mm', 'tolerance_mm', 'blind'))
+    axis = 'xyz'.index(spec['axis']) if spec['axis'] in ('x', 'y', 'z') else None
+    centers = [vector(p, 2) for p in spec['centers_mm']]
+    entry, end = number(spec['entry_mm']), number(spec['end_mm'])
+    diameter = positive(spec['diameter_mm'])
+    mouth = positive(spec['counterbore_mm'])
+    depth = positive(spec['depth_mm'])
+    tol = positive(spec['tolerance_mm'])
+    if (axis is None or not centers or type(spec['blind']) is not bool or
+            mouth <= diameter + 2*tol or min(depth, abs(end-entry)-depth) <= 2*tol):
+        raise ValueError('Invalid stepped bore dimensions or axis')
+    if len(set(map(tuple,centers))) != len(centers):
+        raise ValueError('Duplicate bore centre')
+    return axis, centers, entry, end, diameter, mouth, depth, tol
+
+
 def validate_checks(checks):
     fields(checks, 'IFC checks', ('products', 'length_unit_m', 'tolerance_mm'))
     positive(checks['length_unit_m'])
@@ -56,7 +74,7 @@ def validate_checks(checks):
         label(name)
         fields(body, name, ('bounds_mm', 'closed'),
                ('ifc_class', 'global_id', 'shell_euler', 'signed_volume_mm3',
-                'volume_tolerance_mm3', 'sections'))
+                'volume_tolerance_mm3', 'sections', 'bore_pattern', 'layer_stack'))
         if type(body['closed']) is not bool:
             raise ValueError(f'{name}: closed must be a boolean')
         bounds = body['bounds_mm']
@@ -66,7 +84,7 @@ def validate_checks(checks):
         for field in ('ifc_class', 'global_id'):
             if field in body:
                 label(body[field])
-        solid_checks = {'shell_euler', 'signed_volume_mm3', 'volume_tolerance_mm3', 'sections'}
+        solid_checks = {'shell_euler', 'signed_volume_mm3', 'volume_tolerance_mm3', 'sections', 'bore_pattern', 'layer_stack'}
         if not body['closed'] and solid_checks & body.keys():
             raise ValueError(f'{name}: shell Euler, signed volume and section checks require a closed Body')
         if 'shell_euler' in body:
@@ -78,6 +96,19 @@ def validate_checks(checks):
         if 'signed_volume_mm3' in body:
             number(body['signed_volume_mm3'])
             positive(body['volume_tolerance_mm3'])
+        if 'bore_pattern' in body:
+            bore_dimensions(body['bore_pattern'])
+        if 'layer_stack' in body:
+            stack = body['layer_stack']
+            fields(stack, 'layer stack', ('axis','layers'))
+            if stack['axis'] not in ('x','y','z') or not isinstance(stack['layers'],list) or not stack['layers']:
+                raise ValueError('Provide a thickness axis and an ordered layer list')
+            for layer in stack['layers']:
+                fields(layer, 'material layer', ('material','thickness_mm'))
+                if layer['material'] is not None:
+                    label(layer['material'])
+                if number(layer['thickness_mm']) < 0:
+                    raise ValueError('Negative layer thickness')
         if 'sections' in body:
             validate_sections(name, body['sections'], bounds)
 
@@ -116,7 +147,11 @@ def recipe_rows(raw):
         raise ValueError('Recipe sizes must contain at least one named variant')
     for size, row in rows.items():
         label(size)
-        fields(row, size, ('source', 'parameters', 'checks'))
+        fields(row, size, ('source', 'parameters', 'checks'), ('representation', 'provenance', 'geometry'))
+        if 'representation' in row:
+            label(row['representation'])
+        if 'geometry' in row and row['geometry'] != 'circular_sweep_v1':
+            raise ValueError('Unknown geometry helper')
         label(row['source'])
         if not isinstance(row['parameters'], dict):
             raise ValueError(f'{size}: parameters must be an object')
@@ -136,15 +171,84 @@ def render(template, parameters):
     return source.substitute({key: json.dumps(number(value)) for key, value in parameters.items()})
 
 
-def preview_size(raw_recipe, raw_template, size):
+def preview_size(raw_recipe, raw_template, size, *, base=None, assets=None):
     version, family, rows = recipe_rows(raw_recipe)
     if size not in rows:
         raise ValueError(f'Unsupported size {size!r}. Available sizes: {", ".join(rows)}')
     row = rows[size]
-    source = render(raw_template.decode('utf-8'), row['parameters'])
-    preview = dict(schema_version=version, family=family, size=size, source_reference=row['source'],
+    evidence = source_evidence(row, base)
+    extra = {}
+    if evidence:
+        extra['provenance'] = evidence
+    if 'representation' in row:
+        extra['representation'] = row['representation']
+    if 'geometry' in row:
+        obj, hashes = sweep_asset(row['parameters'])
+        source = render(raw_template.decode('utf-8'), {})
+        if 'load("profile.obj")' not in source:
+            raise ValueError('Sweep template must load profile.obj')
+        extra.update(geometry=row['geometry'], helper_sha256=hashes,
+                     generated_obj_sha256=hashlib.sha256(obj).hexdigest())
+        if assets is not None:
+            assets['profile.obj'] = obj
+    else:
+        source = render(raw_template.decode('utf-8'), row['parameters'])
+    preview = dict(**extra, schema_version=version, family=family, size=size, source_reference=row['source'],
                    parameters=row['parameters'], checks=row['checks'], sculta_source=source,
                    template_sha256=hashlib.sha256(raw_template).hexdigest(),
                    recipe_sha256=hashlib.sha256(raw_recipe).hexdigest())
     encoded = json.dumps(preview, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     return dict(preview, preview_sha256=hashlib.sha256(encoded).hexdigest())
+
+
+def source_evidence(row, base):
+    from component_records import observe_file
+    from pathlib import Path
+
+    evidence = row.get('provenance', [])
+    if not isinstance(evidence, list):
+        raise ValueError('Expected dimension source groups')
+    seen = set()
+    for group in evidence:
+        fields(group, 'dimension group', ('parameters', 'source', 'source_sha256',
+                                         'source_location', 'unit', 'evidence_status'))
+        for key in ('source_location', 'unit', 'evidence_status'):
+            label(group[key])
+        path = Path(label(group['source']))
+        if path.is_absolute() or base is None or observe_file(base / path)['sha256'] != group['source_sha256']:
+            raise ValueError(f'Check the recipe-relative source revision for {path}')
+        if not isinstance(group['parameters'], list) or not group['parameters']:
+            raise ValueError('A source group needs parameter names')
+        for key in group['parameters']:
+            if key not in row['parameters'] or key in seen:
+                raise ValueError(f'Unknown or repeated parameter reference {key}')
+            seen.add(key)
+    if 'provenance' in row and seen != row['parameters'].keys():
+        raise ValueError('Each parameter requires exactly one source group')
+    return evidence
+
+
+def sweep_asset(parameters):
+    import hollow_sweeps
+    from pathlib import Path
+
+    fields(parameters, 'circular sweep', ('angle_deg', 'bend_radius_mm', 'outer_radius_mm',
+                                          'inner_radius_mm', 'sides', 'intervals'))
+    bend = positive(parameters['bend_radius_mm'])
+    angle = positive(parameters['angle_deg'])
+    intervals, sides = parameters['intervals'], parameters['sides']
+    if (angle > 180 or positive(parameters['outer_radius_mm']) >= bend or
+            type(intervals) is not int or type(sides) is not int or intervals < 2 or
+            sides < 3 or sides * intervals > 200000):
+        raise ValueError('Invalid circular sweep radius, angle or sampling')
+    stations = []
+    for i in range(intervals + 1):
+        t = math.radians(angle*i/intervals)
+        stations.append(dict(center=(bend*math.sin(t), bend*(1-math.cos(t)), 0),
+                             tangent=(math.cos(t), math.sin(t), 0),
+                             inner_radius=parameters['inner_radius_mm'],
+                             outer_radius=parameters['outer_radius_mm']))
+    mesh = hollow_sweeps.planar_hollow_sweep(stations, plane_normal=(0,0,1), sides=sides)
+    obj = hollow_sweeps.mesh_obj(mesh['vertices'], mesh['faces']).encode('ascii')
+    return obj, {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                 for path in (Path(__file__), Path(hollow_sweeps.__file__))}

@@ -1,0 +1,12 @@
+{
+  "description": "Synthetic qualification inputs",
+  "bend_radius_mm": 40,
+  "outer_radius_mm": 8,
+  "inner_radius_mm": 6,
+  "angle_deg": [
+    90,
+    180
+  ],
+  "sides": 48,
+  "intervals": 24
+}

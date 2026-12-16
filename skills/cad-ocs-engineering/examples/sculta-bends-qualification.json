@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "template": "sculta-bends.sculta",
+  "recipe": "sculta-bends.json",
+  "cases": [
+    {
+      "size": "elbow",
+      "reason": "90 degree sweep endpoint and shell closure"
+    },
+    {
+      "size": "return",
+      "reason": "180 degree sweep endpoint and shell closure"
+    }
+  ]
+}

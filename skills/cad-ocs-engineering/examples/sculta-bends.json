@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "family": "Synthetic circular bends",
+  "sizes": {
+    "elbow": {
+      "source": "Synthetic bend fixture",
+      "representation": "Faceted hollow bend, centreline in XY",
+      "provenance": [
+        {
+          "parameters": [
+            "bend_radius_mm",
+            "outer_radius_mm",
+            "inner_radius_mm"
+          ],
+          "source": "sculta-bends-source.json",
+          "source_sha256": "9d285ee721ac62f269f9e6bdc0737b2b487d1cbda29f49fe1019f1722de7d4ec",
+          "source_location": "Synthetic qualification inputs",
+          "unit": "mm",
+          "evidence_status": "assumed"
+        },
+        {
+          "parameters": [
+            "angle_deg"
+          ],
+          "source": "sculta-bends-source.json",
+          "source_sha256": "9d285ee721ac62f269f9e6bdc0737b2b487d1cbda29f49fe1019f1722de7d4ec",
+          "source_location": "Synthetic qualification inputs",
+          "unit": "deg",
+          "evidence_status": "assumed"
+        },
+        {
+          "parameters": [
+            "sides",
+            "intervals"
+          ],
+          "source": "sculta-bends-source.json",
+          "source_sha256": "9d285ee721ac62f269f9e6bdc0737b2b487d1cbda29f49fe1019f1722de7d4ec",
+          "source_location": "Synthetic qualification inputs",
+          "unit": "count",
+          "evidence_status": "assumed"
+        }
+      ],
+      "geometry": "circular_sweep_v1",
+      "parameters": {
+        "angle_deg": 90,
+        "bend_radius_mm": 40,
+        "outer_radius_mm": 8,
+        "inner_radius_mm": 6,
+        "sides": 48,
+        "intervals": 24
+      },
+      "checks": {
+        "length_unit_m": 0.001,
+        "tolerance_mm": 0.001,
+        "products": {
+          "bend": {
+            "bounds_mm": [
+              [
+                0,
+                -8,
+                -8
+              ],
+              [
+                48,
+                40,
+                8
+              ]
+            ],
+            "closed": true,
+            "shell_euler": [
+              0
+            ]
+          }
+        }
+      }
+    },
+    "return": {
+      "source": "Synthetic bend fixture",
+      "representation": "Faceted hollow bend, centreline in XY",
+      "provenance": [
+        {
+          "parameters": [
+            "bend_radius_mm",
+            "outer_radius_mm",
+            "inner_radius_mm"
+          ],
+          "source": "sculta-bends-source.json",
+          "source_sha256": "9d285ee721ac62f269f9e6bdc0737b2b487d1cbda29f49fe1019f1722de7d4ec",
+          "source_location": "Synthetic qualification inputs",
+          "unit": "mm",
+          "evidence_status": "assumed"
+        },
+        {
+          "parameters": [
+            "angle_deg"
+          ],
+          "source": "sculta-bends-source.json",
+          "source_sha256": "9d285ee721ac62f269f9e6bdc0737b2b487d1cbda29f49fe1019f1722de7d4ec",
+          "source_location": "Synthetic qualification inputs",
+          "unit": "deg",
+          "evidence_status": "assumed"
+        },
+        {
+          "parameters": [
+            "sides",
+            "intervals"
+          ],
+          "source": "sculta-bends-source.json",
+          "source_sha256": "9d285ee721ac62f269f9e6bdc0737b2b487d1cbda29f49fe1019f1722de7d4ec",
+          "source_location": "Synthetic qualification inputs",
+          "unit": "count",
+          "evidence_status": "assumed"
+        }
+      ],
+      "geometry": "circular_sweep_v1",
+      "parameters": {
+        "angle_deg": 180,
+        "bend_radius_mm": 40,
+        "outer_radius_mm": 8,
+        "inner_radius_mm": 6,
+        "sides": 48,
+        "intervals": 24
+      },
+      "checks": {
+        "length_unit_m": 0.001,
+        "tolerance_mm": 0.001,
+        "products": {
+          "bend": {
+            "bounds_mm": [
+              [
+                0,
+                -8,
+                -8
+              ],
+              [
+                48,
+                88,
+                8
+              ]
+            ],
+            "closed": true,
+            "shell_euler": [
+              0
+            ]
+          }
+        }
+      }
+    }
+  }
+}

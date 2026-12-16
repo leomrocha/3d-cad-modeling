@@ -12,9 +12,10 @@ import shutil
 import subprocess
 import tempfile
 
+from ifc_interfaces import bore_pattern, layer_stack, profile_gap
 from mesh_checks import shell_components, triangle_mesh_check
 from mesh_sections import concentric_tube_section
-from sculta_ifc_recipe import positive, preview_size, read_json, recipe_rows, validate_checks
+from sculta_ifc_recipe import fields, positive, preview_size, read_json, recipe_rows, source_evidence, validate_checks
 from sculta_ifc_workflow import companion, digest, qualify
 
 MIB = 1024 ** 2
@@ -110,9 +111,13 @@ def check_ifc(path, checks, *, world_vertices=None):
         if 'sections' in expected:
             row['sections'] = [concentric_tube_section(vertices, faces, section)
                                for section in expected['sections']]
+        if 'bore_pattern' in expected:
+            row['bore_pattern'] = bore_pattern(vertices, faces, expected['bore_pattern'])
+        if 'layer_stack' in expected:
+            row['layer_stack'] = layer_stack(product, expected['layer_stack'], bounds, scale, length_tolerance)
         observed[name] = row
         if world_vertices is not None:
-            world_vertices[name] = dict(id=name, points=vertices, face_count=len(faces), closed=closed)
+            world_vertices[name] = dict(id=name, points=vertices, faces=faces, face_count=len(faces), closed=closed)
     return dict(schema=SCHEMA, reader=f'IfcOpenShell/{ifcopenshell.version}',
                 length_unit_m=scale, products=observed)
 
@@ -172,6 +177,22 @@ def export(source, output, exporter, *, maximum_bytes, reserve_bytes, timeout, l
         raise OSError('Export dropped below the requested free space reserve')
 
 
+def measure_gap(request):
+    spec = read_json(request)
+    meshes = []
+    for key in ('first', 'second'):
+        item = spec[key]
+        fields(item, key, ('ifc', 'sha256', 'checks', 'body', 'matrix', 'side'), ('loop',))
+        inventory = {}
+        path = request.parent / item['ifc']
+        checks = read_json(request.parent / item['checks'])
+        actual, _ = checked_file(path, checks, inventory)
+        if actual != item['sha256']:
+            raise ValueError(f'{key}: model hash mismatch')
+        meshes.append(inventory[item['body']])
+    return profile_gap(*meshes, spec)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exporter', type=Path, help='Existing Sculta IFC executable for generate or export')
@@ -179,6 +200,8 @@ def main():
     parser.add_argument('--reserve-mib', type=int, default=1024, help='Free space reserve')
     parser.add_argument('--timeout-seconds', type=int, default=120)
     commands = parser.add_subparsers(dest='command', required=True)
+    gap = commands.add_parser('gap', help='Measure a signed section gap between two posed IFCs')
+    gap.add_argument('request', type=Path)
     listing = commands.add_parser('list', help='List reviewed sizes and parameters')
     listing.add_argument('recipe', type=Path)
     preview = commands.add_parser('preview', help='Resolve one reviewed size without exporting')
@@ -212,6 +235,9 @@ def main():
         command.add_argument('job', type=Path, help='New directory for model.ifc and receipt.json')
     args = parser.parse_args()
     try:
+        if args.command == 'gap':
+            print(json.dumps(measure_gap(args.request), indent=2, allow_nan=False))
+            return
         if args.command == 'list':
             version, family, rows = recipe_rows(args.recipe.read_bytes())
             sizes = {size: dict(source=row['source'], parameters=row['parameters'])
@@ -219,7 +245,9 @@ def main():
             print(json.dumps(dict(schema_version=version, family=family, sizes=sizes), indent=2))
             return
         if args.command in ('preview', 'generate'):
-            selected = preview_size(args.recipe.read_bytes(), args.template.read_bytes(), args.size)
+            generated = {}
+            selected = preview_size(args.recipe.read_bytes(), args.template.read_bytes(), args.size,
+                                    base=args.recipe.parent, assets=generated)
             if args.command == 'preview':
                 print(json.dumps(selected, indent=2))
                 return
@@ -274,6 +302,9 @@ def main():
         job.mkdir()
         if args.command == 'generate':
             source.write_text(source_text, encoding='utf-8')
+            for name, content in generated.items():
+                (job / name).write_bytes(content)
+                assets[name] = evidence['generated_obj_sha256']
         source_hash = digest(source)
         check_path = job / 'checks.json'
         check_path.write_text(json.dumps(checks, indent=2, allow_nan=False) + '\n', encoding='utf-8')
@@ -289,6 +320,8 @@ def main():
             export(source, staged, exporter, maximum_bytes=maximum, reserve_bytes=reserve,
                    timeout=timeout, log=job / 'export.log')
             observations = check_ifc(staged, checks)
+            if 'provenance' in evidence:
+                source_evidence(evidence, args.recipe.parent)
             if digest(source) != source_hash or digest(exporter) != evidence['exporter_sha256']:
                 raise ValueError('The Sculta source or exporter changed during verification')
             for asset, expected_hash in assets.items():

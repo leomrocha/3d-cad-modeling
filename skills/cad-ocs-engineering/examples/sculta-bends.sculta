@@ -1,0 +1,2 @@
+units("mm")
+bend = load("profile.obj")

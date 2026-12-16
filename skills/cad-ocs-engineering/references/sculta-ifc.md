@@ -86,3 +86,33 @@ To include an existing preview, pass `--preview-record VIEW.json`. Supply `image
 
 1. Use [formed strip profiles](../scripts/formed_profiles.py) when the source gives a planar centreline of straight runs, wall thickness and an inside radius for each bend. Call `formed_strip_profile(centerline, thickness, inside_radii, max_chord_error=...)` with one length unit throughout. Centreline vertices are intersections of the straight mid-thickness runs. The helper computes the inner and outer bend centres and radii, checks the tangent setbacks and returns a sampled simple outline. For Sculta use that `outline` with `extrude2d(outline, z0, z1)`. Confirm wall thickness and bend geometry against source dimensions and measure the reopened section. The synthetic channel and return-lip track exercise two and three bends respectively.
 2. Use [planar hollow sweeps](../scripts/hollow_sweeps.py) with ordered stations that give the centre, forward tangent, inside radius and outside radius. Call `planar_hollow_sweep(stations, plane_normal=..., sides=...)`. The helper joins all rings, adds annular end faces and checks the oriented material shell and its through-bore topology. Use `mesh_obj` to serialize the result for a relative Sculta `load` path. Select ring and station spacing for the source tolerance. Check sweep clearance and self-intersection separately. The synthetic 90 degree elbow and 180 degree return exercise endpoint planes, circular bore rings and reopened IFC closure.
+
+## Qualify generated bend meshes and record parameter sources
+
+Use the [bend manifest](../examples/sculta-bends-qualification.json), [recipe](../examples/sculta-bends.json), [source dimensions](../examples/sculta-bends-source.json) and [template](../examples/sculta-bends.sculta) together with the existing `qualify` command. The registered `circular_sweep_v1` helper generates a circular centreline in XY from the origin with initial tangent +X. It takes the angle in degrees, bend and ring radii in millimetres, ring side count and centreline interval count. Preview computes the OBJ hash and helper hashes. Generate creates `profile.obj` beside the script. The receipt binds that file to the export and the companion command includes it for replay.
+
+A size row may specify a readable `representation` and `provenance` groups. Each group identifies its parameter names, unit, evidence status, recipe-relative source path, SHA-256 and source location. Group parameters that share all these facts. Cover each parameter exactly once when supplying groups. Keep the source files with the recipe. A hash check verifies the revision. Review the transcribed values against the named location.
+
+## Measure stepped bores and panel layers
+
+Add these optional fields to a closed product in the check file. The examples use synthetic dimensions in millimetres.
+
+```json
+{"bore_pattern":{"axis":"z","centers_mm":[[-10,0],[10,0]],"entry_mm":10,"end_mm":0,
+"diameter_mm":4,"counterbore_mm":8,"depth_mm":3,"tolerance_mm":0.005,"blind":false}}
+```
+
+The [interface reader](../scripts/ifc_interfaces.py) extracts coplanar boundary loops at the opening, shoulder and end. Use circular rims with at least eight samples and opposite extrema. The reader estimates centres from transverse extrema, checks rim vertex diameters and shoulder depth, tests the centreline for a blind floor or through exit, and reports consecutive centre distances. The checks cover the listed locations.
+
+```json
+{"layer_stack":{"axis":"z","layers":[{"material":"Face","thickness_mm":4},
+{"material":"Core","thickness_mm":6}]}}
+```
+
+Use a flat panel with its thickness along the declared world axis. The reader compares the IFC material layer set in stored order, converts layer thicknesses to mm and compares their sum to the measured Body extent. Use JSON null for a layer without a material. A zero-thickness membrane retains its layer position. This check covers layer metadata and overall geometry.
+
+## Compare two posed IFC sections
+
+Run `"$SELECTED_PYTHON" "$runner" gap REQUEST.json`. Supply `first` and `second` objects. Each has an `ifc` path and `checks` path relative to the request, IFC `sha256`, named `body`, a rigid 4 by 4 `matrix` from IFC world mm to the common frame (translation in the last column), and `side` equal to `min` or `max`. Optional `loop` selects a zero-based loop by increasing absolute section area. A coaxial sleeve bore normally uses loop 0. Omit the index to use the outer envelope of all loops.
+
+At the request root give `axis` and `station_mm` for the section plane, a different Cartesian `direction` for the gap and increasing `span_mm` endpoints along the remaining axis. Choose a section clear of mesh vertices. For example, use Z normal, positive Y measurement and an X span for a transverse groove. Use lowercase axis names. The reader computes second minus first along the measurement axis over the common span at the combined polygon breakpoints. It reports minimum and maximum signed gaps and their stations. These measurements cover the selected section and pose.
