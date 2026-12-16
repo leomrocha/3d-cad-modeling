@@ -42,7 +42,7 @@ The [reusable integration procedure](../skills/cad-ocs-engineering/references/ge
 
 ## Software
 
-1. **Python** runs the helper scripts. Dependencies are pinned in [requirements-native.txt](../requirements-native.txt).
+1. **Python** runs the helper scripts. The [uv lockfile](../uv.lock) pins the [native dependency group](../pyproject.toml).
 2. **OpenCADStudio** provides the native CAD session via MCP server used by the construction and inspection skills.
 
 ## Skills

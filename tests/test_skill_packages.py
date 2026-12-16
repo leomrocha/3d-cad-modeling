@@ -4,6 +4,8 @@ Run with SKILLS_CLI_ROOT and NATIVE_READER_ROOT set to existing software locatio
 Set PACKAGING_CHECK_OUTPUT to retain a portable JSON result outside the test tempdir.
 """
 import hashlib
+import importlib.metadata
+import tomllib
 import json
 import os
 from pathlib import Path
@@ -35,13 +37,19 @@ class IndependentSkills(unittest.TestCase):
         cls.python = env_path / 'bin/python'
         site = next((env_path / 'lib').glob('python*/site-packages'))
         deps = Path(os.environ['NATIVE_READER_ROOT']).resolve()
-        for path in deps.iterdir():
-            if path.name in {'__pycache__', 'bin', 'share'}:
+        # Expose only the native uv group so development tools cannot mask missing imports.
+        project = tomllib.loads((ROOT / 'skills/cad-ocs-engineering/pyproject.toml').read_text())
+        wanted = {item.split('==')[0] for item in project['project']['dependencies']}
+        for dist in importlib.metadata.distributions(path=[str(deps)]):
+            if not dist.name or dist.name.lower().replace('_', '-') not in wanted:
                 continue
-            if path.is_dir():
-                shutil.copytree(path, site / path.name)
-            elif path.suffix == '.py':
-                shutil.copy2(path, site / path.name)
+            for entry in dist.files or ():
+                if entry.is_absolute() or '..' in entry.parts or '__pycache__' in entry.parts:
+                    continue
+                source = deps / entry
+                if source.is_file() and source.resolve().is_relative_to(deps):
+                    (site / entry).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, site / entry)
         cls.env = {key: value for key, value in os.environ.items()
                    if key not in {'PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'NODE_OPTIONS',
                                   'CODEX_HOME', 'NATIVE_READER_ROOT', 'SKILLS_CLI_ROOT'}}
@@ -149,6 +157,21 @@ print(json.dumps({'result': 'PASS'}))
                                              cwd=self.base, env=self.env, text=True, capture_output=True)
                     self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
                 self.results['skills'][name]['command_help_entries'] = entries
+
+    def test_native_group_reads_and_renders_in_isolation(self):
+        result = self.run_python('cad-ocs-engineering', """import io, json
+from ezdxf.acis.sab import parse_sab, SabDataLoader
+from matplotlib.figure import Figure
+from PIL import Image
+figure = Figure(figsize=(1, 1), dpi=32)
+figure.subplots().plot([0, 1], [1, 0])
+buffer = io.BytesIO()
+figure.savefig(buffer, format="png")
+buffer.seek(0)
+with Image.open(buffer) as image:
+    print(json.dumps(list(image.size)))
+""")
+        self.assertEqual(result, [32, 32])
 
     def test_cad_history_and_geometric_evidence_from_installed_package(self):
         code = """import json, tempfile

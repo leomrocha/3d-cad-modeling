@@ -14,10 +14,6 @@
       "source": "references/modeling-operation-selection.md",
       "sha256": "7765ce56d42f233fbfe79e3d820faabc9923e482f444474bc6d2e0b88f1529ae"
     },
-    "requirements.txt": {
-      "source": "requirements.txt",
-      "sha256": "044d7700193a0027f884a68de63a30560c26809e8a70572e7b4d1d99b750fbd8"
-    },
     "scripts/batch_dxf_frames.py": {
       "source": "scripts/batch_dxf_frames.py",
       "sha256": "d59a190c65541e0c623cbff6257496bfa745c205681c2024ab24bc54152a62c4"

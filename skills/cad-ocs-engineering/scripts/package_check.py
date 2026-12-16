@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 from pathlib import Path
 import sys
+import tomllib
 
 
 def check(package, session=None, descriptor=None):
@@ -31,9 +32,14 @@ def check(package, session=None, descriptor=None):
             raise ValueError('Module came from outside the installed package: ' + path.stem)
         imported.append(path.stem)
     dependencies = {}
-    for line in (package / 'requirements.txt').read_text().splitlines():
-        if not line.strip() or line.startswith('#'):
-            continue
+    native = manifest['skill'] in ('cad-ocs-engineering', 'cad-drawing-inspection')
+    requirements = ()
+    if native:
+        project = tomllib.loads((package / 'pyproject.toml').read_text())
+        requirements = project['project']['dependencies']
+        if not requirements or project['project']['name'] != manifest['skill']:
+            raise ValueError('Invalid native uv project')
+    for line in requirements:
         name, version = line.split('==')
         actual = importlib.metadata.version(name)
         if actual != version:

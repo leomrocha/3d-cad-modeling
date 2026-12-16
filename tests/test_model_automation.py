@@ -210,9 +210,5 @@ class Automation(unittest.TestCase):
     def test_preflight_reports_every_pin(self):
         report = builder.prerequisites(self.root, self.root)
         self.assertFalse(report["cli"])
-        pins = [
-            line
-            for line in (ROOT / "requirements-native.txt").read_text().splitlines()
-            if "==" in line
-        ]
-        self.assertEqual(len(report["reader_issues"]), len(pins))
+        pins = builder.native_versions()
+        self.assertEqual({row["package"]: row["required"] for row in report["reader_issues"]}, pins)

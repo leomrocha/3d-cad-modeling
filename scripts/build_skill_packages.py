@@ -3,6 +3,7 @@
 import argparse
 import functools
 import tempfile
+import tomllib
 import importlib.metadata
 import ast
 import hashlib
@@ -202,6 +203,42 @@ def _read(relative, committed):
     return (ROOT / relative).read_bytes()
 
 
+def native_versions(committed=False):
+    """Project the single-version native dependency group from the uv snapshot."""
+    project = tomllib.loads(source_bytes('pyproject.toml', committed).decode())
+    lock = tomllib.loads(source_bytes('uv.lock', committed).decode())
+    packages = {}
+    for package in lock['package']:
+        packages.setdefault(package['name'], []).append(package)
+    root, = packages[project['project']['name']]
+    pending = list(root['dev-dependencies']['native'])
+    declared = sorted(project['dependency-groups']['native'])
+    locked = sorted(row['name'] + row.get('specifier', '')
+                    for row in root['metadata']['requires-dev']['native'])
+    if declared != locked or not pending:
+        raise ValueError('Refresh the native dependency group in uv.lock')
+    versions = {}
+    while pending:
+        edge = pending.pop()
+        name = edge['name']
+        if set(edge) != {'name'} or len(packages.get(name, [])) != 1:
+            raise ValueError('Expected one unconditional native dependency in uv.lock: ' + name)
+        if name not in versions:
+            package, = packages[name]
+            versions[name] = package['version']
+            pending.extend(package.get('dependencies', []))
+    return dict(sorted(versions.items()))
+
+
+def native_project(name, committed):
+    dependencies = ''.join(f'    "{key}=={value}",\n'
+                           for key, value in native_versions(committed).items())
+    return (f'# Generated from the native group in the repository uv.lock.\n'
+            f'[project]\nname = "{name}"\nversion = "0.0.0"\n'
+            'requires-python = "==3.12.*"\ndependencies = [\n'
+            + dependencies + ']\n\n[tool.uv]\npackage = false\n').encode()
+
+
 def independent_expected(name, committed):
     """Build a closed distribution from an independent skill's selected assets."""
     package = Path('skills') / name
@@ -221,7 +258,6 @@ def independent_expected(name, committed):
                               (ROOT / source).resolve() != ROOT.resolve() / source):
             raise ValueError('Missing or redirected source for ' + name + ': ' + source)
         result[dest] = source_bytes(source, committed)
-    result['requirements.txt'] = b'# Python 3.12 standard library only.\n'
     return with_manifest(name, result)
 
 
@@ -232,8 +268,8 @@ def expected(name, committed=False):
     result = {'scripts/' + target: source_bytes(source, committed) for target, source in files.items()}
     result['LICENSE'] = source_bytes('LICENSE', committed)
     result['NOTICE.md'] = source_bytes('scripts/cadtools/NOTICE.md', committed)
-    result['requirements.txt'] = (source_bytes('requirements-native.txt', committed)
-                                  if name != 'cad-source-intake' else b'# Python 3.12 standard library only.\n')
+    if name != 'cad-source-intake':
+        result['pyproject.toml'] = native_project(name, committed)
     # Installed metadata refers only to bundled files. Canonical provenance is
     # registered by the source repository, separately from this distribution.
     package=ROOT/'skills'/name
@@ -382,10 +418,7 @@ def prerequisites(cli_root=None, reader_root=None):
             if dist.name:
                 installed[dist.name.lower().replace('_', '-')] = dist.version
     issues = []
-    for line in (ROOT / 'requirements-native.txt').read_text().splitlines():
-        if '==' not in line or line.startswith('#'):
-            continue
-        name, required = line.split('==')
+    for name, required in native_versions().items():
         actual = installed.get(name.lower().replace('_','-'))
         if actual != required:
             issues.append(dict(package=name, actual=actual, required=required))
@@ -394,7 +427,7 @@ def prerequisites(cli_root=None, reader_root=None):
                 cli=bool(cli and (Path(cli)/'bin/cli.mjs').is_file()),
                 optional_exporter=bool(exporter and Path(exporter).is_file() and os.access(exporter, os.X_OK)),
                 affected_suite='test_skill_packages.py', reader_issues=issues,
-                remedy='Select Python 3.12, an existing skills CLI and a reader root matching requirements-native.txt')
+                remedy='Select Python 3.12, an existing skills CLI and a reader root matching the native group in uv.lock')
 
 
 def complete(regenerate=False, cli_root=None, reader_root=None):

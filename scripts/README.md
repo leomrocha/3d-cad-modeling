@@ -2,7 +2,7 @@
 
 1. Purpose: shared code for source records, part-index access, existing-model lookup, DXF inspection, native geometry checks and parameterized construction.
 2. Maintain shared functions here. Save component models, recipes and inspection results in the modeling job's configured output directory.
-3. Dependencies: [requirements-native.txt](../requirements-native.txt) pins native-reader packages. OCS construction imports the local `scripts/cadtools` modules and uses `scripts/ocs_control.py`. Installed skills carry generated copies and their own `requirements.txt`. [Package maintenance](../docs/skill-packaging.md).
+3. The [uv lockfile](../uv.lock) pins the native dependency group. OCS construction imports the local `scripts/cadtools` modules and uses `scripts/ocs_control.py`. The builder generates a standalone uv project for each native reader. [Package maintenance](../docs/skill-packaging.md).
 4. Use the [parts catalogue configured at setup or refresh](../skills/cad-ocs-engineering/references/modeling-operation-selection.md#set-up-and-refresh-the-local-operation-catalogue) to find existing components. Supply the job record, work index, CAD root and selected source paths required by the operation. The [tools catalogue](../docs/tools.md) lists each Python helper and its purpose.
 5. `part_index.py --index PATH --id ID` searches an index; `component_records.py JOB.json` reports source readiness. Both print JSON.
 6. `model_inventory.py --index PATH --work-index PATH --cad-root PATH --project-root PATH [--id ID] [--configuration EXACT_NAME]` prints model lookup JSON and reads existing files. Configuration selection requires `--id`; [selection and retained-drawing rules](../skills/cad-ocs-engineering/references/existing-model-start-check.md).
@@ -22,6 +22,6 @@
 
 ## Package maintenance
 
-1. `python3 scripts/build_skill_packages.py --finalize` registers new helpers, regenerates skill copies and source/hash manifests, and requires lifecycle and isolated installation checks. Supply `SKILLS_CLI_ROOT` and `NATIVE_READER_ROOT` as existing software inputs. Use `--verify` for read-only final validation. `--check` detects source/distribution differences; the ordinary test suite also enforces synchronisation. [Completion procedure](../skills/cad-ocs-engineering/references/package-completion.md).
+1. `uv run --offline --no-sync python3 scripts/build_skill_packages.py --finalize` registers new helpers, regenerates skill copies and source/hash manifests, and requires lifecycle and isolated installation checks. Supply `SKILLS_CLI_ROOT` and `NATIVE_READER_ROOT` as existing software inputs. Use `--verify` for read-only final validation. `--check` detects source/distribution differences; the ordinary test suite also enforces synchronisation. [Completion procedure](../skills/cad-ocs-engineering/references/package-completion.md).
 2. `package_check.py` runs from an installed skill and checks its own files, imports and dependency versions. Component CAD accepts `--session` or `--descriptor` for a read-only OCS state check.
 3. `ocs_control.py`, `check_contract.py` and `cadtools/` hold the generic control, coordinate checks, geometry and persistence code. [Runtime provenance](cadtools/NOTICE.md).

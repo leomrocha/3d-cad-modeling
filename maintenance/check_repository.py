@@ -412,7 +412,7 @@ def check(commit):
             asset = PurePosixPath(path).suffix.lower() in ASSET_EXTENSIONS
             package_input = path == BUILDER or path.startswith(
                 ('scripts/', 'skills/', 'translator/', 'format_translation/')) or path in (
-                    'LICENSE', 'requirements-native.txt', 'docs/modeling-operation-selection.md')
+                    'LICENSE', 'pyproject.toml', 'uv.lock', 'docs/modeling-operation-selection.md')
             if asset and not package_input:
                 continue
             data = read(object_id)

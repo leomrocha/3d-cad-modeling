@@ -140,7 +140,7 @@ metadata = [
         # Seed the temporary repository from current package inputs, including new helpers.
         files = subprocess.check_output(
             ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', 'scripts/', 'skills/', 'translator/',
-             'format_translation/', 'LICENSE', 'requirements-native.txt',
+             'format_translation/', 'LICENSE', 'pyproject.toml', 'uv.lock',
              'docs/modeling-operation-selection.md'], cwd=ROOT).decode().split('\0')
         for name in filter(None, files):
             target = self.repo / name

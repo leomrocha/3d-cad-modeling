@@ -8,19 +8,19 @@
     },
     "NOTICE.md": {
       "source": "NOTICE.md",
-      "sha256": "195b297f08e7057a7792412d12939fb8e3a875bce7cab43ed7cee03cb7c5d639"
+      "sha256": "6bdd454c4784db689046498a5ee8ba35988b30e73b53900ff67e94c08fe8e1b2"
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "08d53cf9d79bf99a5d8019714da4ef3853a1886d750e70eb6bebcf4389f2a82c"
+      "sha256": "ce6c0fa18d664967e5dc5ecd9013006d07dfbaf836ef3a410f58499acba4e6f2"
+    },
+    "pyproject.toml": {
+      "source": "pyproject.toml",
+      "sha256": "78decabcd11bc41ed6564d9d9fed2f73ea74b7b3ca68db172faaf9c51d0d5f50"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
       "sha256": "7765ce56d42f233fbfe79e3d820faabc9923e482f444474bc6d2e0b88f1529ae"
-    },
-    "requirements.txt": {
-      "source": "requirements.txt",
-      "sha256": "49e6cfc69cd56c2e14ad815b9ceffb35234787c4c1544f6585fc5a782a9aabc4"
     },
     "scripts/batch_dxf_frames.py": {
       "source": "scripts/batch_dxf_frames.py",
@@ -72,7 +72,7 @@
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",
-      "sha256": "ee353ceefa62bd1939a64ebd3bdffb52294137488610a6bcc9c7d51c76d9cc2a"
+      "sha256": "e2b7510d937379fef5c52deb95dab28f8c92a54716d189089335ef7e2ad7ce78"
     },
     "scripts/part_index.py": {
       "source": "scripts/part_index.py",

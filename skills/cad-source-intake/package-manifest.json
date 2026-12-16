@@ -8,19 +8,15 @@
     },
     "NOTICE.md": {
       "source": "NOTICE.md",
-      "sha256": "195b297f08e7057a7792412d12939fb8e3a875bce7cab43ed7cee03cb7c5d639"
+      "sha256": "6bdd454c4784db689046498a5ee8ba35988b30e73b53900ff67e94c08fe8e1b2"
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "4511a6e6815ca821d37b226b87ac7b122a0e615ae5dcff6a3c0e501c96ee1c5f"
+      "sha256": "9bc1127853ff14c48eeba1aac35f7bd460c1fd1b3d5e7b55f834b78f76b1e4da"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
       "sha256": "7765ce56d42f233fbfe79e3d820faabc9923e482f444474bc6d2e0b88f1529ae"
-    },
-    "requirements.txt": {
-      "source": "requirements.txt",
-      "sha256": "044d7700193a0027f884a68de63a30560c26809e8a70572e7b4d1d99b750fbd8"
     },
     "scripts/batch_dxf_frames.py": {
       "source": "scripts/batch_dxf_frames.py",
@@ -68,7 +64,7 @@
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",
-      "sha256": "ee353ceefa62bd1939a64ebd3bdffb52294137488610a6bcc9c7d51c76d9cc2a"
+      "sha256": "e2b7510d937379fef5c52deb95dab28f8c92a54716d189089335ef7e2ad7ce78"
     },
     "scripts/part_index.py": {
       "source": "scripts/part_index.py",

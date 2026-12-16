@@ -8,11 +8,11 @@
     },
     "NOTICE.md": {
       "source": "NOTICE.md",
-      "sha256": "195b297f08e7057a7792412d12939fb8e3a875bce7cab43ed7cee03cb7c5d639"
+      "sha256": "6bdd454c4784db689046498a5ee8ba35988b30e73b53900ff67e94c08fe8e1b2"
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "a6a81a7ec6dcb14db0af11e49bbf365a1713a40aecebd30f910c05de8cbaaf18"
+      "sha256": "19edb0555519084557e1e04756cbc22715d665ab78c70ac4a8de63c067ffbab3"
     },
     "agents/openai.yaml": {
       "source": "agents/openai.yaml",
@@ -53,6 +53,10 @@
     "examples/sculta-tube.sculta": {
       "source": "examples/sculta-tube.sculta",
       "sha256": "3d61ab159ca1420cfca1abb8cee3db6fd1b81b073b0191b20f50d6e545a07e0c"
+    },
+    "pyproject.toml": {
+      "source": "pyproject.toml",
+      "sha256": "b988b834d8c850c1ca3af816d52a50da8d44b3d2bd775b90a280ba7446214988"
     },
     "references/annular-job-runner.md": {
       "source": "references/annular-job-runner.md",
@@ -208,11 +212,11 @@
     },
     "references/ocs-runtime.md": {
       "source": "references/ocs-runtime.md",
-      "sha256": "6801cd79189dc11f1931411a9c0bbc5849ebadca104b252da68ccc641520ae81"
+      "sha256": "273e13a710347746a8d905d5e2c60e4c443f84bd12ae25ee8ed1363354472793"
     },
     "references/package-completion.md": {
       "source": "references/package-completion.md",
-      "sha256": "35827d84b00a6975004244c4bcf34f4d0fcb44e4d6f2a5806ecf10cfc1690ac5"
+      "sha256": "6e327e1ced056bdec2497532c8119feae20519c16a20c5304a2d8d2594fdf489"
     },
     "references/paths.md": {
       "source": "references/paths.md",
@@ -309,10 +313,6 @@
     "references/toroidal-reference.md": {
       "source": "references/toroidal-reference.md",
       "sha256": "52e7ac5975960135a8e39b6b10bcfdb93f751cdefeaed987d25e05ff37f0a087"
-    },
-    "requirements.txt": {
-      "source": "requirements.txt",
-      "sha256": "49e6cfc69cd56c2e14ad815b9ceffb35234787c4c1544f6585fc5a782a9aabc4"
     },
     "scripts/annular_job_runner.py": {
       "source": "scripts/annular_job_runner.py",
@@ -640,7 +640,7 @@
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",
-      "sha256": "ee353ceefa62bd1939a64ebd3bdffb52294137488610a6bcc9c7d51c76d9cc2a"
+      "sha256": "e2b7510d937379fef5c52deb95dab28f8c92a54716d189089335ef7e2ad7ce78"
     },
     "scripts/part_index.py": {
       "source": "scripts/part_index.py",

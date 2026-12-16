@@ -5,13 +5,12 @@ requires-python = ">=3.12,<3.13"
 dependencies = []
 
 [dependency-groups]
+native = ["ezdxf==1.4.5", "matplotlib", "numpy==2.5.5", "pillow==13.0.0"]
 dev = [
+    {include-group = "native"},
     "cadquery==2.8.0",
-    "ezdxf==1.4.5",
     "ifcopenshell==0.9.0",
     "networkx==3.7",
-    "numpy==2.5.5",
-    "pillow==13.0.0",
     "pytest==9.1.1",
     "scipy==1.18.1",
     "trimesh==4.12.2",

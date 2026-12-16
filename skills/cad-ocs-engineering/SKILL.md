@@ -21,7 +21,7 @@ Proceed with the authorized modeling work. Ask about participation at completion
 
 ## Package setup
 
-Use Python 3.12 on Linux or macOS, the pinned requirements.txt dependencies and an already-running OpenCADStudio native-control session. SKILL_ROOT identifies this installed directory. All helper and procedure links resolve within this package.
+Use Python 3.12 on Linux or macOS, the [uv project dependencies](pyproject.toml) and an already-running OpenCADStudio native-control session. SKILL_ROOT identifies this installed directory. All helper and procedure links resolve within this package.
 
 ```sh
 "$SELECTED_PYTHON" "$SKILL_ROOT/scripts/package_check.py"

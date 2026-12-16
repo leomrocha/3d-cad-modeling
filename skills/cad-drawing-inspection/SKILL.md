@@ -40,7 +40,7 @@ Set `SKILL_ROOT` to this installed skill directory and `SOURCE_ROOT` to the call
 ## Inputs and command
 
 1. Preserve the exact original DXF path and source identity. Select the required layout explicitly; `Model` is the default. Select layers when the job identifies them. The inspection returns all encountered occurrence IDs with an explicit selection flag.
-2. Use the pinned [native-reader dependencies](requirements.txt), including ezdxf1.4.5. Select an existing environment with these modules. The tool uses ezdxf directly and the existing `component_records.observe_file` helper.
+2. Use the pinned [native-reader dependencies](pyproject.toml), including ezdxf. Select an existing environment with these modules. The tool uses ezdxf directly and the existing `component_records.observe_file` helper.
 
 ```sh
 python3 \

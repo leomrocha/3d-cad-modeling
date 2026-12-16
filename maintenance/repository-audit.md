@@ -31,7 +31,7 @@ Move the digest before the loop in `load_index`. [Inventory reconciliation](../s
 
 ### 2. Report all package prerequisites before generation
 
-The [native requirements](../requirements-native.txt) specify NumPy `2.5.4` and Pillow `12.3.0`. The [development environment](../pyproject.toml) specifies `2.5.5` and `13.0.0`. The [installed package checker](../scripts/package_check.py#L32) stops at the first mismatch. The [builder](../scripts/build_skill_packages.py#L303) checks for an existing reader directory and CLI before starting the suites. One directory containing ezdxf can still fail multiple version checks.
+At the audited revision, the native environment specified NumPy `2.5.4` and Pillow `12.3.0`. The [development environment](../pyproject.toml) specifies `2.5.5` and `13.0.0`. The [installed package checker](../scripts/package_check.py#L32) stops at the first mismatch. The [builder](../scripts/build_skill_packages.py#L303) checks for an existing reader directory and CLI before starting the suites. One directory containing ezdxf can still fail multiple version checks.
 
 **Proposition.** Add a read-only prerequisite report to the builder. Inspect the selected reader directory, interpreter, CLI and optional exporter. List every missing package, actual and required version, affected suite and exact remedy in one result. Preserve separate dependency profiles and exact pins. Continue independent checks. Give each suite an explicit policy for missing prerequisites and skipped tests.
 

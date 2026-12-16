@@ -11,7 +11,7 @@ Use for **Preserve the input revision and state the job boundary (INTAKE-A01)**.
 
 ## Package setup
 
-Set `SKILL_ROOT` to this installed skill directory, containing `SKILL.md`, `scripts/` and `requirements.txt`. Run with Python 3.12 on Linux or macOS; the source revision helpers use only the standard library. `SOURCE_ROOT` is your caller-owned input/output directory.
+Set `SKILL_ROOT` to this installed skill directory, containing `SKILL.md`, `scripts/` and `package-manifest.json`. Run with Python 3.12 on Linux or macOS; the source revision helpers use only the standard library. `SOURCE_ROOT` is your caller-owned input/output directory.
 
 ```sh
 python3 "$SKILL_ROOT/scripts/package_check.py"

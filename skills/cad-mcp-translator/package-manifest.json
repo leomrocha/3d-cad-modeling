@@ -58,10 +58,6 @@
       "source": "references/solidworks.md",
       "sha256": "221059bc1678ee0b032d14625273fd7e717ed8f99cbf826e946553dce5fd15b3"
     },
-    "requirements.txt": {
-      "source": "requirements.txt",
-      "sha256": "044d7700193a0027f884a68de63a30560c26809e8a70572e7b4d1d99b750fbd8"
-    },
     "scripts/batch_dxf_frames.py": {
       "source": "scripts/batch_dxf_frames.py",
       "sha256": "d59a190c65541e0c623cbff6257496bfa745c205681c2024ab24bc54152a62c4"
@@ -96,7 +92,7 @@
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",
-      "sha256": "205b31699a86de48605c7a85631567bc314339eba425f05c86865b839fbe896a"
+      "sha256": "d70ee5505f736a6738636cd56fe4f03cf8dd77334272b6b06c7657cec89a196b"
     },
     "scripts/state.py": {
       "source": "scripts/state.py",

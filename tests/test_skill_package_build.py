@@ -1,5 +1,6 @@
 """Package registration lifecycle and mandatory completion-gate regression checks."""
 import importlib.util
+import tomllib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,15 @@ class CurrentPackages(unittest.TestCase):
     def test_current_distribution_is_synchronised(self):
         # Runs in ordinary final unittest discovery, without optional CLI inputs.
         self.assertEqual(builder.build(check=True)['result'], 'PASS')
+
+    @unittest.skipUnless(shutil.which("uv"), "uv export requires the local uv executable")
+    def test_native_projects_match_uv_export(self):
+        exported = subprocess.check_output(
+            ["uv", "export", "--offline", "--locked", "--only-group", "native",
+             "--no-hashes", "--no-header", "--no-annotate"], cwd=ROOT, text=True)
+        for name in ('cad-ocs-engineering', 'cad-drawing-inspection'):
+            project = tomllib.loads((ROOT / 'skills' / name / 'pyproject.toml').read_text())
+            self.assertEqual(sorted(project['project']['dependencies']), sorted(exported.splitlines()))
 
     def test_navigation_and_repair_are_independent(self):
         for name, args in (
@@ -65,7 +75,17 @@ class PackageLifecycle(unittest.TestCase):
         for relative, content in {
             'docs/modeling-operation-selection.md': 'Fixture routing procedure\n',
             'LICENSE': 'Fixture license\n',
-            'requirements-native.txt': 'ezdxf==1.4.5\n',
+            'pyproject.toml': '[project]\nname = "fixture"\n[dependency-groups]\nnative = ["ezdxf==1.4.5"]\n',
+            'uv.lock': """[[package]]
+name = "fixture"
+[package.dev-dependencies]
+native = [{ name = "ezdxf" }]
+[package.metadata.requires-dev]
+native = [{ name = "ezdxf", specifier = "==1.4.5" }]
+[[package]]
+name = "ezdxf"
+version = "1.4.5"
+""",
             'scripts/cadtools/NOTICE.md': 'Fixture attribution\n',
             'scripts/cadtools/__init__.py': '',
             'scripts/component_records.py': 'VALUE = 1\n',
@@ -155,6 +175,13 @@ class PackageLifecycle(unittest.TestCase):
         with patch.object(builder.subprocess, 'run', side_effect=run):
             with self.assertRaisesRegex(ValueError, 'Mandatory translator tests missing or skipped'):
                 builder.complete(cli_root=self.cli, reader_root=self.reader)
+
+    def test_stale_native_group_fails_before_writes(self):
+        project = self.root / 'pyproject.toml'
+        project.write_text(project.read_text().replace('1.4.5', '2.0.0'))
+        with self.assertRaisesRegex(ValueError, 'uv.lock'):
+            builder.build()
+        self.assertFalse((self.root / 'skills/cad-ocs-engineering/pyproject.toml').exists())
 
     def test_noop_preserves_file_identity_and_timestamp(self):
         builder.build()

@@ -22,10 +22,6 @@
       "source": "references/materials-catalogue-sources.md",
       "sha256": "012b2ec04bec25d8dc437e193e922eac52a0ef851a2b352c12d1a114ea97f4b8"
     },
-    "requirements.txt": {
-      "source": "requirements.txt",
-      "sha256": "044d7700193a0027f884a68de63a30560c26809e8a70572e7b4d1d99b750fbd8"
-    },
     "scripts/material_catalogue.py": {
       "source": "scripts/material_catalogue.py",
       "sha256": "e998251d923818d180c715352f0f5055551c31f13abd590b06fa9065455717d3"
@@ -64,7 +60,7 @@
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",
-      "sha256": "ee353ceefa62bd1939a64ebd3bdffb52294137488610a6bcc9c7d51c76d9cc2a"
+      "sha256": "e2b7510d937379fef5c52deb95dab28f8c92a54716d189089335ef7e2ad7ce78"
     }
   }
 }

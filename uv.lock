@@ -11,6 +11,7 @@ source = { virtual = "." }
 dev = [
     { name = "cadquery" },
     { name = "ezdxf" },
+    { name = "matplotlib" },
     { name = "ifcopenshell" },
     { name = "networkx" },
     { name = "numpy" },
@@ -19,6 +20,12 @@ dev = [
     { name = "scipy" },
     { name = "trimesh" },
 ]
+native = [
+    { name = "ezdxf" },
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "pillow" },
+]
 
 [package.metadata]
 
@@ -26,6 +33,7 @@ dev = [
 dev = [
     { name = "cadquery", specifier = "==2.8.0" },
     { name = "ezdxf", specifier = "==1.4.5" },
+    { name = "matplotlib" },
     { name = "ifcopenshell", specifier = "==0.9.0" },
     { name = "networkx", specifier = "==3.7" },
     { name = "numpy", specifier = "==2.5.5" },
@@ -33,6 +41,12 @@ dev = [
     { name = "pytest", specifier = "==9.1.1" },
     { name = "scipy", specifier = "==1.18.1" },
     { name = "trimesh", specifier = "==4.12.2" },
+]
+native = [
+    { name = "ezdxf", specifier = "==1.4.5" },
+    { name = "matplotlib" },
+    { name = "numpy", specifier = "==2.5.5" },
+    { name = "pillow", specifier = "==13.0.0" },
 ]
 
 [[package]]
