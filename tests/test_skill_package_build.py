@@ -72,6 +72,8 @@ class PackageLifecycle(unittest.TestCase):
             self.write(relative, content)
         for name in builder.TRANSLATOR_MODULES:
             self.write('translator/' + name, 'VALUE = 1\n')
+        for asset in builder.CAD_EXAMPLE_ASSETS:
+            self.write('skills/cad-ocs-engineering/' + asset, 'fixture\n')
         for asset in builder.TRANSLATOR_ASSETS:
             self.write('skills/' + builder.TRANSLATOR + '/' + asset, 'fixture\n')
         for name in builder.FORMAT_MODULES:

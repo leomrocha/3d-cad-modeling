@@ -1,0 +1,12 @@
+# Synthetic rectangular plate and through-opening. Z = 0 is the plate underside.
+units("mm")
+plate = box(${width_mm}, ${depth_mm}, ${height_mm}, z0=0) | cut(box(${opening_mm}, ${opening_mm}, ${cutter_height_mm}, z0=-1))
+marker = box(4, 2, 1, z0=0) | move(12, -3, 10)
+
+# sculta-ifc:begin v1
+# {
+#   "objects": [
+#     {"select":{"kind":"part","name":"plate"},"id":"0000000000000000000001","name":"Plate"}
+#   ]
+# }
+# sculta-ifc:end

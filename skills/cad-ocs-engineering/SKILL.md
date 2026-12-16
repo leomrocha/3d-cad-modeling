@@ -46,6 +46,10 @@ Inspect actual matching models and all manifest, work-record, input-sheet and CA
 
 Use the [batch delivery procedure](references/batch-delivery.md) to select qualified placement, creation, modification and replacement methods, recover an interrupted move and measure the reopened row.
 
+### Generate a Sculta IFC model
+
+Use the [Sculta IFC procedure](references/sculta-ifc.md) when a reviewed size recipe, an existing Sculta-Pipe model or a Sculta-Pipe model with a local mesh can deliver the requested IFC body. Select an existing Sculta IFC executable and an IfcOpenShell environment. The standalone job checks reopened geometry without an OpenCADStudio session.
+
 ### Prepare a batch of CAD operations
 
 1. Identify the source drawing or model, its revision and model length unit. Specify one action (`create`, `modify`, `replace`, or `place`), entity type and requested output. Use one request per action, entity and output combination. List targets in execution order. Give each element or pattern position its ID, reference (including its host or frame), and current value or placement for existing elements.

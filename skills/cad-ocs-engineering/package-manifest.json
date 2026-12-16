@@ -12,11 +12,19 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "98cb30893821ad63d8881fd502d4e135b61b33abbc915a9ab5f87cb78a4120dc"
+      "sha256": "43a4f56365438dcb0d3e14c8129da9a6e90128f65a1fffa5ec588dd20af488cd"
     },
     "agents/openai.yaml": {
       "source": "agents/openai.yaml",
       "sha256": "0c244b9dd1be5d294e210ec6502fb304dd2431e4da247a99d79c5e7801ac905e"
+    },
+    "examples/sculta-plate.json": {
+      "source": "examples/sculta-plate.json",
+      "sha256": "302526d50e2aeffa00cd0ea974827a11eddfcf00d86ab965248b34844fe2727d"
+    },
+    "examples/sculta-plate.sculta": {
+      "source": "examples/sculta-plate.sculta",
+      "sha256": "7424754eb887c654bdb2ccdcd53a51edf7a0b2ba8d055696769549670d4d6ee4"
     },
     "references/annular-job-runner.md": {
       "source": "references/annular-job-runner.md",
@@ -205,6 +213,10 @@
     "references/scaled-assemblies.md": {
       "source": "references/scaled-assemblies.md",
       "sha256": "0e8106f4d2a17f806a6cfe1abfc0adaf23d77645f534fe4124f80b6c52c70959"
+    },
+    "references/sculta-ifc.md": {
+      "source": "references/sculta-ifc.md",
+      "sha256": "b4b264f2810466ebf6eab1c4d0a9092bd716ddbcac5a96e22d41f0d2ca0a80e5"
     },
     "references/service-clearance.md": {
       "source": "references/service-clearance.md",
@@ -645,6 +657,10 @@
     "scripts/sam_mask.py": {
       "source": "scripts/sam_mask.py",
       "sha256": "783a18ec58ba9f67ba42eb18b6813cca8ea3af351967ccb50d7f61b29fafbe79"
+    },
+    "scripts/sculta_ifc_job.py": {
+      "source": "scripts/sculta_ifc_job.py",
+      "sha256": "e6ff076b546f357efe335b3ee9e8b13d4cb17e71d21f2c84cfb6dc759d9c30d8"
     },
     "scripts/service_clearance.py": {
       "source": "scripts/service_clearance.py",

@@ -42,6 +42,7 @@ TRANSLATOR_SUITES = (
 )
 ROUTE_SOURCE = 'docs/modeling-operation-selection.md'
 ROUTE_REFERENCE = 'references/modeling-operation-selection.md'
+CAD_EXAMPLE_ASSETS = ('examples/sculta-plate.sculta', 'examples/sculta-plate.json')
 HOST_ONLY = {'scripts/build_skill_packages.py'}
 AVAILABILITY = ('scripts/operation_catalogue.py', 'scripts/opencv_probe.py')
 
@@ -213,6 +214,11 @@ def expected(name, committed=False):
         names=subprocess.check_output(['git','ls-tree','-r','--name-only','HEAD','--',prefix],cwd=ROOT,text=True).splitlines()
         docs=[ROOT/p for p in names if p==prefix+'/SKILL.md' or p.startswith(prefix+'/references/') and p.endswith('.md') or p.startswith(prefix+'/agents/') and p.endswith('.yaml')]
     else:docs=[package/'SKILL.md']+list((package/'references').rglob('*.md'))+list((package/'agents').rglob('*.yaml'))
+    if name == 'cad-ocs-engineering':
+        for relative in CAD_EXAMPLE_ASSETS:
+            source = (package / relative).relative_to(ROOT).as_posix()
+            if not committed or source in names:
+                result[relative] = source_bytes(source, committed)
     for path in docs:
         if path.is_file():result[str(path.relative_to(package))]=source_bytes(str(path.relative_to(ROOT)),committed)
     result[ROUTE_REFERENCE] = source_bytes(ROUTE_SOURCE, committed)

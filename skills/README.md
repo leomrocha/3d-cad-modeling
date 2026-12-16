@@ -68,6 +68,7 @@ The [tools page](../docs/tools.md) lists the packaged helper implementations and
 
 1. [Bundled OCS runtime](cad-ocs-engineering/references/ocs-runtime.md), [model and coordinate-check contract](cad-ocs-engineering/references/model-contract.md) and [caller-owned paths](cad-ocs-engineering/references/paths.md) explain cad-ocs-engineering execution from its installed directory.
 2. [Package maintenance](../docs/skill-packaging.md) records canonical code ownership, distribution generation and isolated checks.
+3. [Generate and verify Sculta IFC models](cad-ocs-engineering/references/sculta-ifc.md) covers reviewed size recipes, Sculta-Pipe templates and standalone IFC export with independent geometry readback.
 
 Choose a modeling operation using the [operation selection procedure](../docs/modeling-operation-selection.md).
 

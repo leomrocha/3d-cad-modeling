@@ -1,0 +1,68 @@
+{
+  "sizes": {
+    "A": {
+      "source": "Synthetic fixture A. Plate 20 × 12 × 3 mm with a 4 mm square through-opening.",
+      "parameters": {
+        "width_mm": 20,
+        "depth_mm": 12,
+        "height_mm": 3,
+        "opening_mm": 4,
+        "cutter_height_mm": 5
+      },
+      "checks": {
+        "length_unit_m": 0.001,
+        "tolerance_mm": 0.001,
+        "products": {
+          "Plate": {
+            "ifc_class": "IfcBuildingElementProxy",
+            "global_id": "0000000000000000000001",
+            "closed": true,
+            "bounds_mm": [[-10, -6, 0], [10, 6, 3]],
+            "shell_euler": [0],
+            "signed_volume_mm3": 672,
+            "volume_tolerance_mm3": 0.01
+          },
+          "marker": {
+            "closed": true,
+            "bounds_mm": [[10, -4, 10], [14, -2, 11]],
+            "shell_euler": [2],
+            "signed_volume_mm3": 8,
+            "volume_tolerance_mm3": 0.001
+          }
+        }
+      }
+    },
+    "B": {
+      "source": "Synthetic fixture B. Plate 28 × 16 × 5 mm with a 6 mm square through-opening.",
+      "parameters": {
+        "width_mm": 28,
+        "depth_mm": 16,
+        "height_mm": 5,
+        "opening_mm": 6,
+        "cutter_height_mm": 7
+      },
+      "checks": {
+        "length_unit_m": 0.001,
+        "tolerance_mm": 0.001,
+        "products": {
+          "Plate": {
+            "ifc_class": "IfcBuildingElementProxy",
+            "global_id": "0000000000000000000001",
+            "closed": true,
+            "bounds_mm": [[-14, -8, 0], [14, 8, 5]],
+            "shell_euler": [0],
+            "signed_volume_mm3": 2060,
+            "volume_tolerance_mm3": 0.01
+          },
+          "marker": {
+            "closed": true,
+            "bounds_mm": [[10, -4, 10], [14, -2, 11]],
+            "shell_euler": [2],
+            "signed_volume_mm3": 8,
+            "volume_tolerance_mm3": 0.001
+          }
+        }
+      }
+    }
+  }
+}
