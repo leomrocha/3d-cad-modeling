@@ -9,7 +9,7 @@
 
 ## Run a reviewed size recipe
 
-Select an existing Sculta IFC executable and a Python 3.12 environment with IfcOpenShell. The runner was exercised with IfcOpenShell 0.9.0. Use the installed skill directory for `SKILL_ROOT`. Use a new directory per run. The two example sizes describe synthetic geometry.
+Select an existing Sculta IFC executable and a Python 3.12 environment with IfcOpenShell. The runner was exercised with IfcOpenShell 0.9.0. Use the installed skill directory for `SKILL_ROOT` and a new output directory per run. The plate and circular tube examples describe synthetic geometry.
 
 ```sh
 "$SELECTED_PYTHON" "$SKILL_ROOT/scripts/sculta_ifc_job.py" \
@@ -18,10 +18,28 @@ Select an existing Sculta IFC executable and a Python 3.12 environment with IfcO
   "$SKILL_ROOT/examples/sculta-plate.json" A "$JOB_DIR"
 ```
 
-1. The [recipe example](../examples/sculta-plate.json) uses `sizes` keyed by variant identifier. Each row supplies a `source` reference, finite numeric `parameters` and independent `checks`. For a standards table, include the edition, figure or table, and the locator for the row. Put units in parameter names. Define explicit rows for supported combinations and include end-of-range or threshold cases in the check set.
+1. The [circular tube recipe](../examples/sculta-tube.json) uses `schema_version: 1`, a readable `family` and `sizes` keyed by variant identifier. Each row supplies a `source` reference, finite numeric `parameters` and independent `checks`. The runner also reads the original [unversioned plate recipe](../examples/sculta-plate.json). The validator rejects duplicate JSON keys, unknown fields and invalid check values. For a standards table, include the edition, figure or table, and the locator for the row. Put units in parameter names. Define explicit rows for supported combinations and include end-of-range or threshold cases in the check set.
 2. The [Sculta-Pipe template](../examples/sculta-plate.sculta) substitutes `${name}` from the exact selected parameter names. Keep the model unit, construction logic, part names and datum in the template. The runner writes the rendered script to `model.sculta`. Use this template route for source that can run from the new job directory without external mesh assets.
 3. The `checks` object gives `length_unit_m` in metres per project unit and `tolerance_mm` for coordinate comparisons. List the exact set of IFC Body products by distinct IFC name. Each product supplies `closed` and `bounds_mm`, with world-space minimum and maximum XYZ coordinates in millimetres. A product can also require the exact `ifc_class` and `global_id`. For a closed Body, `shell_euler` checks the list of shell Euler characteristics. `signed_volume_mm3` and `volume_tolerance_mm3` check total signed volume across shells.
-4. Review the saved checks and IFC observations for each requested size. Run variants one at a time. Include source-based feature checks where function depends on geometry outside the runner's coverage. For example, measure a bore at both faces and at a section through its working depth. Review class, containment, placement, construction, quantities and properties with the downstream reader when these facts matter to the job.
+4. Review the saved checks and IFC observations for each requested size. Run variants one at a time. Review class, containment, placement, construction, quantities and properties with the downstream reader when these facts matter to the job.
+
+### List and preview a family
+
+```sh
+runner="$SKILL_ROOT/scripts/sculta_ifc_job.py"
+template="$SKILL_ROOT/examples/sculta-tube.sculta"
+recipe="$SKILL_ROOT/examples/sculta-tube.json"
+"$SELECTED_PYTHON" "$runner" list "$recipe"
+"$SELECTED_PYTHON" "$runner" preview "$template" "$recipe" D20-L40
+```
+
+`list` reports the permitted combinations. `preview` reports the selected dimensions, source, check expectations, rendered Sculta-Pipe and `preview_sha256`. Both commands read inputs without creating geometry. Pass the reviewed digest as `--preview-sha256 DIGEST` after the arguments to `generate` to require the same recipe, template and size.
+
+### Measure a concentric tube section
+
+The [tube template](../examples/sculta-tube.sculta) builds a closed circular tube on the Z axis. For each recipe section, set `type` to `concentric_tube`, `axis` to `x`, `y` or `z`, and `station_mm` to a plane coordinate inside the Body bounds. Give the two `center_mm` coordinates in ascending transverse axis order. Add `outside_diameter_mm`, `bore_diameter_mm` and a positive `tolerance_mm`. Select interior stations clear of mesh vertices. The example uses planes 0.25 mm inside each end and at mid-length.
+
+The readback intersects the world-space mesh with each plane and requires two closed loops around the supplied centre. It measures the full polygon edges and reports ranges for outside and bore diameters and conservative radial wall bounds. The stated tolerance covers the tessellation error of the example. Positional clearances, self-intersections and other section shapes require their own checks.
 
 ## Export an existing source and local assets
 
@@ -38,5 +56,6 @@ Omit `--asset` for a script without local asset dependencies. Add a flag for eac
 ## Verify the job
 
 1. The runner stages export in the job directory with a per-file size limit, a timeout and a free-space reserve. Set `--max-mib`, `--timeout-seconds` and `--reserve-mib` before the subcommand when the model needs a different resource budget.
-2. IfcOpenShell reopens the staged IFC and composes object placements in world coordinates. The runner checks the project length unit, exact Body names, requested class and GlobalId, world bounds and triangular surface or shell topology. Closed Body checks include oriented edges and one incident triangle cycle per vertex. The receipt records representation, Euler characteristic and signed volume. Feature sections, positional clearances, self-intersections and non-Body IFC metadata require their own checks. The workflow qualifies named surface and solid Bodies.
+2. IfcOpenShell reopens the staged IFC and composes object placements in world coordinates. The runner checks the project length unit, exact Body names, requested class and GlobalId, world bounds and triangular surface or shell topology. Closed Body checks include oriented edges and one incident triangle cycle per vertex. The receipt records representation, Euler characteristic, signed volume and requested tube section measurements.
 3. A passed check publishes `model.ifc` and saves `receipt.json` with the measurements and hashes. The job directory also holds `checks.json` and `export.log`. A failed export or geometry check retains the log and inputs for diagnosis. Select a new job directory for a corrected run. For degenerate triangles, inspect the failing operation, cutter overlap, short edges, sampling and mesh indices. Qualify an alternate construction against the same source features and expected geometry before using it across the size range.
+4. Run `"$SELECTED_PYTHON" "$SKILL_ROOT/scripts/sculta_ifc_job.py" verify "$IFC" "$CHECKS_JSON"` to repeat the same checks against a saved IFC. This command reports the IFC and check file hashes and measurements without invoking Sculta or writing a model.

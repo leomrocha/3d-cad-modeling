@@ -1,0 +1,5 @@
+# Synthetic circular tube with the bottom face at Z = 0 mm.
+units("mm")
+outer = ${outside_diameter_mm} / 2
+inner = outer - ${wall_thickness_mm}
+tube = cyl(outer, ${length_mm}, segs=128, z0=0) | cut(cyl(inner, ${length_mm} + 2, segs=128, z0=-1))

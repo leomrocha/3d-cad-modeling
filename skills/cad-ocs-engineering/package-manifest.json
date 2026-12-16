@@ -26,6 +26,14 @@
       "source": "examples/sculta-plate.sculta",
       "sha256": "7424754eb887c654bdb2ccdcd53a51edf7a0b2ba8d055696769549670d4d6ee4"
     },
+    "examples/sculta-tube.json": {
+      "source": "examples/sculta-tube.json",
+      "sha256": "ba233faea3308645ec41693a7c585dcb0341566cc531cc4ab29ed267934f8476"
+    },
+    "examples/sculta-tube.sculta": {
+      "source": "examples/sculta-tube.sculta",
+      "sha256": "3d61ab159ca1420cfca1abb8cee3db6fd1b81b073b0191b20f50d6e545a07e0c"
+    },
     "references/annular-job-runner.md": {
       "source": "references/annular-job-runner.md",
       "sha256": "3ac56d8c1d48a929ae1c33060e2157b99560c7d47e4f11698d3cd6f4c408037d"
@@ -216,7 +224,7 @@
     },
     "references/sculta-ifc.md": {
       "source": "references/sculta-ifc.md",
-      "sha256": "b4b264f2810466ebf6eab1c4d0a9092bd716ddbcac5a96e22d41f0d2ca0a80e5"
+      "sha256": "263d8c42c2c4d33648b28179de1759382aa0fa49b0c5fe52674aabf519c90aaa"
     },
     "references/service-clearance.md": {
       "source": "references/service-clearance.md",
@@ -526,6 +534,10 @@
       "source": "scripts/mesh_repair_evidence.py",
       "sha256": "9831029d3735d4afe88f0114d906452bc91f6d21661ce45e52c965f562670c95"
     },
+    "scripts/mesh_sections.py": {
+      "source": "scripts/mesh_sections.py",
+      "sha256": "787ff49249102e5cf281fe62e7fdbed64adfbb006ae59532e58b2b6355cde221"
+    },
     "scripts/mesh_topology.py": {
       "source": "scripts/mesh_topology.py",
       "sha256": "a5c91427b91ece6b05ad68df35a61c8dbcbb690585cc42b6a6a528285a8fddc0"
@@ -664,7 +676,11 @@
     },
     "scripts/sculta_ifc_job.py": {
       "source": "scripts/sculta_ifc_job.py",
-      "sha256": "e6ff076b546f357efe335b3ee9e8b13d4cb17e71d21f2c84cfb6dc759d9c30d8"
+      "sha256": "848e3ac1d5b4b4915c0dabe82a62ce20ff032c274ea5bd95467d9285b88a6573"
+    },
+    "scripts/sculta_ifc_recipe.py": {
+      "source": "scripts/sculta_ifc_recipe.py",
+      "sha256": "f0f3456268b728a1a7eeeba8e69d9257c1930d451dd917fb28b4de06d86674a5"
     },
     "scripts/service_clearance.py": {
       "source": "scripts/service_clearance.py",

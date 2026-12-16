@@ -10,44 +10,20 @@ import os
 from pathlib import Path
 import resource
 import shutil
-import string
 import subprocess
 import tempfile
 
 from mesh_checks import shell_components, triangle_mesh_check
+from mesh_sections import concentric_tube_section
+from sculta_ifc_recipe import positive, preview_size, read_json, recipe_rows, validate_checks
 
 MIB = 1024 ** 2
 SCHEMA = 'IFC4X3_ADD2'
 
 
-def read_json(path):
-    return json.loads(path.read_text(encoding='utf-8'))
-
-
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def number(value):
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise ValueError(f'Expected a finite number, got {value!r}')
-    return value
-
-
-def positive(value):
-    if number(value) <= 0:
-        raise ValueError(f'Expected a positive number, got {value!r}')
-    return value
-
-
-def render(template, parameters):
-    """Substitute only finite numeric values into an explicitly selected template."""
-    source = string.Template(template)
-    names = set(source.get_identifiers())
-    if not source.is_valid() or names != parameters.keys():
-        raise ValueError(f'Template parameters differ: expected {sorted(names)}, got {sorted(parameters)}')
-    return source.substitute({key: json.dumps(number(value)) for key, value in parameters.items()})
 
 
 def body_representation(product):
@@ -62,14 +38,13 @@ def body_representation(product):
 
 def check_ifc(path, checks):
     """Read body placements and geometry independently with IfcOpenShell."""
+    validate_checks(checks)
     import ifcopenshell
     import ifcopenshell.geom
     from ifcopenshell.util.unit import calculate_unit_scale
 
     expected_products = checks['products']
-    if not isinstance(expected_products, dict) or not expected_products:
-        raise ValueError('Specify at least one named IFC Body in products')
-    length_tolerance = positive(checks['tolerance_mm'])
+    length_tolerance = checks['tolerance_mm']
     try:
         model = ifcopenshell.open(str(path))
     except ifcopenshell.Error as error:
@@ -82,7 +57,7 @@ def check_ifc(path, checks):
     length_units = [unit for unit in projects[0].UnitsInContext.Units
                     if getattr(unit, 'UnitType', None) == 'LENGTHUNIT']
     scale = calculate_unit_scale(model)
-    if len(length_units) != 1 or not math.isclose(scale, positive(checks['length_unit_m']), rel_tol=1e-12):
+    if len(length_units) != 1 or not math.isclose(scale, checks['length_unit_m'], rel_tol=1e-12):
         raise ValueError(f'IFC project length unit differs from expectation: {scale:g} m per unit')
 
     settings = ifcopenshell.geom.settings()
@@ -103,15 +78,9 @@ def check_ifc(path, checks):
     observed = {}
     for name, expected in expected_products.items():
         product, body = products[name]
-        allowed = {'bounds_mm', 'closed', 'ifc_class', 'global_id', 'shell_euler',
-                   'signed_volume_mm3', 'volume_tolerance_mm3'}
-        if expected.keys() - allowed:
-            raise ValueError(f'{name}: unknown checks {sorted(expected.keys() - allowed)}')
         for field, actual in (('ifc_class', product.is_a()), ('global_id', product.GlobalId)):
             if field in expected and expected[field] != actual:
                 raise ValueError(f'{name}: expected {field} {expected[field]!r}, got {actual!r}')
-        if ('signed_volume_mm3' in expected) != ('volume_tolerance_mm3' in expected):
-            raise ValueError(f'{name}: signed volume and its tolerance must appear together')
         # Keep the shape owner alive while reading its geometry buffers.
         shape = ifcopenshell.geom.create_shape(settings, product, body)
         coords = shape.geometry.verts
@@ -123,9 +92,8 @@ def check_ifc(path, checks):
             raise ValueError(f'{name}: triangle or closure check failed: {gate}')
         bounds = [list(extreme(axis) for axis in zip(*vertices)) for extreme in (min, max)]
         target = expected['bounds_mm']
-        if (len(target) != 2 or any(len(corner) != 3 for corner in target)
-                or any(not math.isclose(a, number(b), rel_tol=0, abs_tol=length_tolerance)
-                       for aa, bb in zip(bounds, target) for a, b in zip(aa, bb))):
+        if any(not math.isclose(a, b, rel_tol=0, abs_tol=length_tolerance)
+               for aa, bb in zip(bounds, target) for a, b in zip(aa, bb)):
             raise ValueError(f'{name}: world bounds {bounds} mm differ from {target} mm')
         row = dict(ifc_class=product.is_a(), global_id=product.GlobalId, bounds_mm=bounds,
                    representation=body.RepresentationType, closed=closed,
@@ -139,14 +107,14 @@ def check_ifc(path, checks):
             if 'shell_euler' in expected and sorted(expected['shell_euler']) != euler:
                 raise ValueError(f'{name}: shell Euler characteristics {euler} differ from expectation')
             if 'signed_volume_mm3' in expected:
-                tolerance = positive(expected['volume_tolerance_mm3'])
-                if not math.isclose(volume, number(expected['signed_volume_mm3']),
-                                    abs_tol=tolerance, rel_tol=0):
+                if not math.isclose(volume, expected['signed_volume_mm3'],
+                                    abs_tol=expected['volume_tolerance_mm3'], rel_tol=0):
                     raise ValueError(f'{name}: signed volume {volume:g} mm³ differs from expectation')
             row.update(shell_euler=euler, signed_volume_mm3=volume,
                        shell_signed_volumes_mm3=[shell['signed_volume'] for shell in shells])
-        elif {'shell_euler', 'signed_volume_mm3', 'volume_tolerance_mm3'} & expected.keys():
-            raise ValueError(f'{name}: shell Euler and volume checks require a closed Body')
+        if 'sections' in expected:
+            row['sections'] = [concentric_tube_section(vertices, faces, section)
+                               for section in expected['sections']]
         observed[name] = row
     return dict(schema=SCHEMA, reader=f'IfcOpenShell/{ifcopenshell.version}',
                 length_unit_m=scale, products=observed)
@@ -177,15 +145,23 @@ def export(source, output, exporter, *, maximum_bytes, reserve_bytes, timeout, l
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--exporter', required=True, type=Path, help='Existing Sculta IFC executable')
+    parser.add_argument('--exporter', type=Path, help='Existing Sculta IFC executable for generate or export')
     parser.add_argument('--max-mib', type=int, default=128, help='Maximum size per exporter file')
     parser.add_argument('--reserve-mib', type=int, default=1024, help='Free space reserve')
     parser.add_argument('--timeout-seconds', type=int, default=120)
     commands = parser.add_subparsers(dest='command', required=True)
+    listing = commands.add_parser('list', help='List reviewed sizes and parameters')
+    listing.add_argument('recipe', type=Path)
+    preview = commands.add_parser('preview', help='Resolve one reviewed size without exporting')
+    verify = commands.add_parser('verify', help='Check a saved IFC against independent expectations')
+    verify.add_argument('ifc', type=Path)
+    verify.add_argument('checks', type=Path)
     generate = commands.add_parser('generate', help='Render one reviewed size row and export it')
-    generate.add_argument('template', type=Path)
-    generate.add_argument('recipe', type=Path)
-    generate.add_argument('size')
+    for command in (preview, generate):
+        command.add_argument('template', type=Path)
+        command.add_argument('recipe', type=Path)
+        command.add_argument('size')
+    generate.add_argument('--preview-sha256', help='Require the digest printed by preview')
     direct = commands.add_parser('export', help='Export existing Sculta-Pipe, including relative assets')
     direct.add_argument('source', type=Path)
     direct.add_argument('checks', type=Path)
@@ -195,6 +171,31 @@ def main():
         command.add_argument('job', type=Path, help='New directory for model.ifc and receipt.json')
     args = parser.parse_args()
     try:
+        if args.command == 'list':
+            version, family, rows = recipe_rows(args.recipe.read_bytes())
+            sizes = {size: dict(source=row['source'], parameters=row['parameters'])
+                     for size, row in rows.items()}
+            print(json.dumps(dict(schema_version=version, family=family, sizes=sizes), indent=2))
+            return
+        if args.command in ('preview', 'generate'):
+            selected = preview_size(args.recipe.read_bytes(), args.template.read_bytes(), args.size)
+            if args.command == 'preview':
+                print(json.dumps(selected, indent=2))
+                return
+            if args.preview_sha256 is not None and args.preview_sha256 != selected['preview_sha256']:
+                raise ValueError('Recipe, template or size differs from the selected preview')
+        if args.command == 'verify':
+            output_hash = digest(args.ifc)
+            checks_hash = digest(args.checks)
+            checks = read_json(args.checks)
+            observed = check_ifc(args.ifc, checks)
+            if digest(args.ifc) != output_hash or digest(args.checks) != checks_hash:
+                raise ValueError('IFC or check file changed during verification')
+            print(json.dumps(dict(result='PASS', output_sha256=output_hash,
+                                  checks_sha256=checks_hash, **observed), indent=2))
+            return
+        if args.exporter is None:
+            raise ValueError('Select an existing executable for --exporter')
         job = args.job.absolute()
         exporter = args.exporter.resolve(strict=True)
         if not exporter.is_file() or not os.access(exporter, os.X_OK):
@@ -205,18 +206,14 @@ def main():
         evidence = {'exporter_sha256': digest(exporter)}
         assets = {}
         if args.command == 'generate':
-            recipe = args.recipe.read_bytes()
-            template = args.template.read_bytes()
-            row = json.loads(recipe)['sizes'][args.size]
-            source_text = render(template.decode('utf-8'), row['parameters'])
-            checks = row['checks']
-            evidence.update(size=args.size, source_reference=row['source'], parameters=row['parameters'],
-                            template_sha256=hashlib.sha256(template).hexdigest(),
-                            recipe_sha256=hashlib.sha256(recipe).hexdigest())
+            source_text = selected.pop('sculta_source')
+            checks = selected.pop('checks')
+            evidence.update(selected)
             source = job / 'model.sculta'
         else:
             source = args.source.resolve(strict=True)
             checks = read_json(args.checks)
+            validate_checks(checks)
             for asset in args.asset:
                 target = (source.parent / asset).resolve(strict=True)
                 if asset.is_absolute() or not target.is_relative_to(source.parent):

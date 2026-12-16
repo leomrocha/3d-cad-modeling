@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "family": "Synthetic circular tube",
+  "sizes": {
+    "D20-L40": {
+      "source": "Synthetic tube with 20 mm outside diameter, 2 mm nominal wall and 40 mm length.",
+      "parameters": {
+        "outside_diameter_mm": 20,
+        "wall_thickness_mm": 2,
+        "length_mm": 40
+      },
+      "checks": {
+        "length_unit_m": 0.001,
+        "tolerance_mm": 0.001,
+        "products": {
+          "tube": {
+            "closed": true,
+            "bounds_mm": [
+              [
+                -10.0,
+                -10.0,
+                0
+              ],
+              [
+                10.0,
+                10.0,
+                40
+              ]
+            ],
+            "shell_euler": [
+              0
+            ],
+            "sections": [
+              {
+                "type": "concentric_tube",
+                "axis": "z",
+                "station_mm": 0.25,
+                "center_mm": [
+                  0,
+                  0
+                ],
+                "outside_diameter_mm": 20,
+                "bore_diameter_mm": 16,
+                "tolerance_mm": 0.02
+              },
+              {
+                "type": "concentric_tube",
+                "axis": "z",
+                "station_mm": 20.0,
+                "center_mm": [
+                  0,
+                  0
+                ],
+                "outside_diameter_mm": 20,
+                "bore_diameter_mm": 16,
+                "tolerance_mm": 0.02
+              },
+              {
+                "type": "concentric_tube",
+                "axis": "z",
+                "station_mm": 39.75,
+                "center_mm": [
+                  0,
+                  0
+                ],
+                "outside_diameter_mm": 20,
+                "bore_diameter_mm": 16,
+                "tolerance_mm": 0.02
+              }
+            ]
+          }
+        }
+      }
+    },
+    "D32-L60": {
+      "source": "Synthetic tube with 32 mm outside diameter, 3 mm nominal wall and 60 mm length.",
+      "parameters": {
+        "outside_diameter_mm": 32,
+        "wall_thickness_mm": 3,
+        "length_mm": 60
+      },
+      "checks": {
+        "length_unit_m": 0.001,
+        "tolerance_mm": 0.001,
+        "products": {
+          "tube": {
+            "closed": true,
+            "bounds_mm": [
+              [
+                -16.0,
+                -16.0,
+                0
+              ],
+              [
+                16.0,
+                16.0,
+                60
+              ]
+            ],
+            "shell_euler": [
+              0
+            ],
+            "sections": [
+              {
+                "type": "concentric_tube",
+                "axis": "z",
+                "station_mm": 0.25,
+                "center_mm": [
+                  0,
+                  0
+                ],
+                "outside_diameter_mm": 32,
+                "bore_diameter_mm": 26,
+                "tolerance_mm": 0.02
+              },
+              {
+                "type": "concentric_tube",
+                "axis": "z",
+                "station_mm": 30.0,
+                "center_mm": [
+                  0,
+                  0
+                ],
+                "outside_diameter_mm": 32,
+                "bore_diameter_mm": 26,
+                "tolerance_mm": 0.02
+              },
+              {
+                "type": "concentric_tube",
+                "axis": "z",
+                "station_mm": 59.75,
+                "center_mm": [
+                  0,
+                  0
+                ],
+                "outside_diameter_mm": 32,
+                "bore_diameter_mm": 26,
+                "tolerance_mm": 0.02
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
