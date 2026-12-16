@@ -12,3 +12,7 @@ Review these entries against the source attribution or specification. They are e
 
 Compare operating examples with the actual command arguments and run affected behavior tests separately.
 Run the package verification procedure for skill and helper changes. [Package completion procedure](../skills/cad-ocs-engineering/references/package-completion.md).
+
+Run `python3 maintenance/affected_tests.py` to list affected test modules from the working tree and index. Use `--base REV` to select the comparison commit. The selector follows Python imports and script filename literals. The pull-request job executes the selected offline subset with `--run-offline`. Run provider suites with their local prerequisites.
+
+Run `python3 scripts/build_skill_packages.py --preflight` with the same reader and CLI roots as package verification. The report lists each version mismatch and missing dependency. Package generation preserves the timestamps of files with identical bytes.

@@ -145,7 +145,8 @@ def _record_line(record: MaterialRecord) -> str:
 
 
 def _find_materials(catalogue: Catalogue, args: argparse.Namespace) -> None:
-    index = read_record_index(args.destination.expanduser())
+    ids = catalogue.source_ids_matching(args.source, args.publisher) if args.source or args.publisher else None
+    index = read_record_index(args.destination.expanduser(), restrict_sources=ids)
     _index_status(index)
     fields = {name: getattr(args, name) for name in ("source", "publisher", "material", "grade", "property", "format")}
     matches = catalogue.search(args.query, index=index, **fields)

@@ -41,6 +41,7 @@ def load_index(path):
         rows, kind = data['entries'], 'dictionary_entry'
     else:
         raise IndexError('Expected a component list or dictionary entries')
+    digest = hashlib.sha256(raw).hexdigest()
     seen, result = set(), []
     for row in rows:
         if not isinstance(row, dict):
@@ -52,7 +53,7 @@ def load_index(path):
             raise IndexError('Readable part name is required: ' + identifier)
         seen.add(identifier)
         result.append({'id': identifier, 'name': name, 'record_kind': kind,
-                       'index': str(path), 'index_sha256': hashlib.sha256(raw).hexdigest(),
+                       'index': str(path), 'index_sha256': digest,
                        'record': row})
     return result
 

@@ -12,7 +12,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Audit proposed merge tree
         run: python3 maintenance/check_repository.py --commit "$GITHUB_SHA"
       - name: Test snapshot audit
+        if: always()
         run: python3 -m unittest discover -s tests -p test_repository_audit.py
+      - name: Test skill portability
+        if: always()
+        run: python3 -m unittest discover -s tests -p test_skill_portability.py
+      - name: Check material catalogue
+        if: always()
+        run: bash docs/generate-materials-catalogue.sh --check
+      - name: Identify affected tests and run offline suites
+        if: always()
+        run: python3 maintenance/affected_tests.py --base HEAD^1 --run-offline

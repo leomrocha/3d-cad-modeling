@@ -5,6 +5,8 @@ are dimensionless; translation and point tolerances use the length unit.
 """
 from fractions import Fraction
 import math
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from cadtools.geometry import finite,vector
 from solid_transfer import verify_solid_transfer
 from step_placements import apply, solid_instances
@@ -247,6 +249,31 @@ def _bounds(points):
     return [[min(p[i] for p in points),max(p[i] for p in points)] for i in range(3)]
 
 
+def _window(rows, x, tolerance):
+    # Round outwards. The final Euclidean distance test decides inclusion.
+    radius = math.nextafter(tolerance, math.inf)
+    lo = bisect_left(rows, (math.nextafter(x - radius, -math.inf),))
+    hi = bisect_right(rows, (math.nextafter(x + radius, math.inf), math.inf))
+    return rows[lo:hi]
+
+
+def _directed_error(points, target, tolerance):
+    if not points:
+        return 0
+    if len(points) * len(target) < 4096:
+        return max(min(math.dist(p, q) for q in target) for p in points)
+    axis = max(range(3), key=lambda i: max(q[i] for q in target) - min(q[i] for q in target))
+    ordered = sorted((q[axis], j, q) for j, q in enumerate(target))
+    error = 0
+    for p in points:
+        candidates = _window(ordered, p[axis], tolerance)
+        nearest = min((math.dist(p, q) for _, _, q in candidates), default=math.inf)
+        if nearest > tolerance:
+            return math.inf
+        error = max(error, nearest)
+    return error
+
+
 def _match_world_observations(source, target, *, signature, scope, length_tolerance,
                               max_instances, require_unique_source):
     if type(require_unique_source) is not bool:
@@ -272,17 +299,23 @@ def _match_world_observations(source, target, *, signature, scope, length_tolera
         prepared.append(observations)
 
     candidates, residuals = [], {}
+    groups = defaultdict(list)
+    for j, (signature_key, _, target_bounds) in enumerate(prepared[1]):
+        if signature_key is not None:
+            groups[signature_key].append((target_bounds[0][0], j))
+    for group in groups.values():
+        group.sort()
     for i, (key, a, bounds) in enumerate(prepared[0]):
         hits = []
-        for j, (other_key, b, other_bounds) in enumerate(prepared[1]):
-            if key is None or key != other_key:
-                continue
+        for j in sorted(j for _, j in _window(groups[key], bounds[0][0], tolerance)):
+            _, b, other_bounds = prepared[1][j]
             if any(abs(x-y) > tolerance for pair, other in zip(bounds, other_bounds)
                    for x, y in zip(pair, other)):
                 continue
             # Shared samples already have zero nearest-neighbour distance.
-            error = max((min(math.dist(p, q) for q in b) for p in a-b), default=0)
-            error = max(error, max((min(math.dist(p, q) for q in a) for p in b-a), default=0))
+            error = _directed_error(a-b, b, tolerance)
+            if error <= tolerance:
+                error = max(error, _directed_error(b-a, a, tolerance))
             if error <= tolerance:
                 hits.append(j)
                 residuals[i, j] = error

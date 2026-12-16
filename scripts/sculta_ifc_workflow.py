@@ -5,11 +5,12 @@ import json
 import os
 from pathlib import Path
 import shlex
+import uuid
 import subprocess
 import sys
 from urllib.parse import quote
 
-from sculta_ifc_recipe import fields, label, positive, preview_size, read_json
+from sculta_ifc_recipe import fields, label, positive, preview_size, read_json, recipe_rows
 
 
 def digest(path):
@@ -34,13 +35,14 @@ def qualification_plan(manifest):
         raise ValueError('Specify at least one qualification case')
     resolved = []
     sizes = set()
+    parsed = recipe_rows(raw_recipe)
     for case in cases:
         fields(case, 'qualification case', ('size', 'reason'), ('baseline', 'match_vertices'))
         size, reason = label(case['size']), label(case['reason'])
         if size in sizes:
             raise ValueError(f'Duplicate qualification size {size!r}')
         sizes.add(size)
-        selected = preview_size(raw_recipe, raw_template, size, base=recipe.parent)
+        selected = preview_size(raw_recipe, raw_template, size, base=recipe.parent, parsed=parsed)
         match = case.get('match_vertices', False)
         if type(match) is not bool or (match and 'baseline' not in case):
             raise ValueError('match_vertices requires a baseline and a boolean value')
@@ -65,6 +67,13 @@ def relative_file(base, reference):
     return path
 
 
+def case_signature(selected):
+    # Other sizes share the recipe file. Bind reuse to this size and its inputs.
+    data = {k: v for k, v in selected.items() if k not in ('preview_sha256', 'recipe_sha256')}
+    encoded = json.dumps(data, sort_keys=True, allow_nan=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def qualify(args, runner):
     manifest = args.manifest.resolve(strict=True)
     manifest_hash = digest(manifest)
@@ -79,17 +88,26 @@ def qualify(args, runner):
     for limit in (args.max_mib, args.reserve_mib, args.timeout_seconds):
         positive(limit)
     exporter_hash = digest(exporter)
-    args.job.mkdir()
+    previous = {}
+    report_path = args.job / 'qualification.json'
+    if getattr(args, 'resume', False):
+        old = read_json(report_path)
+        if old['exporter_sha256'] == exporter_hash:
+            previous = {row['size']: row for row in old['cases'] + old.get('pending', [])}
+        archive = args.job / ('qualification-' + uuid.uuid4().hex + '.json')
+        archive.write_bytes(report_path.read_bytes())
+    else:
+        args.job.mkdir()
     prefix = [sys.executable, '-B', str(runner), '--exporter', str(exporter),
               '--max-mib', str(args.max_mib), '--reserve-mib', str(args.reserve_mib),
               '--timeout-seconds', str(args.timeout_seconds)]
     results = []
-    report_path = args.job / 'qualification.json'
-    staged_report = report_path.with_suffix('.tmp')
+    staged_report = report_path.with_suffix('.' + uuid.uuid4().hex + '.tmp')
 
     def save_report(state):
         report = dict(result=state, manifest_sha256=manifest_hash, exporter_sha256=exporter_hash,
-                      case_count=len(cases), cases=results)
+                      case_count=len(cases), cases=results,
+                      pending=[previous[c['size']] for c, *_ in cases[len(results):] if c['size'] in previous])
         staged_report.write_text(json_result(report) + '\n', encoding='utf-8')
         staged_report.replace(report_path)
         return report
@@ -97,16 +115,44 @@ def qualify(args, runner):
     save_report('RUNNING')
     for index, (selected, reason, baseline, baseline_hash, match) in enumerate(cases, start=1):
         variant = args.job / f'case-{index:04d}'
-        row = dict(size=selected['size'], reason=reason, job=variant.name,
+        old_row = previous.get(selected['size'], {})
+        reusable = False
+        signature = case_signature(selected)
+        if old_row.get('result') == 'PASS' and old_row.get('case_sha256') == signature:
+            try:
+                prior = args.job / old_row['job']
+                if prior.resolve().parent != args.job.resolve() or prior.is_symlink() or prior.name != old_row['job']:
+                    raise ValueError('Invalid previous case directory')
+                receipt = read_json(prior / 'receipt.json')
+                reusable = (receipt['result'] == 'PASS' and receipt['output'] == 'model.ifc'
+                            and digest(prior / 'receipt.json') == old_row['receipt_sha256']
+                            and receipt['preview_sha256'] == old_row['generation_preview_sha256']
+                            and receipt['exporter_sha256'] == exporter_hash
+                            and digest(prior / 'model.ifc') == old_row['output_sha256'] == receipt['output_sha256']
+                            and digest(prior / 'checks.json') == receipt['checks_sha256']
+                            and read_json(prior / 'checks.json') == selected['checks']
+                            and (prior / 'model.sculta').read_text() == selected['sculta_source']
+                            and digest(prior / 'model.sculta') == receipt['source_sha256']
+                            and ('generated_obj_sha256' not in selected or
+                                 digest(prior / 'profile.obj') == selected['generated_obj_sha256']))
+                if reusable:
+                    variant = prior
+            except (OSError, KeyError, TypeError, ValueError):
+                reusable = False
+        if not reusable and variant.exists():
+            variant = variant.with_name(variant.name + '-' + uuid.uuid4().hex)
+        row = dict(reused=reusable, case_sha256=signature, size=selected['size'], reason=reason, job=variant.name,
                    preview_sha256=selected['preview_sha256'], result='FAIL')
         command = [*prefix, 'generate', str(template), str(recipe), selected['size'],
                    str(variant), '--preview-sha256', selected['preview_sha256']]
-        generated = subprocess.run(command, capture_output=True, text=True)
-        if generated.returncode:
+        generated = None if reusable else subprocess.run(command, capture_output=True, text=True)
+        if generated and generated.returncode:
             row.update(stage='generate', error=generated.stderr.strip())
         else:
-            report = json.loads(generated.stdout)
-            row.update(result='PASS', output_sha256=report['output_sha256'])
+            report = receipt if reusable else json.loads(generated.stdout)
+            row.update(result='PASS', output_sha256=report['output_sha256'],
+                       receipt_sha256=digest(variant / 'receipt.json'),
+                       generation_preview_sha256=report['preview_sha256'])
             if report['exporter_sha256'] != exporter_hash:
                 row.update(result='FAIL', stage='generate', error='Exporter changed after qualification started')
             elif baseline is not None:

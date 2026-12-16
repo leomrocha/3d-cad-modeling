@@ -12,7 +12,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import vision_provider as provider
 
-HAS_VISION = all(importlib.util.find_spec(m) for m in ("PIL", "cv2", "numpy"))
+HAS_VISION = all(importlib.util.find_spec(m) for m in ("PIL", "numpy"))
 
 
 @unittest.skipUnless(HAS_VISION, "image runtime required")
@@ -159,6 +159,10 @@ class VisionProviderTest(unittest.TestCase):
             provider.run(image, cfg, job / "result", reply)
             result = json.loads((job / "result/observations.json").read_text())
             self.assertEqual(result["instances"], [])
+            provider.run(image, cfg, job / "repeat", job / "result/response.json")
+            with self.assertRaisesRegex(ValueError, "contract"):
+                provider.run(image, dict(cfg, coordinate_units="pixels"), job / "changed",
+                             job / "result/response.json")
             self.assertTrue((job / "result/overlay.png").is_file())
             with self.assertRaises(FileExistsError):
                 provider.run(image, cfg, job / "result", reply)

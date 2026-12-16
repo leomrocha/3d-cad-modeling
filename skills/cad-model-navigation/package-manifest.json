@@ -1,0 +1,78 @@
+{
+  "skill": "cad-model-navigation",
+  "generated_by": "self-contained skill distribution",
+  "files": {
+    "LICENSE": {
+      "source": "LICENSE",
+      "sha256": "0fdb775e00e6fdde23984b4f1184cd13c34135caac1e714ad489141c239704bc"
+    },
+    "SKILL.md": {
+      "source": "SKILL.md",
+      "sha256": "a793106cb3354e5b6f0592d8ffe4e8deafd2759c6574b4417a51a426dffb2417"
+    },
+    "references/assembly-validation.md": {
+      "source": "references/assembly-validation.md",
+      "sha256": "632615845addff8732989b0fc69051ef6c2354477624dadb0b1734fc81ad4e6d"
+    },
+    "references/floor-assignment.md": {
+      "source": "references/floor-assignment.md",
+      "sha256": "14f9f43980d1c264c7fbd56c5956ed747ec3337834b2f9cf0978053413d75c3c"
+    },
+    "references/modeling-operation-selection.md": {
+      "source": "references/modeling-operation-selection.md",
+      "sha256": "7765ce56d42f233fbfe79e3d820faabc9923e482f444474bc6d2e0b88f1529ae"
+    },
+    "references/object-tags.md": {
+      "source": "references/object-tags.md",
+      "sha256": "9d737324485ea7e5f1ce23953da00d8dc783bff96df2904d63137e1e8253d93c"
+    },
+    "references/thermal-zones.md": {
+      "source": "references/thermal-zones.md",
+      "sha256": "9ccc823b260f988faefade50040b9f669410ab03c78005eadfa35f76825808bb"
+    },
+    "scripts/batch_dxf_frames.py": {
+      "source": "scripts/batch_dxf_frames.py",
+      "sha256": "d59a190c65541e0c623cbff6257496bfa745c205681c2024ab24bc54152a62c4"
+    },
+    "scripts/batch_dxf_inventory.py": {
+      "source": "scripts/batch_dxf_inventory.py",
+      "sha256": "45566260e315a847145c146ec6248bd000c82802a79d714905c708ff51797b87"
+    },
+    "scripts/batch_dxf_lines.py": {
+      "source": "scripts/batch_dxf_lines.py",
+      "sha256": "cabcc001e11b7bcdc99890e0b140ac1da275fa0213b4f2b8a31ad6948782c652"
+    },
+    "scripts/batch_request.py": {
+      "source": "scripts/batch_request.py",
+      "sha256": "95acc688d82a360fe8fddbf7dbcef1b1a0a278c827bd3388eb5c42fb0a0f11bd"
+    },
+    "scripts/batch_selection.py": {
+      "source": "scripts/batch_selection.py",
+      "sha256": "5b7bef1a0b29479babb1439fa6956a638441a05fcaf01feda674895cb8832cdd"
+    },
+    "scripts/check_recording.py": {
+      "source": "scripts/check_recording.py",
+      "sha256": "15d40f7e24082c3036f3beef0f7965331fc996f15ba8bbf24e2c0a8d919f11df"
+    },
+    "scripts/dxf_styles.py": {
+      "source": "scripts/dxf_styles.py",
+      "sha256": "e2de1d9a124bbfb2b6da05ba62883db795530ffd704af52ff2c675231e360023"
+    },
+    "scripts/opencv_probe.py": {
+      "source": "scripts/opencv_probe.py",
+      "sha256": "404eb34487f7ea2d3558f0bc55653fce00ba633cab13cb72ef78b27774faacf7"
+    },
+    "scripts/operation_catalogue.py": {
+      "source": "scripts/operation_catalogue.py",
+      "sha256": "9ffafc4b43911dabe79b9c60fc53e3de76638d4307feb4b5cd59049952d425e9"
+    },
+    "scripts/step_placements.py": {
+      "source": "scripts/step_placements.py",
+      "sha256": "ecd57186320e391308ea42eaa6cea4d753b1841e727eace8bfb81f4efa478e8d"
+    },
+    "scripts/verify_navigation.py": {
+      "source": "scripts/verify_navigation.py",
+      "sha256": "b827abe18bcc8cf4c913c22f13e1adce2f7b65ede0f40b0f510a8916b903684b"
+    }
+  }
+}

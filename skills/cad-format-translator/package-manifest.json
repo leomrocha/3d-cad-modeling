@@ -64,15 +64,23 @@
     },
     "scripts/ifc_architecture.py": {
       "source": "scripts/ifc_architecture.py",
-      "sha256": "9c84f194ad9ed587587c1f22a4e1e6afb23965081f2edf0b95a5dd797571391b"
+      "sha256": "5c0fd79ff81bc8e77c3e86d69ef6bb2acaf1fd4decce45317c02ba5e3bfa5815"
     },
     "scripts/ifc_dxf.py": {
       "source": "scripts/ifc_dxf.py",
-      "sha256": "5a62a6dc65ff667c4414f58957f816236cb20db0c068859afccd4a2672381f80"
+      "sha256": "5bd96c5132b044396edabd9a6e8781a7c1c3b1e10263f07b04b2e3974b8deb9e"
     },
     "scripts/ifc_dxf_sweep.py": {
       "source": "scripts/ifc_dxf_sweep.py",
       "sha256": "a62acf0e1d6a7f634bbdee2ab6b363a07168c01327f5e6b766a72d75d9c347be"
+    },
+    "scripts/ifc_materials.py": {
+      "source": "scripts/ifc_materials.py",
+      "sha256": "b2e54c493c8ef400aa9cde10bd1db817bd5b0ce1a33421d965822f07e853d78d"
+    },
+    "scripts/ifc_zones.py": {
+      "source": "scripts/ifc_zones.py",
+      "sha256": "a284a8d17eb405bdcf6d8bae50f0780b8311b48806fe6ce892d031c8aab1e0c9"
     },
     "scripts/mesh_topology.py": {
       "source": "scripts/mesh_topology.py",
@@ -84,7 +92,7 @@
     },
     "scripts/operation_catalogue.py": {
       "source": "scripts/operation_catalogue.py",
-      "sha256": "3d8b3852c5814289b0766b5cf66c144e1bebe3a1dc12beb3011973ef2b15a440"
+      "sha256": "9ffafc4b43911dabe79b9c60fc53e3de76638d4307feb4b5cd59049952d425e9"
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",

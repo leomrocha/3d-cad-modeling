@@ -11,6 +11,8 @@ Use the bundled native-control, geometry and verification helpers. Supply compon
 
 ## First response for a modeling job
 
+Use [component job planning](references/job-planning.md) to reconcile inventory and check sources before choosing the next modeling operation.
+
 Before creating job files, tell the user:
 
 > During this job I’ll save modeling files, scripts and check results in your local project. You can reuse the scripts and procedures on future jobs. These files stay local. If the job produces a reusable improvement, I’ll ask whether you want to contribute it. You’ll see the exact changes before choosing whether to open a GitHub pull request.

@@ -1,0 +1,54 @@
+{
+  "skill": "cad-model-repair",
+  "generated_by": "self-contained skill distribution",
+  "files": {
+    "LICENSE": {
+      "source": "LICENSE",
+      "sha256": "0fdb775e00e6fdde23984b4f1184cd13c34135caac1e714ad489141c239704bc"
+    },
+    "SKILL.md": {
+      "source": "SKILL.md",
+      "sha256": "4b802ce10f539a2caa4325de65e9d669347bdaa3020fc437bb0b9675e5b874bd"
+    },
+    "references/modeling-operation-selection.md": {
+      "source": "references/modeling-operation-selection.md",
+      "sha256": "7765ce56d42f233fbfe79e3d820faabc9923e482f444474bc6d2e0b88f1529ae"
+    },
+    "scripts/batch_dxf_frames.py": {
+      "source": "scripts/batch_dxf_frames.py",
+      "sha256": "d59a190c65541e0c623cbff6257496bfa745c205681c2024ab24bc54152a62c4"
+    },
+    "scripts/batch_dxf_inventory.py": {
+      "source": "scripts/batch_dxf_inventory.py",
+      "sha256": "45566260e315a847145c146ec6248bd000c82802a79d714905c708ff51797b87"
+    },
+    "scripts/batch_dxf_lines.py": {
+      "source": "scripts/batch_dxf_lines.py",
+      "sha256": "cabcc001e11b7bcdc99890e0b140ac1da275fa0213b4f2b8a31ad6948782c652"
+    },
+    "scripts/batch_request.py": {
+      "source": "scripts/batch_request.py",
+      "sha256": "95acc688d82a360fe8fddbf7dbcef1b1a0a278c827bd3388eb5c42fb0a0f11bd"
+    },
+    "scripts/batch_selection.py": {
+      "source": "scripts/batch_selection.py",
+      "sha256": "5b7bef1a0b29479babb1439fa6956a638441a05fcaf01feda674895cb8832cdd"
+    },
+    "scripts/opencv_probe.py": {
+      "source": "scripts/opencv_probe.py",
+      "sha256": "404eb34487f7ea2d3558f0bc55653fce00ba633cab13cb72ef78b27774faacf7"
+    },
+    "scripts/operation_catalogue.py": {
+      "source": "scripts/operation_catalogue.py",
+      "sha256": "9ffafc4b43911dabe79b9c60fc53e3de76638d4307feb4b5cd59049952d425e9"
+    },
+    "scripts/repair_blend.py": {
+      "source": "scripts/repair_blend.py",
+      "sha256": "408cfde1084e4772a7c07580915553d78d4c65d6e6e3576d8efedb121dc07459"
+    },
+    "scripts/step_placements.py": {
+      "source": "scripts/step_placements.py",
+      "sha256": "ecd57186320e391308ea42eaa6cea4d753b1841e727eace8bfb81f4efa478e8d"
+    }
+  }
+}

@@ -215,6 +215,7 @@ def main():
     compare.add_argument('--match-vertices', action='store_true',
                          help='Also compare named closed Body world points and face counts')
     qualification = commands.add_parser('qualify', help='Generate and check reviewed variants serially')
+    qualification.add_argument('--resume', action='store_true', help='Verify previous cases and retry incomplete work')
     qualification.add_argument('manifest', type=Path)
     qualification.add_argument('job', type=Path)
     handoff = commands.add_parser('companion', help='Write a verified model companion to stdout')

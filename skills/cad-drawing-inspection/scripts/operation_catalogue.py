@@ -350,8 +350,26 @@ def verify_method(row, resource, evidence_path, *, replay=False):
     return digest
 
 
-def refresh(path, resources, *, resource_base=None):
+def qualification_inputs(resource, method):
+    """Fingerprint one declared operation without copying environment values."""
+    config = {k: v for k, v in resource.items() if k != 'methods'}
+    payload = json.dumps([config, method], sort_keys=True, allow_nan=False).encode()
+    inputs = {'definition': hashlib.sha256(payload).hexdigest(),
+              'probe': file_digest(__file__)}
+    for index, value in enumerate([resource.get('location'), resource.get('python'),
+                                    method.get('config'), method.get('readback_file'),
+                                    method.get('sample_request'), *method.get('paths', [])]):
+        if not value or '://' in str(value):
+            continue
+        path = Path(value)
+        inputs[str(index)] = file_digest(path) if path.is_file() else ('directory' if path.is_dir() else 'missing')
+    return inputs
+
+
+def refresh(path, resources, *, resource_base=None, selective=False, explain=False):
     previous = load(path)
+    prior = {(r['resource'], r['name']): r for r in previous['operations']}
+    decisions = []
     if not isinstance(resources, list):
         raise ValueError("Approved resources must be a JSON list")
     operations = []
@@ -393,6 +411,23 @@ def refresh(path, resources, *, resource_base=None):
                     row.update(action=method["action"], readback_verified=False)
                     if method.get("readback_file"):
                         method["readback_file"] = str(((resource_base or path.parent) / method["readback_file"]).resolve())
+                old = prior.get((identifier, name), {})
+                inputs = qualification_inputs(resource, method)
+                row['qualification_inputs'] = inputs
+                changeset = sorted(k for k in set(inputs) | set(old.get('qualification_inputs', {}))
+                                   if inputs.get(k) != old.get('qualification_inputs', {}).get(k))
+                # Only file-backed guidance has no runtime or live provider state.
+                reusable = bool(not changeset and old.get('usable') and method['probe'] == 'guided'
+                                and not method.get('modules') and 'python' not in resource
+                                and 'action' not in method and '0' in inputs
+                                and not {'directory', 'missing'}.intersection(inputs.values()))
+                decisions.append(dict(resource=identifier, name=name, changed=changeset,
+                                      decision='reuse' if reusable else 'recheck'))
+                if explain:
+                    continue
+                if selective and reusable:
+                    operations.append(old)
+                    continue
                 qualify(resource, method)
                 if "action" in method:
                     if method["action"] not in ACTIONS:
@@ -408,6 +443,8 @@ def refresh(path, resources, *, resource_base=None):
             except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError) as exc:
                 row["reason"] = str(exc)
             operations.append(row)
+    if explain:
+        return {'decisions': decisions, 'errors': [r for r in operations if 'reason' in r]}
     catalogue = dict(version=VERSION, resources=resources, operations=operations)
     write(path, catalogue)
     return {**catalogue, **changes(previous["operations"], operations)}
@@ -437,6 +474,8 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("show")
     update = sub.add_parser("refresh")
+    update.add_argument("--explain", action="store_true", help="Describe changes without writing or replaying")
+    update.add_argument("--selective", action="store_true", help="Reuse unchanged local guidance")
     update.add_argument(
         "--resources", type=Path, help="Complete user-confirmed resource list (JSON)"
     )
@@ -460,6 +499,10 @@ def main():
                 "setup_required": not args.catalogue.is_file(),
                 "discovered_python": sys.executable,
             }
+        elif args.action == "refresh" and args.explain:
+            result = refresh(args.catalogue, read(args.resources) if args.resources else catalogue['resources'],
+                             resource_base=args.resources.resolve().parent if args.resources else args.catalogue.parent,
+                             explain=True)
         elif args.action == "refresh":
             with update_lock(args.catalogue):
                 current = load(args.catalogue)
@@ -470,7 +513,7 @@ def main():
                 resources = (
                     read(args.resources) if args.resources else current["resources"]
                 )
-                result = refresh(args.catalogue, resources, resource_base=args.resources.resolve().parent if args.resources else args.catalogue.parent)
+                result = refresh(args.catalogue, resources, selective=args.selective, resource_base=args.resources.resolve().parent if args.resources else args.catalogue.parent)
         elif args.action == "routes":
             result = [
                 row

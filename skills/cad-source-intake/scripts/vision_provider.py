@@ -273,13 +273,29 @@ def run(source, config, output, saved=None, timeout=120):
     with Image.open(io.BytesIO(raw)) as image:
         source_size = image.size
         mime = Image.MIME[image.format]
+    contract = {k: v for k, v in config.items()
+                if k not in ('auth', 'query_from_env', 'source_sha256')}
+    contract.update(runtime_versions={"numpy": numpy.__version__, "pillow": Image.__version__})
+    fingerprint = hashlib.sha256(json.dumps(contract, sort_keys=True, allow_nan=False).encode())
+    for module in (Path(__file__), Path(__file__).with_name('image_observations.py')):
+        fingerprint.update(module.read_bytes())
+    if config.get('local_checkpoint') and Path(config['local_checkpoint']).is_file():
+        with Path(config['local_checkpoint']).open('rb') as stream:
+            fingerprint.update(hashlib.file_digest(stream, "sha256").digest())
     if saved:
         if config.get("source_sha256") != source_hash:
             raise ValueError(
                 "Saved response requires a matching source_sha256 in its input contract"
             )
-        output.mkdir(parents=True, exist_ok=False)
         original = saved.read_bytes()
+        prior = saved.with_name("receipt.json")
+        if saved.name == "response.json" and prior.exists():
+            previous = json.loads(prior.read_text())
+            if (previous.get("contract_sha256") != fingerprint.hexdigest()
+                    or previous.get("source_sha256") != source_hash
+                    or previous.get("response_sha256") != hashlib.sha256(original).hexdigest()):
+                raise ValueError("Saved response source, provider contract or decoder changed")
+        output.mkdir(parents=True, exist_ok=False)
         elapsed = None
     elif "local_checkpoint" in config:
         if (
@@ -349,6 +365,7 @@ def run(source, config, output, saved=None, timeout=120):
             )
         )
         raise
+    receipt["contract_sha256"] = fingerprint.hexdigest()
     receipt["response_sha256"] = hashlib.sha256(original).hexdigest()
     receipt["request_seconds"] = elapsed
     receipt["mode"] = "response file" if saved else "HTTP POST"

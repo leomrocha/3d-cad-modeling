@@ -221,7 +221,7 @@ def layer_stack(product, spec, bounds, scale, tolerance):
         raise ValueError(f"{product.Name}: expected a material layer set")
     layers = []
     for layer, expected in zip(material.MaterialLayers, spec["layers"], strict=True):
-        fields(expected, "material layer", ("material", "thickness_mm"))
+        fields(expected, "material layer", ("material", "thickness_mm"), ("identity",))
         name = layer.Material.Name if layer.Material else None
         thickness = layer.LayerThickness * scale * 1000
         target = number(expected["thickness_mm"])
@@ -234,6 +234,8 @@ def layer_stack(product, spec, bounds, scale, tolerance):
                 f"{product.Name}: layer {len(layers) + 1} observed {name}, {thickness:g} mm"
             )
         layers.append(dict(material=name, thickness_mm=thickness))
+        if "identity" in expected:
+            layers[-1]["requested_identity"] = expected["identity"]
     total = math.fsum(layer["thickness_mm"] for layer in layers)
     if not layers or abs(bounds[1][axis] - bounds[0][axis] - total) > tolerance:
         raise ValueError("Layer sum differs from the measured panel thickness")

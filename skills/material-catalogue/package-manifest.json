@@ -28,7 +28,7 @@
     },
     "scripts/material_catalogue.py": {
       "source": "scripts/material_catalogue.py",
-      "sha256": "c7fcdc15272ba4bfb218a4550f7b94a784fab83b81c62cf1b83342c9ee94ab8c"
+      "sha256": "e998251d923818d180c715352f0f5055551c31f13abd590b06fa9065455717d3"
     },
     "scripts/material_catalogue_adapters/__init__.py": {
       "source": "scripts/material_catalogue_adapters/__init__.py",
@@ -44,7 +44,7 @@
     },
     "scripts/material_catalogue_cli.py": {
       "source": "scripts/material_catalogue_cli.py",
-      "sha256": "39fec766ea8b08c2ffdbf7eac73d3f1eb032fa7f2c5f0ea3546af5974e82c754"
+      "sha256": "f85838b9f5a0f6380db01458ab9f170a666f08f90feffbbd211afcbbefa035f3"
     },
     "scripts/material_catalogue_download.py": {
       "source": "scripts/material_catalogue_download.py",
@@ -52,7 +52,15 @@
     },
     "scripts/material_catalogue_store.py": {
       "source": "scripts/material_catalogue_store.py",
-      "sha256": "7d01dc33af46825a165d1973636ef32a27e4a8eb639f15e656525ec29e6861b6"
+      "sha256": "f3e87670d20f39ad5becb6e5e9a7b4f600d2b7ca7dc5f42a9b9b20fcbebb45a0"
+    },
+    "scripts/material_recovery.py": {
+      "source": "scripts/material_recovery.py",
+      "sha256": "6a3da9c8a856923ff0b1afdf39873dc6dcfc5ffd4f577747fc896c83054d90cd"
+    },
+    "scripts/material_validation.py": {
+      "source": "scripts/material_validation.py",
+      "sha256": "e0bbe87cd047c6ad7702874a1813d4ac4760b460f1fd331b5fef8f42f4ee6d85"
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",

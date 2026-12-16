@@ -16,7 +16,7 @@ import math
 from pathlib import Path
 import sys
 
-from envelope_job_runner import (
+from native_job import (
     RecoveringClient, check_audit, check_write_targets, cleanup_completed_envelope,
     document_snapshot, portableize, resolve_locator, runner_roots, sab_reader_preflight,
     sha256, source_locator, validate_save_receipt, write_json,

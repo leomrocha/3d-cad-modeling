@@ -1,5 +1,5 @@
 """Source-attributed native component insertion with saved placement verification."""
-import hashlib
+from component_records import observe_file
 from pathlib import Path
 from cadtools.geometry import Geometry,added,vector
 from cadtools.runtime import CadError
@@ -16,7 +16,7 @@ def insert_component(client,label,path,*,point=(0,0,0),yscale=1,source_locator,p
     path=Path(path);vector(point)
     if yscale not in (-1,1) or isinstance(yscale,bool):raise ValueError('Unit placement or mirror required')
     if not path.is_file() or not isinstance(source_locator,str) or not source_locator:raise ValueError('Source model and portable locator required')
-    digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    digest=observe_file(path)['sha256']
     block_input=_source_operand(client,path,digest,source_locator,previous)
     client.mutate(label+'-start','start',cmd='-INSERT',allow_wait=True)
     steps=_insert_steps(block_input,point,yscale)
@@ -64,7 +64,7 @@ def continue_insert_after_file(client, label, path, *, source_locator, source_sh
         raise ValueError('Unit placement or mirror required')
     if not isinstance(source_locator, str) or not source_locator or not callable(checkpoint):
         raise ValueError('Source locator and checkpoint callback required')
-    if hashlib.sha256(path.read_bytes()).hexdigest() != source_sha256:
+    if observe_file(path)['sha256'] != source_sha256:
         raise CadError('Insertion source differs from the pinned DWG')
 
     prefix = client.namespace + ':' + label
@@ -116,7 +116,7 @@ def recover_insert_component(client,label,path,*,source_locator,source_sha256,
         raise ValueError('Unit placement or mirror required')
     if not path.is_file() or not isinstance(source_locator,str) or not source_locator:
         raise ValueError('Source model and portable locator required')
-    if hashlib.sha256(path.read_bytes()).hexdigest()!=source_sha256:
+    if observe_file(path)['sha256']!=source_sha256:
         raise CadError('Insertion source differs from the pinned DWG')
     block_input=_source_operand(client,path,source_sha256,source_locator,previous)
     prefix=client.namespace+':'+label
@@ -151,7 +151,7 @@ def recover_insert_component(client,label,path,*,source_locator,source_sha256,
 def _complete_insert(client,label,path,digest,point,yscale,source_locator,response,*,
                      expected_block=None,checkpoint=None):
     handle=added(response)
-    if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise CadError('Source changed during insertion')
+    if observe_file(path)['sha256']!=digest:raise CadError('Source changed during insertion')
     expected=[[1,0,0,point[0]],[0,yscale,0,point[1]],[0,0,1,point[2]],[0,0,0,1]]
     if checkpoint is not None:
         live=client.read('state')

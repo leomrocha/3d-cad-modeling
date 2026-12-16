@@ -6,7 +6,7 @@ authenticity; those remain caller-owned evidence checks.
 """
 
 
-def select_cell(table, variant_header, row_label):
+def select_cell(table, variant_header, row_label, *, allow_missing=False):
     """Return one cell bound to an exact variant header and row label.
 
     ``table`` is a normalized caller-supplied mapping with ``table_id``,
@@ -59,6 +59,9 @@ def select_cell(table, variant_header, row_label):
         normalized_labels.add(normalized_label)
         if not isinstance(values, list) or len(values) != len(headers):
             raise ValueError('each row must have exactly one cell per header')
+        if allow_missing:
+            values = ['?' if value is None or isinstance(value, str) and not value.strip() else value
+                      for value in values]
         if any(not isinstance(value, str) or not value.strip() for value in values):
             raise ValueError('each table cell must be a nonempty string')
         if label == row_label:

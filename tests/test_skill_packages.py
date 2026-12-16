@@ -118,7 +118,7 @@ class IndependentSkills(unittest.TestCase):
                     self.assertEqual(result['dependencies'], {})
                     self.assertEqual(result['imported_modules'], [
                         'material_catalogue', 'material_catalogue_cli', 'material_catalogue_download',
-                        'material_catalogue_store',
+                        'material_catalogue_store', 'material_recovery', 'material_validation',
                     ])
                     imports = self.run_python(name, """import importlib, json
 from pathlib import Path

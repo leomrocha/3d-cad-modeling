@@ -564,6 +564,19 @@ end BaseClasses;
         store.recover_record_index(self.destination)
         self.assertEqual(store.read_record_index(self.destination, source_id="002").records, (first,))
 
+    def test_source_prefilter_decodes_only_matching_payloads(self):
+        self.review(self.manual())
+        first, = self.review(self.manual(source_id="001", material="Roof", record_id="Tile"))
+        full = store.read_record_index(self.destination)
+        ids = self.catalogue.source_ids_matching(source="001")
+        with patch.object(store, "_record_from_row", wraps=store._record_from_row) as decode:
+            narrowed = store.read_record_index(self.destination, restrict_sources=ids)
+            self.assertEqual(narrowed.records, (first,))
+            self.assertEqual(self.catalogue.search(source="001", index=full),
+                             self.catalogue.search(source="001", index=narrowed))
+            self.assertEqual(store.read_record_index(self.destination, restrict_sources=()).records, ())
+            self.assertEqual(decode.call_count, 1)
+
     def test_selected_lookup_staging_and_review_use_record_keys_with_an_established_backup(self):
         unrelated, = self.review(self.manual())
         first, = self.review(self.manual(source_id="001", material="Roof", record_id="Tile"))

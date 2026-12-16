@@ -310,7 +310,33 @@ def resolve_link(path, link):
     return posixpath.normpath(posixpath.join(base, target))
 
 
-def scan_text(path, body, tracked, directories):
+def heading_ids(body):
+    ids = set()
+    fence = None
+    for line in body.splitlines():
+        marker = FENCE.match(line)
+        if marker:
+            if fence is None:
+                fence = marker[1]
+            elif marker[1].startswith(fence):
+                fence = None
+            continue
+        if fence:
+            continue
+        ids.update(re.findall(r"""(?:id|name)=["']([^"']+)["']""", line))
+        heading = re.match(r'^#{1,6}\s+(.+)', line)
+        if heading:
+            text = re.sub(r'\[([^]]+)\]\([^)]+\)', r'\1', heading[1])
+            slug = re.sub(r'[^\w -]', '', text.lower().strip()).replace(' ', '-')
+            key, n = slug, 0
+            while key in ids:
+                n += 1
+                key = f'{slug}-{n}'
+            ids.add(key)
+    return ids
+
+
+def scan_text(path, body, tracked, directories, headings=None):
     markdown = path.endswith(('.md', '.markdown'))
     html = path.endswith(('.html', '.htm'))
     fence = None
@@ -339,6 +365,12 @@ def scan_text(path, body, tracked, directories):
             except ValueError:
                 yield Finding(path, number, 'invalid-link', link)
                 continue
+            if headings and markdown and '#' in link:
+                destination = path if link.startswith('#') else target
+                fragment = unquote(link.partition('#')[2])
+                if destination and destination.endswith('.md') and destination in tracked and fragment:
+                    if not re.fullmatch(r'L[1-9]\d*(?:-L[1-9]\d*)?', fragment) and fragment not in headings(destination):
+                        yield Finding(path, number, 'unknown-heading', link)
             if target is None or target in tracked or target in directories:
                 continue
             if path.startswith('docs/') and target.endswith('.html') and target[:-5] + '.md' in tracked:
@@ -366,6 +398,11 @@ def check(commit):
     directories = {parent.as_posix() for name in entries for parent in PurePosixPath(name).parents}
     with tempfile.TemporaryDirectory(prefix='repository-audit-') as temporary, read_objects() as read:
         root = Path(temporary)
+        anchors = {}
+        def headings(name):
+            if name not in anchors:
+                anchors[name] = heading_ids(read(entries[name][1]).decode(errors='replace'))
+            return anchors[name]
         for path, (mode, object_id) in sorted(entries.items()):
             yield from scan_line(path, 1, path, filename=True)
             if mode not in ('100644', '100755'):
@@ -384,7 +421,7 @@ def check(commit):
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(data)
             if not asset and b'\0' not in data:
-                yield from scan_text(path, data.decode('utf-8', errors='replace'), entries, directories)
+                yield from scan_text(path, data.decode('utf-8', errors='replace'), entries, directories, headings)
         if BUILDER in entries and (root / BUILDER).is_file():
             yield from package_findings(root)
 

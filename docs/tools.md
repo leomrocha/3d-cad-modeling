@@ -258,3 +258,13 @@ For a fixed-axis rotation sampled at increasing angles, `sampled_rotation_cleara
 
 - [operation_catalogue.py](../scripts/operation_catalogue.py) checks approved modeling operations, lists available outputs and records method failures in the user’s local catalogue.
 - [opencv_probe.py](../scripts/opencv_probe.py) checks the OpenCV functions for contours, four-point calibration and skeleton thinning in a selected interpreter.
+
+## Modeling job automation
+
+[Operation planning](../scripts/model_plan.py) combines project inventory, feature readiness, provider availability and template previews. [Table compilation](../scripts/table_recipe.py) maps reviewed variant cells to recipe parameters and source records. See the [request format](../skills/cad-ocs-engineering/references/job-planning.md).
+
+[Native job support](../scripts/native_job.py) shares path, audit, session and save checks across the envelope and annular runners.
+
+[IFC material operations](../format_translation/ifc_materials.py) preserve property evidence. [IFC zone operations](../format_translation/ifc_zones.py) implement group and room membership. Existing callers can import both through the architecture module.
+
+[Material validation](../skills/material-catalogue/scripts/material_validation.py) checks candidate evidence and conversions. [Catalogue recovery](../skills/material-catalogue/scripts/material_recovery.py) checks revision histories before restoring a database.

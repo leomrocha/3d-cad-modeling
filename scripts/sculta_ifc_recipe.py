@@ -104,7 +104,15 @@ def validate_checks(checks):
             if stack['axis'] not in ('x','y','z') or not isinstance(stack['layers'],list) or not stack['layers']:
                 raise ValueError('Provide a thickness axis and an ordered layer list')
             for layer in stack['layers']:
-                fields(layer, 'material layer', ('material','thickness_mm'))
+                fields(layer, 'material layer', ('material','thickness_mm'), ('identity',))
+                if 'identity' in layer:
+                    identity = layer['identity']
+                    names = ('source_id','resource_id','release','source_record_id')
+                    fields(identity, 'layer identity', (*names,'revision'))
+                    for field in names:
+                        label(identity[field])
+                    if type(identity['revision']) is not int or identity['revision'] < 1:
+                        raise ValueError('Expected positive material revision')
                 if layer['material'] is not None:
                     label(layer['material'])
                 if number(layer['thickness_mm']) < 0:
@@ -171,8 +179,8 @@ def render(template, parameters):
     return source.substitute({key: json.dumps(number(value)) for key, value in parameters.items()})
 
 
-def preview_size(raw_recipe, raw_template, size, *, base=None, assets=None):
-    version, family, rows = recipe_rows(raw_recipe)
+def preview_size(raw_recipe, raw_template, size, *, base=None, assets=None, parsed=None):
+    version, family, rows = parsed or recipe_rows(raw_recipe)
     if size not in rows:
         raise ValueError(f'Unsupported size {size!r}. Available sizes: {", ".join(rows)}')
     row = rows[size]
@@ -209,13 +217,18 @@ def source_evidence(row, base):
     if not isinstance(evidence, list):
         raise ValueError('Expected dimension source groups')
     seen = set()
+    observed = {}
     for group in evidence:
         fields(group, 'dimension group', ('parameters', 'source', 'source_sha256',
                                          'source_location', 'unit', 'evidence_status'))
         for key in ('source_location', 'unit', 'evidence_status'):
             label(group[key])
         path = Path(label(group['source']))
-        if path.is_absolute() or base is None or observe_file(base / path)['sha256'] != group['source_sha256']:
+        if path.is_absolute() or base is None:
+            raise ValueError('Expected a recipe-relative source')
+        if path not in observed:
+            observed[path] = observe_file(base / path)['sha256']
+        if observed[path] != group['source_sha256']:
             raise ValueError(f'Check the recipe-relative source revision for {path}')
         if not isinstance(group['parameters'], list) or not group['parameters']:
             raise ValueError('A source group needs parameter names')

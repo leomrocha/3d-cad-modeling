@@ -110,6 +110,13 @@ class FamilyTests(unittest.TestCase):
         self.write_json(self.manifest, raw)
         repeated = self.call(*commands, 'qualify', self.manifest, 'regression')
         self.assertEqual(repeated['cases'][0]['regression']['world_vertex_residual_mm'], {'tube': 0})
+        resumed = self.call(*commands, 'qualify', '--resume', self.manifest, 'regression')
+        self.assertEqual([r['reused'] for r in resumed['cases']], [True, True])
+        changed = self.directory / 'regression/case-0002/model.ifc'
+        changed.write_bytes(b'changed')
+        resumed = self.call(*commands, 'qualify', '--resume', self.manifest, 'regression')
+        self.assertEqual([r['reused'] for r in resumed['cases']], [True, False])
+        self.assertEqual(changed.read_bytes(), b'changed')
         job = self.directory / 'first/case-0001'
         receipt = json.loads((job / 'receipt.json').read_text())
         text = self.call('companion', job, json_output=False)
@@ -133,6 +140,10 @@ class FamilyTests(unittest.TestCase):
         partial = self.call(*commands, 'qualify', self.manifest, 'partial', succeeds=False)
         self.assertEqual([row['result'] for row in partial['cases']], ['FAIL', 'PASS'])
         self.assertFalse((self.directory / 'partial/case-0001/model.ifc').exists())
+        recipe['sizes']['D20-L40']['checks']['products']['tube']['sections'][1]['bore_diameter_mm'] += 1
+        self.write_json(recipe_path, recipe)
+        recovered = self.call(*commands, 'qualify', '--resume', self.manifest, 'partial')
+        self.assertEqual([r['reused'] for r in recovered['cases']], [False, True])
 
     @unittest.skipUnless(os.environ.get('SCULTA_IFC_EXPORTER'), 'Requires a local Sculta IFC exporter')
     def test_formed_and_swept_geometry_export_and_readback(self):

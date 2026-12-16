@@ -244,26 +244,9 @@ def _validate_catalogue_fields(values, text_fields):
 
 
 def _material_reference(catalogue_directory, identity):
-    from material_catalogue import IndexState, RecordIdentity, load_catalogue
-    from material_catalogue_store import read_record_index
-
-    _validate_catalogue_fields(identity, IDENTITY_FIELDS[:-1])
-    selected = RecordIdentity(**identity)
-    catalogue = load_catalogue()
-    source = catalogue.get_source(selected.source_id)
-    if source is None or catalogue.get_resource(selected.source_id, selected.resource_id) is None:
-        raise ValueError("Unknown catalogue source or resource")
-    index = read_record_index(
-        catalogue_directory, source_id=selected.source_id, release=selected.release,
-        resource_id=selected.resource_id, record_id=selected.source_record_id, revision=selected.revision,
-    )
-    if index.state != IndexState.AVAILABLE:
-        raise ValueError(f"Local catalogue index is {index.state}")
-    if index.diagnostics:
-        raise ValueError(index.diagnostics[0])
-    if len(index.records) != 1 or index.records[0].identity != selected:
-        raise ValueError("Expected one exact reviewed catalogue record")
-    return {"catalogue_name": source.title, **identity}
+    from material_catalogue_store import resolve_reviewed_material
+    reference, _ = resolve_reviewed_material(catalogue_directory, identity)
+    return reference
 
 
 def assign_material(source, target, name, *, catalogue_directory,

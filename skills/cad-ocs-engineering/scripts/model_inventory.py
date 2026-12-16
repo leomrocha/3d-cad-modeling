@@ -5,7 +5,6 @@ Reads the external parts manifest, work records, input sheets and filesystem.
 Creates no files and never connects to CAD. The caller records reconciliation.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -13,11 +12,11 @@ from urllib.parse import urlparse
 from part_index import load_index, read_json
 from job_paths import parse_roots, rooted_path, selected_roots
 try:
-    from component_records import validate_geometry_requirement, RecordError
+    from component_records import validate_geometry_requirement, RecordError, observe_file
 except ImportError:
-    from .component_records import validate_geometry_requirement, RecordError
+    from .component_records import validate_geometry_requirement, RecordError, observe_file
 
-MODEL_SUFFIXES={'.dwg','.step','.stp','.iges','.igs','.stl','.obj','.glb','.gltf','.blend','.3mf','.fcstd','.sldprt','.sldasm'}
+MODEL_SUFFIXES={'.ifc','.dwg','.step','.stp','.iges','.igs','.stl','.obj','.glb','.gltf','.blend','.3mf','.fcstd','.sldprt','.sldasm'}
 
 
 def resolve_locator(value, base, root_map=None):
@@ -30,8 +29,9 @@ def inventory_models(project_root):
         if not p.is_file() or p.suffix.lower() not in MODEL_SUFFIXES or '.git' in p.parts:
             continue
         if p.name.startswith('.'):continue
-        rows.append(dict(path=str(p),format=p.suffix.lower()[1:],bytes=p.stat().st_size,
-                         sha256=hashlib.sha256(p.read_bytes()).hexdigest(),
+        observation = observe_file(p)
+        observation.pop("path")
+        rows.append(dict(path=str(p),format=p.suffix.lower()[1:],**observation,
                          role='2d_reference' if '2d_schemas' in p.parts else '3d_model_file'))
     # Retaining a source drawing in an evidence packet does not change its
     # dimensional role. Reuse the known original's bytes rather than reopening
@@ -156,9 +156,14 @@ def _apply_candidate_reviews(candidates, job, root_map, protected_paths=()):
     return remaining,reviewed,unmatched
 
 
-def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,configuration=None):
+def _prepare(inventory):
+    return ({p['path']: p for p in inventory},
+            {p['path']: re.sub('[^a-z0-9]', '', Path(p['path']).stem.casefold()) for p in inventory})
+
+
+def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,configuration=None,*,prepared=None):
     """Use attributed file links first; block construction on discovered candidates."""
-    cad_root=Path(cad_root).resolve();job=job or {};files={p['path']:p for p in inventory}
+    cad_root=Path(cad_root).resolve();job=job or {};files, stems = prepared or _prepare(inventory)
     root_map=selected_roots(root_map, cad=cad_root, index=index_path)
     try:
         non_geometric=validate_geometry_requirement(job,root_map,base=root_map.get('WORK_INDEX_ROOT'))
@@ -208,7 +213,7 @@ def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,config
         compact=lambda s:re.sub('[^a-z0-9]','',s.casefold())
         codes={compact(v) for v in [part['id']]+re.findall(r'[A-Za-z]*\d[A-Za-z0-9.\-]*',part['name']) if len(compact(v))>=4}
         unscoped_candidates=[p for p in inventory if p['role']=='3d_model_file' and p['bytes']>0
-            and p['path'] not in scoped_paths and any(v in compact(Path(p['path']).stem) for v in codes)]
+            and p['path'] not in scoped_paths and any(v in stems[p['path']] for v in codes)]
         blockers={p['path']:p for p in unscoped_link_models+unscoped_candidates}
         candidates,reviewed_candidates,unmatched_candidate_reviews=_apply_candidate_reviews(
             list(blockers.values()),job,root_map or {},
@@ -242,7 +247,7 @@ def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,config
     references=[files[p] for p in dict.fromkeys(links) if p in files and files[p]['role']=='2d_reference']
     compact=lambda s:re.sub('[^a-z0-9]','',s.casefold())
     codes={compact(v) for v in [part['id']]+re.findall(r'[A-Za-z]*\d[A-Za-z0-9.\-]*',part['name']) if len(compact(v))>=4}
-    filename_candidates=[p for p in inventory if p['role']=='3d_model_file' and p['bytes']>0 and p not in matches and any(v in compact(Path(p['path']).stem) for v in codes)]
+    filename_candidates=[p for p in inventory if p['role']=='3d_model_file' and p['bytes']>0 and p not in matches and any(v in stems[p['path']] for v in codes)]
     candidates,reviewed_candidates,unmatched_candidate_reviews=_apply_candidate_reviews(
         filename_candidates,job,root_map or {},protected_paths=[p['path'] for p in matches])
     if matches:action='SKIP_EXISTING_MODEL'
@@ -266,8 +271,9 @@ def audit(index_path,work_index,cad_root,project_root,root_map=None,configuratio
     inventory=inventory_models(project_root)
     if configuration is not None and not part_id:
         raise ValueError('--configuration requires --id')
+    prepared = _prepare(inventory)
     components=[start_check(p['record'],index_path,cad_root,inventory,jobs.get(p['id']),root_map,
-        configuration if configuration is not None and p['id']==part_id else None) for p in parts]
+        configuration if configuration is not None and p['id']==part_id else None, prepared=prepared) for p in parts]
     owners={}
     for row in components:
         for model in row['models']:owners.setdefault(model['path'],set()).add(row['part_id'])

@@ -9,7 +9,7 @@ import ocs_control
 from cadtools.records import read_stable_entity
 from cadtools.runtime import CadError, Client, Journal, RecoveringClient, Uncertain
 from dxf_material_assignment import (
-    APPID, CHUNK_SIZE, IDENTITY_FIELDS, MAX_PAYLOAD, TEXT_FIELDS, _resolve_reference, _validate_fields,
+    APPID, CHUNK_SIZE, IDENTITY_FIELDS, MAX_PAYLOAD, TEXT_FIELDS, _validate_fields,
 )
 
 
@@ -42,7 +42,8 @@ def assign(client, handle, *, catalogue_directory,
     destination = _new_save_path(save_as) if save_as is not None else None
     identity = dict(source_id=source_id, release=release, resource_id=resource_id,
                     source_record_id=source_record_id, revision=revision)
-    reference = _resolve_reference(catalogue_directory, identity)
+    from material_catalogue_store import resolve_reviewed_material
+    reference, _ = resolve_reviewed_material(catalogue_directory, identity)
     payload = json.dumps(reference, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
     if len(payload) > MAX_PAYLOAD:
         raise ValueError("Catalogue identity exceeds the DXF XDATA size limit")

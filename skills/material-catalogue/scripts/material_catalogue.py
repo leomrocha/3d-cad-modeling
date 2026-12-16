@@ -204,6 +204,11 @@ class Catalogue:
             return None
         return next((resource for resource in source.resources if resource.id == resource_id), None)
 
+    def source_ids_matching(self, source=None, publisher=None):
+        return tuple(entry.id for entry in self.sources
+                     if _matches(source, (entry.id, entry.title, f"source {entry.id}", entry.anchor))
+                     and _matches(publisher, (entry.publisher,)))
+
     def search(
         self,
         query: str = "",

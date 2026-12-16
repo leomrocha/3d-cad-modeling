@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
+import shutil
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +20,20 @@ class CurrentPackages(unittest.TestCase):
     def test_current_distribution_is_synchronised(self):
         # Runs in ordinary final unittest discovery, without optional CLI inputs.
         self.assertEqual(builder.build(check=True)['result'], 'PASS')
+
+    def test_navigation_and_repair_are_independent(self):
+        for name, args in (
+            ('cad-model-repair', ['repair_blend.py', '--', 'assign-material', '--help']),
+            ('cad-model-navigation', ['verify_navigation.py', '--help']),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                dest = Path(directory) / 'copy'
+                shutil.copytree(ROOT / 'skills' / name, dest, ignore=shutil.ignore_patterns('__pycache__'))
+                for command in (args, ['operation_catalogue.py', '--help']):
+                    result = subprocess.run([sys.executable, '-I', '-B', '-S', str(dest / 'scripts' / command[0]),
+                                             *command[1:]], cwd=directory, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('usage:', result.stdout)
 
     def test_catalogues_cover_current_tools(self):
         self.assertEqual(builder.check_registrations()['result'], 'PASS')
@@ -71,6 +87,9 @@ class PackageLifecycle(unittest.TestCase):
             'skills/cad-opencv-setup/scripts/opencv_env.py': 'pass\n',
         }.items():
             self.write(relative, content)
+        for skill, assets in builder.EXTRA.items():
+            for asset in ('SKILL.md', *assets):
+                self.write('skills/' + skill + '/' + asset, 'fixture\n')
         for name in builder.TRANSLATOR_MODULES:
             self.write('translator/' + name, 'VALUE = 1\n')
         for asset in builder.CAD_EXAMPLE_ASSETS:
@@ -136,6 +155,15 @@ class PackageLifecycle(unittest.TestCase):
         with patch.object(builder.subprocess, 'run', side_effect=run):
             with self.assertRaisesRegex(ValueError, 'Mandatory translator tests missing or skipped'):
                 builder.complete(cli_root=self.cli, reader_root=self.reader)
+
+    def test_noop_preserves_file_identity_and_timestamp(self):
+        builder.build()
+        paths = [p for p in (self.root / 'skills').rglob('*') if p.is_file()]
+        def snapshot():
+            return [(p.stat().st_ino, p.stat().st_mtime_ns) for p in paths]
+        first = snapshot()
+        builder.build()
+        self.assertEqual(snapshot(), first)
 
     def test_creation_modification_deletion_and_transitive_registration(self):
         builder.build()

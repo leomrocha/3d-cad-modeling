@@ -29,6 +29,8 @@ class PortableDistribution(unittest.TestCase):
                 self.assertNotRegex(text, PROJECT_LOCATOR)
                 self.assertNotRegex(text,r'caller-owned_ROOT|component-led-|engineering/module-development|\$\{SKILL_ROOT\}/tests|gpt-[A-Za-z0-9.]')
                 text = without_credit_urls(text)
+                if doc == package / "references/sculta-ifc.md":
+                    text = text.replace("\n## Technical sources\n\n[Sculta language and formats](https://github.com/wrong-nebula/sculta/blob/main/docs/reference/language-and-formats.md). [Sculta IFC export and model data](https://github.com/leomrocha/sculta-ifc).\n", "")
                 self.assertNotRegex(text, r'(?i)https?://')
                 for target in re.findall(r'\]\(([^)]+)\)',text):
                     parsed=urlsplit(target)

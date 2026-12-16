@@ -125,7 +125,9 @@ class Interfaces(unittest.TestCase):
 
     def test_panel(self):
         layers = [
-            dict(material="Face", thickness_mm=4),
+            dict(material="Face", thickness_mm=4,
+                 identity=dict(source_id="example", release="1", resource_id="panel",
+                               source_record_id="face", revision=2)),
             dict(material="Core", thickness_mm=6),
         ]
         metadata = dict(
@@ -164,6 +166,7 @@ class Interfaces(unittest.TestCase):
             layer_stack=dict(axis="z", layers=layers),
         )
         self.assertEqual(row["layer_stack"]["total_mm"], 10)
+        self.assertEqual(row["layer_stack"]["layers"][0]["requested_identity"], layers[0]["identity"])
         path = self.base / "panel.json"
         data = json.loads(path.read_text())
         data["products"]["panel"]["layer_stack"]["layers"].reverse()

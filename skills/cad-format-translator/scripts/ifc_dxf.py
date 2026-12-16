@@ -212,22 +212,15 @@ def _length_unit(model, drawing_unit, metres_per_unit):
 
 
 def _local_record(directory, reference):
-    from dxf_material_assignment import IDENTITY_FIELDS
-    from material_catalogue import IndexState, RecordIdentity
-    from material_catalogue_store import read_record_index
+    from material_catalogue_store import resolve_reviewed_material
 
-    fields = {key: reference[key] for key in IDENTITY_FIELDS}
-    identity = RecordIdentity(**fields)
-    index = read_record_index(directory, source_id=identity.source_id, release=identity.release,
-                              resource_id=identity.resource_id, record_id=identity.source_record_id,
-                              revision=identity.revision)
-    if index.state != IndexState.AVAILABLE:
-        raise ExportError(f"Local catalogue index is {index.state}")
-    if index.diagnostics:
-        raise ExportError(index.diagnostics[0])
-    if len(index.records) != 1 or index.records[0].identity != identity:
-        raise ExportError("The selected solid does not resolve to one exact reviewed catalogue record")
-    return index.records[0]
+    fields = {key: reference[key] for key in
+              ("source_id", "release", "resource_id", "source_record_id", "revision")}
+    try:
+        _, record = resolve_reviewed_material(directory, fields)
+    except ValueError as exc:
+        raise ExportError(str(exc)) from exc
+    return record
 
 
 def _material_properties(model, material, name, properties):

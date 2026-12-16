@@ -103,6 +103,7 @@ def readiness(job, root_map=None, *, job_path=None):
     if not any(f.get('required') is True for f in job['features'] if isinstance(f, dict)):
         raise RecordError('At least one required feature is needed')
     seen, observations, questions = set(), [], []
+    observed = {}
     for feature in job['features']:
         if not isinstance(feature, dict):
             raise RecordError('Feature records must be objects')
@@ -128,7 +129,10 @@ def readiness(job, root_map=None, *, job_path=None):
             finite(value)
         if not source or not expected_hash:
             raise RecordError('Supplied value needs a source file and expected digest: ' + name)
-        obs = observe_file(resolve_source_locator(source, root_map, base=base))
+        path = resolve_source_locator(source, root_map, base=base)
+        if path not in observed:
+            observed[path] = observe_file(path)
+        obs = observed[path]
         if obs['sha256'] != expected_hash:
             raise RecordError('Source revision changed for ' + name)
         observations.append({'feature': name, **obs})

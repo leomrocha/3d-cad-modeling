@@ -1,0 +1,239 @@
+"""Read-only operation selection for one component. No provider calls."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from component_records import readiness
+from catalogue_candidates import lookup
+from job_paths import selected_roots
+from model_inventory import audit
+from operation_catalogue import load, location
+from part_index import read_json
+from sculta_ifc_recipe import preview_size
+
+
+ROUTES = {
+    "REUSE_EXISTING_MODEL": "Use the linked component and its recorded checks.",
+    "REVIEW_EXISTING_CANDIDATES": "Check candidate identity against the requested part.",
+    "SKIP_NON_GEOMETRIC": "Retain the source classification.",
+    "LOCATE_COMPLETED_MODEL": "Recover the recorded model before construction.",
+    "NEEDS_SOURCE_INPUT": "Resolve the listed questions.",
+    "PROVIDER_UNAVAILABLE": "Inspect operation exclusions and catalogue evidence.",
+    "GENERATE_FROM_TEMPLATE": "Review the resolved preview and independent checks.",
+    "RESUME_INTERRUPTED_JOB": "Verify previous cases with qualification resume.",
+    "REVIEW_CONVERSION": "Review the steps and documented information losses.",
+    "SELECT_OPERATION": "Check method evidence and current model revision.",
+}
+
+
+def plan(request):
+    result = _plan(request)
+    result["summary"] = ROUTES[result["action"]]
+    return result
+
+
+def _plan(request):
+    request = Path(request).resolve()
+    data = read_json(request)
+
+    def path(key):
+        return request.parent / data[key]
+
+    part = data["id"]
+    config = data.get("configuration")
+    roots = selected_roots(
+        project=path("project"),
+        cad=path("cad"),
+        index=path("index"),
+        work_index=path("work_index"),
+    )
+    report = audit(
+        path("index"),
+        path("work_index"),
+        path("cad"),
+        path("project"),
+        roots,
+        config,
+        part,
+    )
+    (row,) = [r for r in report["components"] if r["part_id"] == part]
+    result = dict(
+        component=row,
+        output=data["output"],
+        configuration=config,
+        procedure="references/modeling-operation-selection.md",
+        exclusions=[],
+        questions=[],
+        next_command=None,
+    )
+    action = row["action"]
+    if action != "NEW_MODEL_REQUIRED":
+        result["action"] = (
+            "REUSE_EXISTING_MODEL" if action == "SKIP_EXISTING_MODEL" else action
+        )
+        return result
+    catalogue = load(path("catalogue") if "catalogue" in data else location())
+    result["catalogues"] = {}
+    terms = {part.casefold(), row["part_name"].casefold()}
+    for resource in catalogue["resources"]:
+        if not any(m.get("probe") == "parts" for m in resource.get("methods", [])):
+            continue
+
+        def matches(record):
+            return any(
+                str(record.get(field, "")).casefold() in terms
+                for field in ("id", "name", "designation", "part_number")
+            )
+
+        try:
+            snapshot = lookup(
+                None, Path(resource["location"]), part, include_record=matches
+            )
+            result["catalogues"][resource["id"]] = snapshot
+        except (ValueError, KeyError, OSError) as exc:
+            result["exclusions"].append(dict(resource=resource["id"], reason=str(exc)))
+    if any(snapshot["candidates"] for snapshot in result["catalogues"].values()):
+        return dict(result, action="REVIEW_EXISTING_CANDIDATES")
+    if "job" not in data:
+        return dict(
+            result,
+            action="NEEDS_SOURCE_INPUT",
+            questions=["Supply the component feature job"],
+        )
+    job = read_json(path("job"))
+    if job["part_id"] != part or job.get("configuration") != config:
+        raise ValueError("Job component or configuration differs from the request")
+    ready = readiness(job, roots, job_path=path("job"))
+    result.update(readiness=ready, questions=ready["questions"])
+    if ready["state"] != "SOURCE_READY":
+        return dict(
+            result,
+            action="NEEDS_SOURCE_INPUT" if ready["questions"] else "SKIP_NON_GEOMETRIC",
+        )
+    options = []
+    ranks = {"unchanged": 0, "parameter": 1, "script": 2, "guided": 3}
+    methods = {
+        (r["id"], m["name"]): m
+        for r in catalogue["resources"]
+        for m in r.get("methods", [])
+    }
+    for op in catalogue["operations"]:
+        key = op["resource"], op["name"]
+        reason = None
+        if not op["usable"]:
+            reason = op.get("reason", "Unavailable method")
+        elif op["output"] != data["output"] or op["input"] != data.get("input"):
+            reason = "Input or output differs"
+        elif "action" in op and (
+            op["action"] != data.get("action")
+            or not op.get("readback_verified")
+            or not op.get("evidence_sha256")
+        ):
+            reason = "Action or readback does not match"
+        elif "action" in op:
+            from operation_catalogue import file_digest
+
+            try:
+                if file_digest(op["readback_file"]) != op["evidence_sha256"]:
+                    reason = "Readback revision changed"
+            except (KeyError, OSError):
+                reason = "Missing readback evidence"
+        if reason:
+            result["exclusions"].append(dict(method=key, reason=reason))
+        else:
+            rank = ranks[methods.get(key, {}).get("reuse", "script")]
+            options.append((rank, op))
+    if "recipe" in data and data["output"].casefold() == "ifc":
+        preview = preview_size(
+            path("recipe").read_bytes(),
+            path("template").read_bytes(),
+            data["size"],
+            base=path("recipe").parent,
+        )
+        options.append((1, dict(preview_sha256=preview["preview_sha256"])))
+    if "conversion" in data:
+        try:
+            from conversion_routes import plan as conversion_plan
+        except ImportError:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            try:
+                from format_translation.routes import plan as conversion_plan
+            finally:
+                sys.path.pop(0)
+        conversion = conversion_plan(
+            read_json(path("conversion")),
+            data["connection"],
+            data["input"],
+            data["output"],
+            data["preserve"],
+        )
+        result["exclusions"].extend(conversion["reasons"])
+        if conversion["routes"]:
+            options.append((2, conversion))
+    if not options:
+        return dict(
+            result,
+            action="PROVIDER_UNAVAILABLE",
+            next_command=["operation_catalogue.py", "routes", data["output"]],
+        )
+    _, operation = min(options, key=lambda pair: pair[0])
+    result.update(operation=operation, action="SELECT_OPERATION")
+    if "preview_sha256" in operation:
+        result.update(
+            action="GENERATE_FROM_TEMPLATE",
+            procedure="references/sculta-ifc.md",
+            next_command=[
+                "sculta_ifc_job.py",
+                "preview",
+                str(path("template")),
+                str(path("recipe")),
+                data["size"],
+            ],
+        )
+        if "qualification" in data:
+            prior = read_json(path("qualification"))
+            if prior["result"] != "PASS" and any(
+                r["preview_sha256"] == operation["preview_sha256"]
+                for r in prior["cases"] + prior.get("pending", [])
+            ):
+                result.update(
+                    action="RESUME_INTERRUPTED_JOB", evidence=str(path("qualification"))
+                )
+    elif "routes" in operation:
+        result.update(
+            action="REVIEW_CONVERSION",
+            next_command=[
+                "routes.py",
+                str(path("conversion")),
+                "--connection",
+                data["connection"],
+                "--source",
+                data["input"],
+                "--target",
+                data["output"],
+            ]
+            + [item for name in data["preserve"] for item in ("--require", name)],
+        )
+    elif "batch" in data:
+        from batch_request import prepare
+
+        batch = read_json(path("batch"))
+        if (batch["action"], batch["entity"], batch["output"]) != (
+            operation.get("action"),
+            operation["input"],
+            operation["output"],
+        ):
+            raise ValueError("Batch contract differs from selected operation")
+        result["batch"] = prepare(batch, catalogue).read()
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("request", type=Path)
+    try:
+        print(json.dumps(plan(parser.parse_args().request), indent=2, allow_nan=False))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(str(error))

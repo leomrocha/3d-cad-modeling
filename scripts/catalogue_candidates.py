@@ -25,10 +25,15 @@ def lookup(search_cli, data, query, *, include_record=None, interpreter=sys.exec
     records = {row['id']: row for row in rows}
     if len(records) != len(rows):
         raise ValueError('Duplicate catalogue record ID')
-    output = subprocess.run([str(interpreter), str(search_cli), '--data', str(data),
-                             '--limit', '1000', '--', query], check=True,
-                            capture_output=True, text=True)
-    hits = json.loads(output.stdout)
+    if search_cli is None:
+        if include_record is None:
+            raise ValueError('Direct snapshot lookup needs a record predicate')
+        hits = []
+    else:
+        output = subprocess.run([str(interpreter), str(search_cli), '--data', str(data),
+                                 '--limit', '1000', '--', query], check=True,
+                                capture_output=True, text=True)
+        hits = json.loads(output.stdout)
     selected = {}
     for hit in hits:
         row = records[hit['id']]

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Generate independently installable skills from the canonical reusable code."""
 import argparse
+import functools
+import tempfile
+import importlib.metadata
 import ast
 import hashlib
 import json
@@ -18,6 +21,7 @@ MATERIAL_CATALOGUE = 'material-catalogue'
 MATERIAL_CATALOGUE_MODULES = (
     'scripts/material_catalogue.py', 'scripts/material_catalogue_download.py',
     'scripts/material_catalogue_cli.py', 'scripts/material_catalogue_store.py',
+    'scripts/material_validation.py', 'scripts/material_recovery.py',
     'scripts/material_catalogue_adapters/hannover.py', 'scripts/material_catalogue_adapters/modelica.py',
 )
 MATERIAL_CATALOGUE_ASSETS = (
@@ -26,7 +30,7 @@ MATERIAL_CATALOGUE_ASSETS = (
     'references/materials-catalogue-sources.md', 'references/material-source-download.md',
 )
 INDEPENDENT_SKILLS = (TRANSLATOR, FORMAT, 'cad-opencv-setup', MATERIAL_CATALOGUE)
-FORMAT_MODULES = ('blend_exchange.py', 'convert.py', 'fusion_exchange.py', 'ifc_architecture.py', 'ifc_dxf.py', 'ifc_dxf_sweep.py', 'routes.py', 'scad_source.py')
+FORMAT_MODULES = ('blend_exchange.py', 'convert.py', 'fusion_exchange.py', 'ifc_architecture.py', 'ifc_materials.py', 'ifc_zones.py', 'ifc_dxf.py', 'ifc_dxf_sweep.py', 'routes.py', 'scad_source.py')
 FORMAT_ASSETS = ('SKILL.md', 'references/conversion.md', 'fixtures/plate.scad', 'fixtures/inventory.json')
 SKILLS = ('cad-ocs-engineering', 'cad-drawing-inspection', 'cad-source-intake', *INDEPENDENT_SKILLS)
 TRANSLATOR_MODULES = ('translator.py', 'state.py', 'bore_check.py', 'package_check.py')
@@ -111,6 +115,12 @@ def module_name(relative):
     return '.'.join(parts)
 
 
+@functools.lru_cache(maxsize=256)
+def imports(path, data):
+    return tuple(node for node in ast.walk(ast.parse(data, filename=path))
+                 if isinstance(node, (ast.Import, ast.ImportFrom)))
+
+
 def dependency_closure(seeds, paths, committed=False):
     """Include local Python imports and their package initializers transitively."""
     modules = {module_name(p): p for p in paths}
@@ -123,13 +133,13 @@ def dependency_closure(seeds, paths, committed=False):
             raise ValueError('Unassigned or missing runtime dependency: ' + relative)
         selected.add(relative)
         try:
-            tree = ast.parse(source_bytes(relative, committed), filename=relative)
+            tree = imports(relative, source_bytes(relative, committed))
         except SyntaxError as error:
             raise ValueError('Invalid reusable script: ' + relative + ': ' + error.msg) from error
         name = module_name(relative)
         package = name if Path(relative).name == '__init__.py' else name.rpartition('.')[0]
         imported = [package] if package else []
-        for node in ast.walk(tree):
+        for node in tree:
             if isinstance(node, ast.Import):
                 imported.extend(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
@@ -175,6 +185,18 @@ def inputs(name, committed=False):
 
 
 def source_bytes(relative, committed=False):
+    key = (relative, committed)
+    if _snapshot is None:
+        return _read(*key)
+    if key not in _snapshot:
+        _snapshot[key] = _read(*key)
+    return _snapshot[key]
+
+
+_snapshot = None
+
+
+def _read(relative, committed):
     if committed:
         return subprocess.check_output(["git", "show", "HEAD:" + relative], cwd=ROOT)
     return (ROOT / relative).read_bytes()
@@ -221,6 +243,7 @@ def expected(name, committed=False):
         docs=[ROOT/p for p in names if p==prefix+'/SKILL.md' or p.startswith(prefix+'/references/') and p.endswith('.md') or p.startswith(prefix+'/agents/') and p.endswith('.yaml')]
     else:docs=[package/'SKILL.md']+list((package/'references').rglob('*.md'))+list((package/'agents').rglob('*.yaml'))
     if name == 'cad-ocs-engineering':
+        result['scripts/conversion_routes.py'] = source_bytes('format_translation/routes.py', committed)
         for relative in CAD_EXAMPLE_ASSETS:
             source = (package / relative).relative_to(ROOT).as_posix()
             if not committed or source in names:
@@ -228,6 +251,17 @@ def expected(name, committed=False):
     for path in docs:
         if path.is_file():result[str(path.relative_to(package))]=source_bytes(str(path.relative_to(ROOT)),committed)
     result[ROUTE_REFERENCE] = source_bytes(ROUTE_SOURCE, committed)
+    guide = 'references/job-planning.md'
+    if name == 'cad-ocs-engineering' and guide in result:
+        tree = ast.parse(source_bytes('scripts/model_plan.py', committed))
+        routes, = [ast.literal_eval(node.value) for node in tree.body
+                   if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', '') == 'ROUTES']
+        marker = '\n## Operation results\n'
+        table = '| Action | Next step |\n| --- | --- |\n'
+        table += ''.join(f'| {key} | {value} |\n' for key, value in routes.items())
+        prefix, _, suffix = result[guide].decode().partition(marker)
+        remaining = re.sub(r'^\s*(?:\|[^\n]*\|\n)+', '', suffix)
+        result[guide] = (prefix.rstrip() + '\n' + marker + '\n' + table + remaining).encode()
     return with_manifest(name, result)
 
 
@@ -240,7 +274,26 @@ def with_manifest(name, result):
     return result
 
 
+EXTRA = {
+    'cad-model-navigation': ('scripts/check_recording.py', 'scripts/dxf_styles.py',
+                             'scripts/verify_navigation.py', 'references/assembly-validation.md',
+                             'references/floor-assignment.md', 'references/object-tags.md',
+                             'references/thermal-zones.md'),
+    'cad-model-repair': ('scripts/repair_blend.py',),
+}
+
+
 def build(check=False, committed=False):
+    global _snapshot
+    _snapshot = {}
+    try:
+        return _build(check, committed)
+    finally:
+        _snapshot = None
+        imports.cache_clear()
+
+
+def _build(check, committed):
     failures = []
     # Preflight every package before changing any generated files.
     plans = []
@@ -273,13 +326,24 @@ def build(check=False, committed=False):
         plans.append((name, target, files, previous))
     # Navigation and repair share the catalogue runtime and its local import closure.
     availability = dependency_closure(AVAILABILITY, source_paths(committed), committed)
-    for name in ('cad-model-navigation', 'cad-model-repair'):
+    for name, assets in EXTRA.items():
         target = ROOT / 'skills' / name
         for relative in (*availability, ROUTE_REFERENCE):
             if not (target / relative).resolve().is_relative_to(target.resolve()):
                 raise ValueError('Shared file outside skill: ' + name + '/' + relative)
         files = {relative: source_bytes(relative, committed) for relative in availability}
         files[ROUTE_REFERENCE] = source_bytes(ROUTE_SOURCE, committed)
+        for asset in ('SKILL.md', *assets):
+            if (target / asset).resolve() != target.resolve() / asset:
+                raise ValueError('Redirected asset: ' + asset)
+            files[asset] = source_bytes('skills/' + name + '/' + asset, committed)
+        files['LICENSE'] = source_bytes('LICENSE', committed)
+        with_manifest(name, files)
+        for path in target.rglob('*'):
+            if path.is_symlink():
+                raise ValueError('Redirected asset: ' + str(path.relative_to(ROOT)))
+            if path.is_file() and '__pycache__' not in path.parts and path.relative_to(target).as_posix() not in files:
+                raise ValueError('Unregistered skill asset: ' + str(path.relative_to(ROOT)))
         plans.append((name, target, files, {}))
     for name, target, files, previous in plans:
         for stale in sorted(set(previous) - set(files)):
@@ -294,10 +358,43 @@ def build(check=False, committed=False):
                     failures.append(name + '/' + relative + ' differs from canonical source')
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
+                if path.is_file() and path.read_bytes() == data:
+                    continue
+                with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+                    pending = Path(handle.name)
+                    handle.write(data)
+                try:
+                    pending.chmod(path.stat().st_mode & 0o777 if path.exists() else 0o644)
+                    pending.replace(path)
+                finally:
+                    pending.unlink(missing_ok=True)
     if failures:
         raise ValueError('\n'.join(failures))
-    return {'result': 'PASS', 'mode': 'check' if check else 'generate', 'skills': list(SKILLS), 'source': 'committed HEAD' if committed else 'worktree'}
+    return {'result': 'PASS', 'mode': 'check' if check else 'generate', 'skills': [*SKILLS, *EXTRA], 'source': 'committed HEAD' if committed else 'worktree'}
+
+
+def prerequisites(cli_root=None, reader_root=None):
+    cli = cli_root or os.environ.get('SKILLS_CLI_ROOT')
+    reader = reader_root or os.environ.get('NATIVE_READER_ROOT')
+    installed = {}
+    if reader:
+        for dist in importlib.metadata.distributions(path=[str(reader)]):
+            if dist.name:
+                installed[dist.name.lower().replace('_', '-')] = dist.version
+    issues = []
+    for line in (ROOT / 'requirements-native.txt').read_text().splitlines():
+        if '==' not in line or line.startswith('#'):
+            continue
+        name, required = line.split('==')
+        actual = installed.get(name.lower().replace('_','-'))
+        if actual != required:
+            issues.append(dict(package=name, actual=actual, required=required))
+    exporter = os.environ.get('SCULTA_IFC_EXPORTER')
+    return dict(python=sys.version.split()[0], python_supported=sys.version_info[:2] == (3,12),
+                cli=bool(cli and (Path(cli)/'bin/cli.mjs').is_file()),
+                optional_exporter=bool(exporter and Path(exporter).is_file() and os.access(exporter, os.X_OK)),
+                affected_suite='test_skill_packages.py', reader_issues=issues,
+                remedy='Select Python 3.12, an existing skills CLI and a reader root matching requirements-native.txt')
 
 
 def complete(regenerate=False, cli_root=None, reader_root=None):
@@ -310,30 +407,36 @@ def complete(regenerate=False, cli_root=None, reader_root=None):
     cli_root, reader_root = Path(cli_root).resolve(), Path(reader_root).resolve()
     if not (cli_root / 'bin/cli.mjs').is_file() or not (reader_root / 'ezdxf').is_dir():
         raise ValueError('Completion requires an existing skills CLI and native-reader dependency directory.')
+    print(json.dumps(prerequisites(cli_root, reader_root)), file=sys.stderr)
+    failures = []
     if regenerate:
         build()
     build(check=True)
     check_registrations()
     env = dict(os.environ, SKILLS_CLI_ROOT=str(cli_root), NATIVE_READER_ROOT=str(reader_root),
                PYTHONDONTWRITEBYTECODE='1', DISABLE_TELEMETRY='1', DO_NOT_TRACK='1')
-    for pattern in ('test_skill_package_build.py', 'test_sculta_ifc_job.py',
+    for pattern in ('test_skill_package_build.py', 'test_skill_portability.py', 'test_model_automation.py', 'test_sculta_ifc_job.py',
                     'test_sculta_family_workflow.py', 'test_sculta_interfaces.py', 'test_skill_packages.py',
                     *TRANSLATOR_SUITES):
         process = subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover',
                                   '-s', 'tests', '-p', pattern, '-v'], cwd=ROOT, env=env,
                                  text=True, capture_output=True)
         if process.returncode:
-            raise ValueError('Package completion checks failed (' + pattern + '):\n' + process.stdout + process.stderr)
+            failures.append('Package completion checks failed (' + pattern + '):\n' + process.stdout + process.stderr)
         report = process.stdout + process.stderr
+        if pattern in ('test_model_automation.py', 'test_skill_portability.py') and not re.search(r'^OK$', report, re.M):
+            failures.append('Mandatory workflow checks missing or skipped: ' + pattern)
         if pattern in TRANSLATOR_SUITES and (not re.search(r'^Ran [1-9][0-9]* tests? in ', report, re.M)
                                              or not re.search(r'^OK$', report, re.M)):
-            raise ValueError('Mandatory translator tests missing or skipped: ' + pattern + '\n' + report)
+            failures.append('Mandatory translator tests missing or skipped: ' + pattern + '\n' + report)
         print(report, file=sys.stderr, end='')
     # Catch helpers changed or created during validation.
     build(check=True)
     check_registrations()
+    if failures:
+        raise ValueError('\n'.join(failures))
     return {'result': 'PASS', 'mode': 'finalize' if regenerate else 'verify',
-            'skills': list(SKILLS), 'synchronisation': 'PASS', 'registrations': 'PASS',
+            'skills': [*SKILLS, *EXTRA], 'synchronisation': 'PASS', 'registrations': 'PASS',
             'isolated_installation_checks': 'PASS',
             'telemetry': 'disabled', 'live_ocs': 'caller-selected descriptor required; optional state check'}
 
@@ -341,6 +444,7 @@ def complete(regenerate=False, cli_root=None, reader_root=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--preflight', action='store_true')
     modes.add_argument('--check', action='store_true')
     modes.add_argument('--finalize', action='store_true', help='Regenerate, verify synchronisation and require isolated install checks')
     modes.add_argument('--verify', action='store_true', help='Require synchronisation and isolated install checks without regeneration')
@@ -351,6 +455,10 @@ if __name__ == '__main__':
     if args.committed and (args.finalize or args.verify):
         parser.error('Completion checks use current sources; --committed cannot be combined with --finalize or --verify')
     try:
+        if args.preflight:
+            report = prerequisites(args.cli_root, args.reader_root)
+            print(json.dumps(report, indent=2))
+            sys.exit(int(bool(report['reader_issues']) or not report['cli'] or not report['python_supported']))
         result = complete(args.finalize, args.cli_root, args.reader_root) if args.finalize or args.verify else build(args.check, args.committed)
         print(json.dumps(result))
     except (OSError, ValueError) as error:

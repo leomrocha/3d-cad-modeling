@@ -34,6 +34,15 @@ class RepositoryAuditTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(CHECKER), *args], cwd=self.repo,
                               capture_output=True, text=True)
 
+    def test_heading_uses_selected_snapshot(self):
+        self.write('a.md', '[link](b.md#valid-heading) [lost](#missing) [line](b.md#L1)')
+        self.write('b.md', '## Valid heading')
+        self.git('add', '--all')
+        self.write('b.md', '## Moved')
+        result = self.audit('--index')
+        self.assertEqual(result.stdout.count('ERROR unknown-heading'), 1, result.stdout)
+        self.assertIn('#missing', result.stdout)
+
     def test_asset_parent_is_checked_and_asset_body_is_skipped(self):
         today = date.today()
         for value in (today.isoformat(), today.strftime('%Y%m%d'),

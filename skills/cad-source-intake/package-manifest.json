@@ -44,7 +44,7 @@
     },
     "scripts/component_records.py": {
       "source": "scripts/component_records.py",
-      "sha256": "63390bea4e6479a223a7f6d0f8a8428d88fd35e8dc899e31b98ebd3f45165329"
+      "sha256": "341b3d314ce39037026eefb80fe46e8038f86185607b014f5acb18109796674f"
     },
     "scripts/image_observations.py": {
       "source": "scripts/image_observations.py",
@@ -64,7 +64,7 @@
     },
     "scripts/operation_catalogue.py": {
       "source": "scripts/operation_catalogue.py",
-      "sha256": "3d8b3852c5814289b0766b5cf66c144e1bebe3a1dc12beb3011973ef2b15a440"
+      "sha256": "9ffafc4b43911dabe79b9c60fc53e3de76638d4307feb4b5cd59049952d425e9"
     },
     "scripts/package_check.py": {
       "source": "scripts/package_check.py",
@@ -72,7 +72,7 @@
     },
     "scripts/part_index.py": {
       "source": "scripts/part_index.py",
-      "sha256": "5649f2740af7f9704417b5274953f342565f91053182dac50a0b0ae9a924bdfb"
+      "sha256": "e97da4da3dfd3f3450b2564124fd95752ffdc7f56c3fc6ce90081b4e524c7be6"
     },
     "scripts/raster_features.py": {
       "source": "scripts/raster_features.py",
@@ -92,7 +92,7 @@
     },
     "scripts/vision_provider.py": {
       "source": "scripts/vision_provider.py",
-      "sha256": "ab66e39c755220283443bbe3646896f29ef6f8d80c1504957e55be8e132dff41"
+      "sha256": "17af5cf8b2ee6134f08550b26fe5854229144a24a35b42f04f339886b267fba7"
     },
     "scripts/vision_provider_sam2.py": {
       "source": "scripts/vision_provider_sam2.py",
