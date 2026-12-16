@@ -59,3 +59,30 @@ Omit `--asset` for a script without local asset dependencies. Add a flag for eac
 2. IfcOpenShell reopens the staged IFC and composes object placements in world coordinates. The runner checks the project length unit, exact Body names, requested class and GlobalId, world bounds and triangular surface or shell topology. Closed Body checks include oriented edges and one incident triangle cycle per vertex. The receipt records representation, Euler characteristic, signed volume and requested tube section measurements.
 3. A passed check publishes `model.ifc` and saves `receipt.json` with the measurements and hashes. The job directory also holds `checks.json` and `export.log`. A failed export or geometry check retains the log and inputs for diagnosis. Select a new job directory for a corrected run. For degenerate triangles, inspect the failing operation, cutter overlap, short edges, sampling and mesh indices. Qualify an alternate construction against the same source features and expected geometry before using it across the size range.
 4. Run `"$SELECTED_PYTHON" "$SKILL_ROOT/scripts/sculta_ifc_job.py" verify "$IFC" "$CHECKS_JSON"` to repeat the same checks against a saved IFC. This command reports the IFC and check file hashes and measurements without invoking Sculta or writing a model.
+
+## Qualify reviewed family variants
+
+Copy the [qualification manifest](../examples/sculta-tube-qualification.json) with its recipe and template. List the reviewed sizes that exercise limits or a construction change. Give each case a reason. The manifest uses `schema_version: 1` and paths relative to the manifest. The runner validates the full selection before export and gives each case its own numbered job directory.
+
+```sh
+"$SELECTED_PYTHON" "$runner" --exporter "$SCULTA_IFC" qualify "$MANIFEST" "$QUALIFICATION_DIR"
+```
+
+The runner continues with independent variants after a failure. It writes one row per case to `qualification.json` with the preview hash, output hash on generation success, and failed stage and diagnostic if applicable. It exits with status 2 when a case fails. Keep generated case directories for diagnosis and reuse. Use a new qualification directory for a changed selection.
+
+### Check IFC geometry regression
+
+Use `compare BASELINE.ifc CANDIDATE.ifc CHECKS.json` to read both files against the same source-bound checks for named Bodies. This covers the requested dimensions, topology and section properties even when the triangulation changes. Add `--match-vertices` when the saved tessellation should retain the same world vertex observations and face counts for each closed Body. The receipt gives both IFC hashes, the checks hash and the observed results. Vertex matching covers point sets and face counts.
+
+To run comparison as part of qualification, give the case a `baseline` object with relative IFC path `ifc` and `sha256`. Use `match_vertices: true` for the additional vertex gate. Choose a baseline of the same variant and retain its original file.
+
+## Generate a model companion from the receipt
+
+Run `"$SELECTED_PYTHON" "$runner" companion "$JOB_DIR" > "$JOB_DIR/model.md"`. The command verifies the IFC, checks, source and recorded assets before producing Markdown. It reads regeneration arguments from the receipt. Run the recorded command from the original job directory after setting the local runner and exporter paths. Keep the rendered Sculta source or the original relative source and asset paths beside the job.
+
+To include an existing preview, pass `--preview-record VIEW.json`. Supply `image` relative to the job directory, `image_sha256`, the pictured IFC revision as `model_sha256`, and the readable `view` and `renderer` with version. The companion checks both hashes and links the recorded view.
+
+## Construct formed strips and planar hollow sweeps
+
+1. Use [formed strip profiles](../scripts/formed_profiles.py) when the source gives a planar centreline of straight runs, wall thickness and an inside radius for each bend. Call `formed_strip_profile(centerline, thickness, inside_radii, max_chord_error=...)` with one length unit throughout. Centreline vertices are intersections of the straight mid-thickness runs. The helper computes the inner and outer bend centres and radii, checks the tangent setbacks and returns a sampled simple outline. For Sculta use that `outline` with `extrude2d(outline, z0, z1)`. Confirm wall thickness and bend geometry against source dimensions and measure the reopened section. The synthetic channel and return-lip track exercise two and three bends respectively.
+2. Use [planar hollow sweeps](../scripts/hollow_sweeps.py) with ordered stations that give the centre, forward tangent, inside radius and outside radius. Call `planar_hollow_sweep(stations, plane_normal=..., sides=...)`. The helper joins all rings, adds annular end faces and checks the oriented material shell and its through-bore topology. Use `mesh_obj` to serialize the result for a relative Sculta `load` path. Select ring and station spacing for the source tolerance. Check sweep clearance and self-intersection separately. The synthetic 90 degree elbow and 180 degree return exercise endpoint planes, circular bore rings and reopened IFC closure.

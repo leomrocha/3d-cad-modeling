@@ -6,6 +6,8 @@
 
 [Sculta IFC recipe validation](../scripts/sculta_ifc_recipe.py) lists reviewed variants, validates independent expectations and resolves numeric templates for preview and generation. [Mesh sections](../scripts/mesh_sections.py) measures closed Cartesian section loops and compares concentric tube dimensions.
 
+[Sculta IFC family workflow](../scripts/sculta_ifc_workflow.py) runs reviewed qualification cases serially and generates a model companion from verified receipt files. [Formed strip profiles](../scripts/formed_profiles.py) construct constant-thickness outlines with controlled bend sampling. [Planar hollow sweeps](../scripts/hollow_sweeps.py) join circular rings, close the material ends and check the resulting shell.
+
 1. [Stable record pagination](../scripts/cadtools/records.py) — bounded page-size recovery and native document/revision binding.
 2. [Durable progress checkpoints](../scripts/cadtools/checkpoints.py) — ordered stage evidence and verified IN_PROGRESS saves that audit the intended DWG path.
 3. [Plate operations](../scripts/plate_reference.py) — supplied outlines, bulges, holes, transforms, actual sidewall checks, flat pin-seat relief, equal-angle countersunk fit and tangent runs with equal-radius belt wraps.

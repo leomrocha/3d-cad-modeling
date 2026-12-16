@@ -2,7 +2,6 @@
 """Generate or export a Sculta-Pipe model and check the reopened IFC body geometry."""
 
 import argparse
-import hashlib
 from itertools import batched
 import json
 import math
@@ -16,14 +15,10 @@ import tempfile
 from mesh_checks import shell_components, triangle_mesh_check
 from mesh_sections import concentric_tube_section
 from sculta_ifc_recipe import positive, preview_size, read_json, recipe_rows, validate_checks
+from sculta_ifc_workflow import companion, digest, qualify
 
 MIB = 1024 ** 2
 SCHEMA = 'IFC4X3_ADD2'
-
-
-def digest(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def body_representation(product):
@@ -36,7 +31,7 @@ def body_representation(product):
     return bodies[0] if bodies else None
 
 
-def check_ifc(path, checks):
+def check_ifc(path, checks, *, world_vertices=None):
     """Read body placements and geometry independently with IfcOpenShell."""
     validate_checks(checks)
     import ifcopenshell
@@ -116,8 +111,42 @@ def check_ifc(path, checks):
             row['sections'] = [concentric_tube_section(vertices, faces, section)
                                for section in expected['sections']]
         observed[name] = row
+        if world_vertices is not None:
+            world_vertices[name] = dict(id=name, points=vertices, face_count=len(faces), closed=closed)
     return dict(schema=SCHEMA, reader=f'IfcOpenShell/{ifcopenshell.version}',
                 length_unit_m=scale, products=observed)
+
+
+def checked_file(path, checks, world_vertices=None):
+    model_hash = digest(path)
+    observed = check_ifc(path, checks, world_vertices=world_vertices)
+    if digest(path) != model_hash:
+        raise ValueError(f'IFC changed during verification: {path}')
+    return model_hash, observed
+
+
+def compare_ifc(baseline, candidate, checks_path, match_vertices):
+    checks_hash = digest(checks_path)
+    checks = read_json(checks_path)
+    reference_points = {} if match_vertices else None
+    candidate_points = {} if match_vertices else None
+    baseline_hash, before = checked_file(baseline, checks, reference_points)
+    candidate_hash, after = checked_file(candidate, checks, candidate_points)
+    if digest(checks_path) != checks_hash:
+        raise ValueError('Check file changed during regression comparison')
+    matches = {}
+    if match_vertices:
+        from assembly_verification import match_world_vertices
+
+        for name, reference in reference_points.items():
+            result = match_world_vertices([reference], [candidate_points[name]],
+                                          length_tolerance=checks['tolerance_mm'])
+            if result['result'] != 'PASS':
+                raise ValueError(f'{name}: baseline and candidate world vertex observations differ')
+            matches[name] = result['matches'][0]['residual']
+    return dict(result='PASS', baseline_sha256=baseline_hash, candidate_sha256=candidate_hash,
+                checks_sha256=checks_hash, baseline=before, candidate=after,
+                world_vertex_residual_mm=matches)
 
 
 def export(source, output, exporter, *, maximum_bytes, reserve_bytes, timeout, log):
@@ -156,6 +185,18 @@ def main():
     verify = commands.add_parser('verify', help='Check a saved IFC against independent expectations')
     verify.add_argument('ifc', type=Path)
     verify.add_argument('checks', type=Path)
+    compare = commands.add_parser('compare', help='Check a baseline and candidate against the same expectations')
+    compare.add_argument('baseline', type=Path)
+    compare.add_argument('candidate', type=Path)
+    compare.add_argument('checks', type=Path)
+    compare.add_argument('--match-vertices', action='store_true',
+                         help='Also compare named closed Body world points and face counts')
+    qualification = commands.add_parser('qualify', help='Generate and check reviewed variants serially')
+    qualification.add_argument('manifest', type=Path)
+    qualification.add_argument('job', type=Path)
+    handoff = commands.add_parser('companion', help='Write a verified model companion to stdout')
+    handoff.add_argument('job', type=Path)
+    handoff.add_argument('--preview-record', type=Path)
     generate = commands.add_parser('generate', help='Render one reviewed size row and export it')
     for command in (preview, generate):
         command.add_argument('template', type=Path)
@@ -185,14 +226,25 @@ def main():
             if args.preview_sha256 is not None and args.preview_sha256 != selected['preview_sha256']:
                 raise ValueError('Recipe, template or size differs from the selected preview')
         if args.command == 'verify':
-            output_hash = digest(args.ifc)
             checks_hash = digest(args.checks)
             checks = read_json(args.checks)
-            observed = check_ifc(args.ifc, checks)
-            if digest(args.ifc) != output_hash or digest(args.checks) != checks_hash:
-                raise ValueError('IFC or check file changed during verification')
+            output_hash, observed = checked_file(args.ifc, checks)
+            if digest(args.checks) != checks_hash:
+                raise ValueError('Check file changed during verification')
             print(json.dumps(dict(result='PASS', output_sha256=output_hash,
                                   checks_sha256=checks_hash, **observed), indent=2))
+            return
+        if args.command == 'compare':
+            print(json.dumps(compare_ifc(args.baseline, args.candidate, args.checks, args.match_vertices), indent=2))
+            return
+        if args.command == 'companion':
+            print(companion(args.job, args.preview_record))
+            return
+        if args.command == 'qualify':
+            report = qualify(args, Path(__file__).resolve())
+            print(json.dumps(report, indent=2))
+            if report['result'] != 'PASS':
+                parser.exit(2)
             return
         if args.exporter is None:
             raise ValueError('Select an existing executable for --exporter')
@@ -226,6 +278,12 @@ def main():
         check_path = job / 'checks.json'
         check_path.write_text(json.dumps(checks, indent=2, allow_nan=False) + '\n', encoding='utf-8')
         evidence.update(checks_sha256=digest(check_path), assets_sha256=assets)
+        relative_source = os.path.relpath(source, job)
+        replay = ['--max-mib', str(args.max_mib), '--reserve-mib', str(args.reserve_mib),
+                  '--timeout-seconds', str(args.timeout_seconds), 'export', relative_source, 'checks.json']
+        for asset in assets:
+            replay.extend(('--asset', asset))
+        evidence['regeneration'] = dict(source=relative_source, argv=replay)
         with tempfile.TemporaryDirectory(prefix='.export-', dir=job) as temporary:
             staged = Path(temporary) / 'model.ifc'
             export(source, staged, exporter, maximum_bytes=maximum, reserve_bytes=reserve,

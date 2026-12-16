@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "template": "sculta-tube.sculta",
+  "recipe": "sculta-tube.json",
+  "cases": [
+    {"size": "D20-L40", "reason": "Smallest outside diameter and shortest permitted length"},
+    {"size": "D32-L60", "reason": "Largest outside diameter and longest permitted length"}
+  ]
+}

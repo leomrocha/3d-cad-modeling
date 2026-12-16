@@ -26,6 +26,10 @@
       "source": "examples/sculta-plate.sculta",
       "sha256": "7424754eb887c654bdb2ccdcd53a51edf7a0b2ba8d055696769549670d4d6ee4"
     },
+    "examples/sculta-tube-qualification.json": {
+      "source": "examples/sculta-tube-qualification.json",
+      "sha256": "0e7711c72188bbf1b43c6fc02fab77ea464ee4c09a120c16ce95339761580e60"
+    },
     "examples/sculta-tube.json": {
       "source": "examples/sculta-tube.json",
       "sha256": "ba233faea3308645ec41693a7c585dcb0341566cc531cc4ab29ed267934f8476"
@@ -224,7 +228,7 @@
     },
     "references/sculta-ifc.md": {
       "source": "references/sculta-ifc.md",
-      "sha256": "263d8c42c2c4d33648b28179de1759382aa0fa49b0c5fe52674aabf519c90aaa"
+      "sha256": "a1d8e6a33f75639d8ce0a167822c8cb19feb10ccc883412f88dc917c0048c149"
     },
     "references/service-clearance.md": {
       "source": "references/service-clearance.md",
@@ -474,6 +478,10 @@
       "source": "scripts/finite_solid_contact.py",
       "sha256": "6d16f8dbc1461d031467b8ae4c4b1b6234a19ea9b2d97367332ef4b2a62e2f7b"
     },
+    "scripts/formed_profiles.py": {
+      "source": "scripts/formed_profiles.py",
+      "sha256": "8059b28eb56bc4542b616dba7aa020f423241de7390a925d0a479e0ad4ebb574"
+    },
     "scripts/hex_screw_reference.py": {
       "source": "scripts/hex_screw_reference.py",
       "sha256": "855e66fd1297cda0ebde5cfcfe67d8be021925acf9073899c45d43258c8da635"
@@ -481,6 +489,10 @@
     "scripts/hexagonal_reference.py": {
       "source": "scripts/hexagonal_reference.py",
       "sha256": "21353662db4fe60cb96a072825c457a1746122fad6c2056fde5002ca9a6a7a61"
+    },
+    "scripts/hollow_sweeps.py": {
+      "source": "scripts/hollow_sweeps.py",
+      "sha256": "a659ae2f6f5a68dff659713eb419bb0d93fcd6bcff53d2e9fcab1fa661542bc7"
     },
     "scripts/image_observations.py": {
       "source": "scripts/image_observations.py",
@@ -676,11 +688,15 @@
     },
     "scripts/sculta_ifc_job.py": {
       "source": "scripts/sculta_ifc_job.py",
-      "sha256": "848e3ac1d5b4b4915c0dabe82a62ce20ff032c274ea5bd95467d9285b88a6573"
+      "sha256": "a1af426e94b474847684ded203d4c4efa92f38053b1e7cf6bff26d8ca6f07b33"
     },
     "scripts/sculta_ifc_recipe.py": {
       "source": "scripts/sculta_ifc_recipe.py",
       "sha256": "f0f3456268b728a1a7eeeba8e69d9257c1930d451dd917fb28b4de06d86674a5"
+    },
+    "scripts/sculta_ifc_workflow.py": {
+      "source": "scripts/sculta_ifc_workflow.py",
+      "sha256": "c33321e995eaef813e4931439897ac2919b109d0ef00337dcbc17759bcb39de1"
     },
     "scripts/service_clearance.py": {
       "source": "scripts/service_clearance.py",
