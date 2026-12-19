@@ -30,3 +30,36 @@ def inference_endpoint(endpoint):
             "Specify an HTTP(S) inference endpoint without userinfo or fragment"
         )
     return url
+
+
+def dispatch_model(task, deployment, endpoint, model, payload, modality, purpose, output):
+    """Call the operator-selected launcher once. Keep its disclosure on stderr."""
+    from pathlib import Path
+    import hashlib
+    import json
+    import subprocess
+    import sys
+
+    if not isinstance(deployment, str) or not deployment.strip():
+        raise ValueError("Select an explicit model deployment")
+    launcher = Path(os.environ.get("ENG_SK_LAUNCHER", ""))
+    if not launcher.is_absolute() or not launcher.is_file():
+        raise ValueError("Set ENG_SK_LAUNCHER to the installed eng_sk.py path")
+    url = inference_endpoint(endpoint)
+    if url.query:
+        raise ValueError("Use a registered endpoint without a query")
+    request = dict(task=task, deployment=deployment, expected_endpoint=endpoint,
+                   expected_model=model, input=payload, data_class="project",
+                   modality=modality, purpose=purpose, output=output)
+    key = json.dumps(request, sort_keys=True, allow_nan=False).encode()
+    request["request_id"] = task + "-" + hashlib.sha256(key).hexdigest()
+    result = subprocess.run([sys.executable, "-B", str(launcher), "dispatch"],
+                            input=json.dumps(request).encode(), stdout=subprocess.PIPE)
+    if result.returncode:
+        raise ValueError("Model request incomplete. Check the launcher journal for " + request["request_id"])
+    row = json.loads(result.stdout)
+    if (row["status"] not in ("RESULT", "VERIFIED")
+            or row["request_id"] != request["request_id"] or row["deployment"] != deployment
+            or row["requested_model"] != model or row["actual_model"] not in (model, "UNKNOWN")):
+        raise ValueError("Mismatched or unavailable model response")
+    return row

@@ -32,6 +32,7 @@ The OpenCV entry checks whether the selected interpreter provides the functions 
 | `intake`, `dxf` | The corresponding installed helper and its Python dependencies. |
 | `parts` | CAD Models data directory and its local `search_cli`. |
 | `guided` | Selected tool or skill path and the dependencies of the named operation. |
+| `cad-review` | Select `kind: cad-review`, the absolute `python` path and the installed CAD engineering `scripts` directory. Omit `methods` to probe all review operations. NumPy supplies image and section operations, IfcOpenShell reads IFC and CadQuery fits prismatic joints. |
 
 Setup and refresh check dependencies without running modeling jobs or sending requests to a server. Report which methods became available or unavailable and name missing dependencies. Keep the selected resources in the local catalogue.
 

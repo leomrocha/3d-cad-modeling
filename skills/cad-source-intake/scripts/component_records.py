@@ -5,6 +5,7 @@ Data/output paths belong to the caller's component project. This module never
 imports a CAD client, connects to a session or chooses a missing geometry value.
 """
 import argparse
+from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
@@ -181,6 +182,172 @@ def append_occurrence(path, occurrence):
         stream.flush()
         os.fsync(stream.fileno())
     return occurrence['occurrence_id']
+
+
+def _tolerance_result(spec, receipt):
+    """Bind the existing assessor's decision to its scalar or selected rule evidence.
+
+    Validate inputs and scope only. The assessor owns signed fit and interval
+    decisions. The feature digest covers the applicable rule configuration.
+    """
+    def text(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    def decimal(value):
+        if text(value):
+            try:
+                n = Decimal(value)
+                if n.is_finite():
+                    return n
+            except InvalidOperation:
+                pass
+        return None
+
+    def interval(bounds):
+        if not isinstance(bounds, dict) or not bounds or bounds.keys() - {'lower', 'upper'}:
+            return False
+        for end in bounds.values():
+            if (not isinstance(end, dict) or decimal(end.get('value')) is None or
+                    type(end.get('inclusive')) is not bool):
+                return False
+        if len(bounds) == 2:
+            lo, hi = bounds['lower'], bounds['upper']
+            a, b = decimal(lo['value']), decimal(hi['value'])
+            return a < b or (a == b and lo['inclusive'] and hi['inclusive'])
+        return True
+
+    record = spec['tolerance_record']
+    if not isinstance(record, dict) or not isinstance(receipt, dict) or receipt.get('record') != record:
+        return 'OPEN'
+    assessment = receipt.get('assessment')
+    if 'comparison' in receipt:
+        if 'assessment' in receipt:
+            return 'OPEN'
+        status = receipt['comparison']
+    elif isinstance(assessment, dict) and assessment.get('resolved') is True:
+        status = assessment.get('status')
+    else:
+        return 'OPEN'
+    if status not in ('WITHIN', 'OUTSIDE'):
+        return 'OPEN'
+    req = record.get('requirement', {})
+    if not isinstance(req, dict):
+        return 'OPEN'
+    if assessment is None or assessment.get('basis') == 'record.requirement':
+        obs = record.get('observation')
+        if (req.get('state') != 'SPECIFIED' or not text(req.get('source')) or
+                not interval(req.get('range')) or not isinstance(obs, dict) or
+                not text(obs.get('source')) or decimal(obs.get('value')) is None or
+                not text(record.get('unit')) or obs.get('unit') != record['unit']):
+            return 'OPEN'
+        return status
+
+    # A configured rule can fill an undefined limit. An inline specification
+    # or a provisional requirement takes precedence over external rules.
+    rules = spec.get('tolerance_rules')
+    selection = record.get('selection')
+    measurement = record.get('measurement')
+    if (req.get('state') not in ('UNDEFINED', None) or not isinstance(rules, list) or
+            not isinstance(selection, dict) or not isinstance(measurement, dict) or
+            not all(text(selection.get(k)) for k in ('feature', 'characteristic', 'material',
+                                                      'quality', 'purpose', 'scale', 'unit')) or
+            measurement.get('unit') != selection['unit'] or not text(measurement.get('source')) or
+            assessment.get('selection') != selection or not text(assessment.get('rule_id'))):
+        return 'OPEN'
+    fit = measurement.get('type') == 'mating_fit'
+    if (measurement.get('type') not in ('mating_fit', 'scalar') or
+            fit != (selection['characteristic'] == 'mating_fit')):
+        return 'OPEN'
+    if fit and (not text(measurement.get('axis')) or assessment.get('axis') != measurement['axis'] or
+                decimal(measurement.get('male')) is None):
+        return 'OPEN'
+    size = decimal(measurement.get('opening' if fit else 'size'))
+    if (size is None or size <= 0 or assessment.get('size') != dict(
+            value=str(size), unit=selection['unit'], basis='opening' if fit else 'measurement.size')):
+        return 'OPEN'
+    matches = []
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get('selection'), dict):
+            return 'OPEN'
+        if any(selection.get(k) != v for k, v in rule['selection'].items()):
+            continue
+        scope = rule.get('size_interval')
+        if not interval(scope) or len(scope) != 2:
+            return 'OPEN'
+        lower, upper = scope['lower'], scope['upper']
+        if ((size > decimal(lower['value']) or (lower['inclusive'] and size == decimal(lower['value'])))
+                and (size < decimal(upper['value']) or (upper['inclusive'] and size == decimal(upper['value'])))):
+            matches.append(rule)
+    if len(matches) != 1:
+        return 'OPEN'
+    rule = matches[0]
+    source = rule.get('source')
+    if (rule.get('state') != 'SPECIFIED' or rule.get('id') != assessment['rule_id'] or
+            rule['selection'] != selection or not isinstance(source, dict) or
+            not all(text(source.get(k)) for k in ('id', 'title', 'revision', 'locator')) or
+            assessment.get('source') != source or not interval(rule.get('range')) or
+            assessment.get('range') != rule['range']):
+        return 'OPEN'
+    return status
+
+
+def purpose_review(*, occurrence, domain, placement, representation, requirements,
+                   revisions, checks):
+    """Assess only the feature inventory declared by this occurrence's discipline.
+
+    A per-check input digest binds the feature, purpose, source, pose and every
+    geometry dependency. First call with empty checks to obtain the pending pins.
+    """
+    def named(value):
+        if not isinstance(value, str) or not value.strip():
+            raise RecordError('Expected a nonempty identifier')
+        return value
+
+    if not placement or not requirements:
+        raise RecordError('Supply placement and feature inventory')
+    if representation not in ('envelope', 'partial', 'detailed'):
+        raise RecordError('Unknown representation')
+    result = dict(occurrence=named(occurrence), domain=named(domain), placement=placement,
+                  representation=representation, purposes={})
+    for purpose, required in requirements.items():
+        if purpose not in ('spatial', 'exact') or not isinstance(required, dict) or not required:
+            raise RecordError('Supply a spatial or exact feature inventory')
+        rows = {}
+        for feature, spec in required.items():
+            dependencies = spec['dependencies']
+            if not isinstance(dependencies, list) or not dependencies:
+                raise RecordError('Supply geometry and interface dependencies')
+            pins = {named(k): revisions.get(k) for k in dependencies}
+            contract = [occurrence, domain, placement, purpose, named(feature), spec, pins]
+            digest = hashlib.sha256(json.dumps(contract, sort_keys=True, allow_nan=False).encode()).hexdigest()
+            check = checks.get(purpose, {}).get(feature, {})
+            row = dict(input_sha256=digest, revisions=pins, state='OPEN')
+            if purpose == 'exact' and representation != 'detailed':
+                row['reason'] = 'incomplete representation'
+            elif not spec.get('source') or not all(pins.values()):
+                row['reason'] = 'missing source or dependency'
+            elif check.get('input_sha256') != digest or not check.get('evidence'):
+                row['reason'] = 'missing or stale check'
+            elif spec.get('tolerance_record') is not None:
+                # Consume the feature-tolerances assessor output verbatim. Its
+                # exit code alone says nothing about the measured interval.
+                receipt = check.get('assessor', {})
+                comparison = _tolerance_result(spec, receipt)
+                row.update(comparison=comparison,
+                           state={'WITHIN': 'PASS', 'OUTSIDE': 'FAIL'}.get(comparison, 'OPEN'))
+                if comparison == 'WITHIN':
+                    row['geometry_action'] = 'RETAIN'
+                elif comparison == 'OPEN':
+                    row['reason'] = 'open assessment or missing or mismatched tolerance evidence'
+            else:
+                row['state'] = check.get('result') if check.get('result') in ('PASS', 'FAIL') else 'OPEN'
+            if check:
+                row['check'] = check
+            rows[feature] = row
+        states = {row['state'] for row in rows.values()}
+        state = 'FAIL' if 'FAIL' in states else ('OPEN' if 'OPEN' in states else 'PASS')
+        result['purposes'][purpose] = dict(state=state, features=rows)
+    return result
 
 
 def main(argv=None):

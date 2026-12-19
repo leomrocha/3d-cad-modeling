@@ -12,7 +12,7 @@
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
-      "sha256": "7765ce56d42f233fbfe79e3d820faabc9923e482f444474bc6d2e0b88f1529ae"
+      "sha256": "ea60b51bbfda0aa98fb12c4909326a1ce9c04ec97a8bfe2c4e2f79c2d12ae926"
     },
     "scripts/batch_dxf_frames.py": {
       "source": "scripts/batch_dxf_frames.py",
@@ -40,7 +40,7 @@
     },
     "scripts/operation_catalogue.py": {
       "source": "scripts/operation_catalogue.py",
-      "sha256": "9ffafc4b43911dabe79b9c60fc53e3de76638d4307feb4b5cd59049952d425e9"
+      "sha256": "b34ab3fc5d59018b63ca8a2dc3850742d3c8b281790fdf60ae15cacf41e9e948"
     },
     "scripts/repair_blend.py": {
       "source": "scripts/repair_blend.py",

@@ -1,0 +1,19 @@
+{
+  "operation": "projection",
+  "inputs": {
+    "source": "synthetic sheet A, view 1",
+    "model": "fixture revision 1",
+    "unit": "mm",
+    "pixel_origin": [100, 50],
+    "direction": [0, 0, 1],
+    "distance": null,
+    "controls": {
+      "base": [[0, 0, 0], [100, 50]],
+      "right": [[10, 0, 0], [120, 50]],
+      "upper": [[0, 10, 0], [100, 30]]
+    },
+    "withheld": {"corner": [[10, 10, 0], [120, 30]]},
+    "features": {"rim": [[2, 2, 6], [104, 49]], "edge": [[9, 9, 6], [118, 32]]},
+    "occluders": {"post": {"points": [[0, 0, 1], [6, 0, 1], [0, 6, 1]], "faces": [[0, 1, 2]]}}
+  }
+}

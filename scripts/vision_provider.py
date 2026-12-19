@@ -15,7 +15,7 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from local_model_runtime import inference_endpoint, offline_model_libraries
+from local_model_runtime import dispatch_model, inference_endpoint, offline_model_libraries
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
@@ -282,6 +282,7 @@ def run(source, config, output, saved=None, timeout=120):
     if config.get('local_checkpoint') and Path(config['local_checkpoint']).is_file():
         with Path(config['local_checkpoint']).open('rb') as stream:
             fingerprint.update(hashlib.file_digest(stream, "sha256").digest())
+    attempt = None
     if saved:
         if config.get("source_sha256") != source_hash:
             raise ValueError(
@@ -315,17 +316,6 @@ def run(source, config, output, saved=None, timeout=120):
     else:
         if config.get("source_sha256", source_hash) != source_hash:
             raise ValueError("The configured image revision has changed")
-        parsed = inference_endpoint(config["url"])
-        url = urlunsplit(parsed)
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if "auth" in config:
-            auth = config["auth"]
-            headers[auth["header"]] = auth.get("prefix", "") + os.environ[auth["env"]]
-        query_secrets = config.get("query_from_env", {})
-        if query_secrets:
-            extra = urlencode({k: os.environ[env] for k, env in query_secrets.items()})
-            query = parsed.query + "&" + extra if parsed.query else extra
-            url = urlunsplit(parsed._replace(query=query))
         b64 = base64.b64encode(raw).decode("ascii")
         payload = fill_payload(
             config["payload"],
@@ -336,22 +326,62 @@ def run(source, config, output, saved=None, timeout=120):
                 "$prompt": config.get("prompt", ""),
             },
         )
-        request = Request(
-            url, data=json.dumps(payload).encode(), headers=headers, method="POST"
+        # YOLO and image-only instance detection have no language prompt.
+        conventional = (
+            config["format"] in ("yolo", "instances") and "deployment" not in config
+            and "prompt" not in config and isinstance(payload, dict)
+            and set(payload) <= {"model", "image", "image_url", "images", "threshold", "confidence", "iou"}
+            and payload.get("model", config["model"]) == config["model"]
+            and all(type(payload[k]) in (int, float) for k in ("threshold", "confidence", "iou") if k in payload)
+            and any(k in payload for k in ("image", "image_url", "images"))
+            and all(payload[k] in (b64, f"data:{mime};base64,{b64}", [b64], [f"data:{mime};base64,{b64}"])
+                    for k in ("image", "image_url", "images") if k in payload)
         )
-        output.mkdir(parents=True, exist_ok=False)
-        start = time.monotonic()
-        try:
-            with build_opener(_NoRedirect).open(request, timeout=timeout) as connection:
-                original = connection.read(64 * 1024 * 1024 + 1)
-        except HTTPError as error:
-            raise ValueError(f"Vision endpoint returned HTTP {error.code}") from None
+        if not conventional:
+            if "auth" in config or "query_from_env" in config:
+                raise ValueError("Configure authentication on the registered service")
+            output.mkdir(parents=True, exist_ok=False)
+            start = time.monotonic()
+            attempt = dispatch_model("vision", config.get("deployment"), config["url"],
+                                     config["model"], payload, "image",
+                                     "Interpret the selected image and localization request",
+                                     "JSON observations in the declared image frame")
+            (output / "attempt.json").write_text(json.dumps(
+                {k: v for k, v in attempt.items() if k != "result"}) + "\n")
+            original = json.dumps(attempt["result"], allow_nan=False).encode()
+        else:
+            parsed = inference_endpoint(config["url"])
+            url = urlunsplit(parsed)
+            headers = {"Content-Type": "application/json", "Accept": "application/json"}
+            if "auth" in config:
+                auth = config["auth"]
+                headers[auth["header"]] = auth.get("prefix", "") + os.environ[auth["env"]]
+            query_secrets = config.get("query_from_env", {})
+            if query_secrets:
+                extra = urlencode({k: os.environ[env] for k, env in query_secrets.items()})
+                query = parsed.query + "&" + extra if parsed.query else extra
+                url = urlunsplit(parsed._replace(query=query))
+            request = Request(
+                url, data=json.dumps(payload).encode(), headers=headers, method="POST"
+            )
+            output.mkdir(parents=True, exist_ok=False)
+            start = time.monotonic()
+            try:
+                with build_opener(_NoRedirect).open(request, timeout=timeout) as connection:
+                    original = connection.read(64 * 1024 * 1024 + 1)
+            except HTTPError as error:
+                raise ValueError(f"Vision endpoint returned HTTP {error.code}") from None
         if len(original) > 64 * 1024 * 1024:
             raise ValueError("JSON response exceeds 64 MiB")
         elapsed = time.monotonic() - start
     (output / "response.json").write_bytes(original)
     try:
-        receipt = decode(json.loads(original), config, source_hash, source_size)
+        decoder = config
+        if attempt:
+            decoder = dict(config, model=attempt["actual_model"])
+        elif saved and saved.name == "response.json" and prior.exists():
+            decoder = dict(config, model=previous.get("provider", "UNKNOWN"))
+        receipt = decode(json.loads(original), decoder, source_hash, source_size)
         normalized, overlay = normalize(raw, receipt)
     except (ValueError, KeyError, TypeError, IndexError) as error:
         (output / "failure.json").write_text(
@@ -369,6 +399,10 @@ def run(source, config, output, saved=None, timeout=120):
     receipt["response_sha256"] = hashlib.sha256(original).hexdigest()
     receipt["request_seconds"] = elapsed
     receipt["mode"] = "response file" if saved else "HTTP POST"
+    if attempt:
+        receipt["mode"] = "model dispatcher"
+        receipt["attempt_id"] = attempt["attempt_id"]
+        receipt["requested_model"] = config["model"]
     if not saved and "local_checkpoint" in config:
         receipt["mode"] = "local YOLO"
     receipt["format"] = config["format"]

@@ -14,6 +14,19 @@ import tempfile
 
 ACTIONS = {'create', 'modify', 'replace', 'place'}
 VERSION = 2
+CAD_REVIEWS = {
+    'projection': ('registered view', 'feature pixel residuals', ['numpy']),
+    'dimensions': ('drawing spans', 'dependent dimension changes', []),
+    'section': ('occurrence meshes', 'inclined section loops', ['numpy']),
+    'ifc-section': ('IFC occurrence IDs', 'inclined section loops', ['numpy', 'ifcopenshell.geom']),
+    'pairs': ('static IFC reports', 'pair changes', []),
+    'sequence': ('task graph and envelopes', 'assembly access evidence', []),
+    'purpose': ('feature inventory', 'model purpose coverage', []),
+    'cuts': ('prismatic cutters', 'residual sections', ['cadquery']),
+    'fit': ('prismatic members', 'fitted end measurements', ['cadquery']),
+    'step-comparison': ('two STEP revisions', 'reopened feature measurements',
+                        ['cadquery', 'batch_creation', 'batch_modification']),
+}
 HERE = Path(__file__).resolve().parent
 OPENCV = {
     "contours": ("binary image", "contours"),
@@ -84,6 +97,7 @@ def require_path(value, *, file=False):
 def qualify(resource, method):
     kind = method["probe"]
     helpers = {
+        "cad-review": "cad_review.py",
         "vision": "vision_provider.py",
         "sam": "sam_mask.py",
         "sam2": "vision_provider_sam2.py",
@@ -104,6 +118,13 @@ def qualify(resource, method):
     if kind in outputs and method["output"] != outputs[kind]:
         raise ValueError(f"{kind} produces {outputs[kind]}")
     modules = list(method.get("modules", []))
+    if kind == 'cad-review':
+        if method['name'] not in CAD_REVIEWS:
+            raise ValueError('Unknown CAD review method')
+        source, target, required = CAD_REVIEWS[method['name']]
+        if (method['input'], method['output']) != (source, target):
+            raise ValueError('Incorrect CAD review input or output')
+        modules.extend(required)
     for dependency in method.get("paths", []):
         require_path(dependency)
     if kind == "guided":
@@ -172,6 +193,8 @@ def qualify(resource, method):
             prefix = "Sam2" if kind == "sam2" else "Sam"
             code += f"; from transformers import {prefix}Model, {prefix}Processor"
         command = [python, "-B", "-c", code, directory, *modules]
+        if kind == 'cad-review':
+            command[3] += f"; sys.modules['cad_review'].OPERATIONS[{method['name']!r}]"
     env = dict(
         os.environ,
         YOLO_OFFLINE="true",
@@ -193,6 +216,9 @@ def qualify(resource, method):
 
 
 def methods(resource):
+    if resource.get('kind') == 'cad-review' and 'methods' not in resource:
+        return [dict(name=name, probe='cad-review', input=source, output=target)
+                for name, (source, target, _) in CAD_REVIEWS.items()]
     if resource.get("kind") == "opencv":
         return [
             dict(name=name, probe=name, input=src, output=dst)
@@ -356,6 +382,14 @@ def qualification_inputs(resource, method):
     payload = json.dumps([config, method], sort_keys=True, allow_nan=False).encode()
     inputs = {'definition': hashlib.sha256(payload).hexdigest(),
               'probe': file_digest(__file__)}
+    if method.get('probe') == 'cad-review':
+        scripts = Path(resource.get('scripts', HERE))
+        for module in ('cad_review', 'assembly_review', 'component_records', 'drawing_review',
+                       'batch_creation', 'batch_modification',
+                       'joint_review', 'service_clearance', 'mesh_sections', 'sculta_ifc_recipe',
+                       'part_index', 'job_paths', 'feature_checks'):
+            path = scripts / (module + '.py')
+            inputs[module] = file_digest(path) if path.is_file() else 'missing'
     for index, value in enumerate([resource.get('location'), resource.get('python'),
                                     method.get('config'), method.get('readback_file'),
                                     method.get('sample_request'), *method.get('paths', [])]):

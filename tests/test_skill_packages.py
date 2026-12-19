@@ -158,6 +158,19 @@ print(json.dumps({'result': 'PASS'}))
                     self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
                 self.results['skills'][name]['command_help_entries'] = entries
 
+    def test_installed_projection_reuses_request(self):
+        script = self.installed['cad-ocs-engineering'] / 'scripts/cad_review.py'
+        fixture = ROOT / 'tests/fixtures/cad_review_projection.json'
+        outputs = []
+        for _ in range(2):
+            run = subprocess.run([str(self.python), '-E', '-s', '-B', str(script), str(fixture)],
+                                 cwd=self.base, env=self.env, text=True, capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            outputs.append(json.loads(run.stdout))
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[0]['request_sha256'], hashlib.sha256(fixture.read_bytes()).hexdigest())
+        self.assertEqual(outputs[0]['result']['features']['rim']['occluded_by'], ['post'])
+
     def test_native_group_reads_and_renders_in_isolation(self):
         result = self.run_python('cad-ocs-engineering', """import io, json
 from ezdxf.acis.sab import parse_sab, SabDataLoader

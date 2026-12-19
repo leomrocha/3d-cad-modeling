@@ -3,12 +3,10 @@
 import argparse
 import base64
 import hashlib
-import http.client
 import json
 import math
-import os
 from pathlib import Path
-from local_model_runtime import inference_endpoint
+from local_model_runtime import dispatch_model
 
 SYSTEM = """Translate the user's engineering description into geometry. Return a JSON array of extrusion operations in order. Begin by adding the body, then cut holes. Units are millimetres. Use exactly these keys and formats:
 rectangle: {"op":"add","shape":"rectangle","center":[x,y,z],"width":number,"height":number,"depth":number}
@@ -18,30 +16,6 @@ Each op may be add, cut or intersect. Each profile is centered at the specified 
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
-
-
-def chat(endpoint, request, key, timeout):
-    url = inference_endpoint(endpoint)
-    if url.query:
-        raise ValueError("Supply a chat-completions URL without a query")
-    cls = (
-        http.client.HTTPSConnection
-        if url.scheme == "https"
-        else http.client.HTTPConnection
-    )
-    conn = cls(url.hostname, url.port, timeout=timeout)
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
-    try:
-        conn.request("POST", url.path or "/", json.dumps(request).encode(), headers)
-        response = conn.getresponse()
-        raw = response.read(8 * 1024 * 1024 + 1)
-        if len(raw) > 8 * 1024 * 1024:
-            raise ValueError("Response exceeds 8 MiB")
-        return response.status, raw
-    finally:
-        conn.close()
 
 
 def expand(content, model, sources):
@@ -103,7 +77,6 @@ def expand(content, model, sources):
 
 
 def run(args):
-    key = os.environ[args.key_env] if args.key_env else None
     prompt = args.prompt.read_bytes()
     sources = {"prompt": {"sha256": sha(prompt)}}
     text = prompt.decode().strip()
@@ -143,20 +116,23 @@ def run(args):
         )
         + "\n"
     )
-    status, raw = chat(args.endpoint, payload, key, args.timeout)
+    attempt = dispatch_model("cad", args.deployment, args.endpoint, args.model,
+                             payload, "image" if args.image else "text",
+                             "Generate an editable sequence from the selected prompt and views",
+                             "JSON array of extrusion operations")
+    (args.output / "attempt.json").write_text(json.dumps(
+        {k: v for k, v in attempt.items() if k != "result"}) + "\n")
+    raw = json.dumps(attempt["result"], allow_nan=False).encode()
     (args.output / "response.json").write_bytes(raw)
-    if status != 200:
-        raise ValueError(f"Provider returned HTTP {status}; response retained")
-    envelope = json.loads(raw)
-    if (
-        not isinstance(envelope, dict)
-        or not isinstance(envelope.get("choices"), list)
-        or not envelope["choices"]
-    ):
-        raise ValueError("No chat completion was returned")
-    model = envelope.get("model") or args.model
+    if len(raw) > 8 * 1024 * 1024:
+        raise ValueError("Response exceeds 8 MiB")
+    content = attempt["result"]
+    if isinstance(content, dict):
+        content = content["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        content = json.dumps(content)
     sources["response"] = {"sha256": sha(raw)}
-    sequence = expand(envelope["choices"][0]["message"]["content"], model, sources)
+    sequence = expand(content, attempt["actual_model"], sources)
     (args.output / "sequence.json").write_text(
         json.dumps(sequence, indent=2, allow_nan=False) + "\n"
     )
@@ -169,11 +145,8 @@ if __name__ == "__main__":
     p.add_argument("prompt", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--image", action="append", type=Path, default=[])
-    p.add_argument(
-        "--key-env", help="Read a bearer token from this environment variable"
-    )
-    p.add_argument("--timeout", type=float, default=180)
+    p.add_argument("--deployment", required=True, help="Registered deployment ID")
     try:
         run(p.parse_args())
-    except (OSError, KeyError, ValueError, TypeError, http.client.HTTPException) as exc:
+    except (OSError, KeyError, ValueError, TypeError, IndexError) as exc:
         p.exit(2, str(exc) + "\n")

@@ -1,5 +1,7 @@
 # Project skill catalogue
 
+[Drawing, fit and assembly review](cad-ocs-engineering/references/cad-review.md) covers projection, section comparison, joint fitting, temporary aids, tool access and model purpose.
+
 ## Skills supplied by this repository
 
 1. [cad-ocs-engineering](cad-ocs-engineering/SKILL.md) — OCS modeling contracts, guarded session control, component iteration, geometry checks, saved results and computational handoffs.

@@ -14,6 +14,17 @@ import operation_catalogue as catalogue
 
 
 class CatalogueCLI(unittest.TestCase):
+    def test_cad_review_registration(self):
+        resource = dict(id='reader', kind='cad-review', python=sys.executable)
+        resource['methods'] = [m for m in catalogue.methods(resource) if m['name'] == 'projection']
+        self.assertEqual(len(resource['methods']), 1)
+        catalogue.refresh(self.path, [resource])
+        row, = catalogue.load(self.path)['operations']
+        self.assertTrue(row['usable'], row)
+        resource['methods'][0]['output'] = 'physical acceptance'
+        catalogue.refresh(self.path, [resource])
+        self.assertFalse(catalogue.load(self.path)['operations'][0]['usable'])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

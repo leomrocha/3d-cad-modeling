@@ -1,5 +1,9 @@
 # Tools
 
+## Drawing and assembly comparison
+
+[CAD review](../scripts/cad_review.py) selects a read-only procedure from a JSON request. [Drawing review](../scripts/drawing_review.py) measures sections, visual occlusion and independent residuals. [Assembly review](../scripts/assembly_review.py) compares contact reports and checks causal task order, temporary aids and tool paths. [Joint review](../scripts/joint_review.py) cuts prismatic receivers and measures bearing faces. Use [the procedure and input contracts](../skills/cad-ocs-engineering/references/cad-review.md).
+
 ## Reusable native construction and recovery
 
 [Sculta IFC job runner](../scripts/sculta_ifc_job.py) renders numeric Sculta-Pipe templates or exports existing scripts with local assets. It publishes the IFC after independent body readback and records input and output hashes.
@@ -251,7 +255,7 @@ For a fixed-axis rotation sampled at increasing angles, `sampled_rotation_cleara
 - [Call and interpret deployed image providers](../scripts/vision_provider.py)
 - [Run local SAM 2 with point or box corrections](../scripts/vision_provider_sam2.py)
 - [Request an editable feature sequence from a selected model](../scripts/learned_cad_provider.py)
-- [local_model_runtime.py](../scripts/local_model_runtime.py) applies offline model-library settings and validates user-supplied HTTP(S) inference addresses.
+- [local_model_runtime.py](../scripts/local_model_runtime.py) applies offline model-library settings, validates inference addresses and sends language requests to the configured operation launcher.
 - [Build and verify source-bound feature sequences](../scripts/learned_cad_sequence.py)
 - [Read native constraint conflicts and solve a corrected sketch](../scripts/learned_cad_solver.py)
 - [Invoke a supplied Text2CAD runtime and decode its operations](../scripts/learned_cad_text2cad.py)

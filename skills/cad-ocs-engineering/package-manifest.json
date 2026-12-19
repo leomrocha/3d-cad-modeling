@@ -12,7 +12,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "19edb0555519084557e1e04756cbc22715d665ab78c70ac4a8de63c067ffbab3"
+      "sha256": "b2143269583061c7d0a03816c304e607027a242df9ede4c52e33faf57c081bcd"
     },
     "agents/openai.yaml": {
       "source": "agents/openai.yaml",
@@ -93,6 +93,10 @@
     "references/batch-replacement.md": {
       "source": "references/batch-replacement.md",
       "sha256": "92ed92cf97220fb4e236b2df1b1b4c45cdb38d634d8d37a6918ebf6225618cb2"
+    },
+    "references/cad-review.md": {
+      "source": "references/cad-review.md",
+      "sha256": "bb95d4ed8af83dbee89f53a14921614d7b9a0f7e4e98f2d89deaea0c5a0bc175"
     },
     "references/calibrated-trace.md": {
       "source": "references/calibrated-trace.md",
@@ -196,11 +200,11 @@
     },
     "references/modeling-input-operations.md": {
       "source": "references/modeling-input-operations.md",
-      "sha256": "8fc21413a030d13d11b163932cb027c8fc22342cf0784f85d40943346e519a08"
+      "sha256": "576e8d52d562bcee5907ea5d6e95240b62503107fd2e3bcb9b151188cbb7c4ce"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
-      "sha256": "7765ce56d42f233fbfe79e3d820faabc9923e482f444474bc6d2e0b88f1529ae"
+      "sha256": "ea60b51bbfda0aa98fb12c4909326a1ce9c04ec97a8bfe2c4e2f79c2d12ae926"
     },
     "references/non-geometric-requirements.md": {
       "source": "references/non-geometric-requirements.md",
@@ -334,6 +338,10 @@
       "source": "scripts/assembly_repair.py",
       "sha256": "4fd3cad5cb0c809900f20fef9ad4e3d3a9af2b167c488825283354b92b8a5727"
     },
+    "scripts/assembly_review.py": {
+      "source": "scripts/assembly_review.py",
+      "sha256": "ed166265de725cb230401b52965e36800e44194ace093e2064e25ce6bdad5af0"
+    },
     "scripts/assembly_units.py": {
       "source": "scripts/assembly_units.py",
       "sha256": "496b58430b994d72ade03bf5577d65ebf77234a5b356100ecc15745c00fb3081"
@@ -406,6 +414,10 @@
       "source": "scripts/bearing_variant.py",
       "sha256": "8d9983d393417bcd8cad0475248e835ec29f689d5ae814542413ecf6625ba045"
     },
+    "scripts/cad_review.py": {
+      "source": "scripts/cad_review.py",
+      "sha256": "aedf72293eb7b4e856923bb9fd34852c4231b3f7e77ec53a104a4a0e23b77df3"
+    },
     "scripts/cadtools/__init__.py": {
       "source": "scripts/cadtools/__init__.py",
       "sha256": "3b3d2bdc01158b2647f603599d53cd7493ee6f4bd3c7d79eaa20160dba925b3d"
@@ -456,7 +468,7 @@
     },
     "scripts/component_records.py": {
       "source": "scripts/component_records.py",
-      "sha256": "341b3d314ce39037026eefb80fe46e8038f86185607b014f5acb18109796674f"
+      "sha256": "2b06f6fcd5213572b91856c6043744f3974e0a05619310c78a3c5149dbe3c5a0"
     },
     "scripts/conical_washer_profile.py": {
       "source": "scripts/conical_washer_profile.py",
@@ -469,6 +481,10 @@
     "scripts/correction_sequence.py": {
       "source": "scripts/correction_sequence.py",
       "sha256": "f85715db9c73641fd80e6faa8504d22a0a9e21e2ba0d3d1ddb429715fa56d24a"
+    },
+    "scripts/drawing_review.py": {
+      "source": "scripts/drawing_review.py",
+      "sha256": "29789831734cb7c5e20e7bcbea85e30758700ed0532c3e4c2a5fc3db27585f9e"
     },
     "scripts/driver_checks.py": {
       "source": "scripts/driver_checks.py",
@@ -538,13 +554,17 @@
       "source": "scripts/job_paths.py",
       "sha256": "cc3642c1b7d915101abcbacdcbf35ae03b2a4a9337c02c9f9be47a031916dd2c"
     },
+    "scripts/joint_review.py": {
+      "source": "scripts/joint_review.py",
+      "sha256": "c76624355b46025010b226130bdf5cc98a5a9455a87ce4025aa39194899c1698"
+    },
     "scripts/layer_isolation.py": {
       "source": "scripts/layer_isolation.py",
       "sha256": "da9e987ee7b6a689f0cd1215b0f19e4ce6300b97b0b3752e0fe5ddaf8e376cc7"
     },
     "scripts/learned_cad_provider.py": {
       "source": "scripts/learned_cad_provider.py",
-      "sha256": "3cc0b89cf2d647448ec3276def52a1dc6ce0085c0b9cebc41a6f0dac46b3e1a1"
+      "sha256": "effe8e4fa7cd55758eee3234cac223ccecf1f3f3acdaac6826c0c82d615f5b07"
     },
     "scripts/learned_cad_sequence.py": {
       "source": "scripts/learned_cad_sequence.py",
@@ -560,7 +580,7 @@
     },
     "scripts/local_model_runtime.py": {
       "source": "scripts/local_model_runtime.py",
-      "sha256": "cefa25e168b86bf6f5fbfaf8358ddf5ef7b0fcba991eae62202c6093f3d681c7"
+      "sha256": "17196eb8ff273a7859b495ae4714fba0ad164e724d7b69f770c5569c8af1151d"
     },
     "scripts/mesh_checks.py": {
       "source": "scripts/mesh_checks.py",
@@ -632,7 +652,7 @@
     },
     "scripts/operation_catalogue.py": {
       "source": "scripts/operation_catalogue.py",
-      "sha256": "9ffafc4b43911dabe79b9c60fc53e3de76638d4307feb4b5cd59049952d425e9"
+      "sha256": "b34ab3fc5d59018b63ca8a2dc3850742d3c8b281790fdf60ae15cacf41e9e948"
     },
     "scripts/orthographic_checks.py": {
       "source": "scripts/orthographic_checks.py",
@@ -816,7 +836,7 @@
     },
     "scripts/vision_provider.py": {
       "source": "scripts/vision_provider.py",
-      "sha256": "17af5cf8b2ee6134f08550b26fe5854229144a24a35b42f04f339886b267fba7"
+      "sha256": "bb62b18aa229ff3a430213ee0c49eeb64dc68ecf4ea954b1bc70ba61e39e9e10"
     },
     "scripts/vision_provider_sam2.py": {
       "source": "scripts/vision_provider_sam2.py",

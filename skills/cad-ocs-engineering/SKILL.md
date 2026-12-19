@@ -44,6 +44,10 @@ For ruler photographs or parts dimensioned across several views, follow the [pho
 
 Inspect actual matching models and all manifest, work-record, input-sheet and CAD-index references, including NOT_STARTED entries. Mark matching completed components DONE with their readable names, actual model paths and recorded checks. Reuse that geometry and those checks, then select an unfinished item. Construction starts only after reconciliation establishes that the required matching model is absent. Follow [model inventory](references/existing-model-start-check.md).
 
+### Compare models, drawings and assembly operations
+
+Use the [CAD review procedure](references/cad-review.md) before repeating manual projection, section, access, contact or feature checks. Select the model purpose and domain. Read the applicable feature tolerance record and existing assessor output. Preserve in-range dimensions. Separate drawing uncertainty and numerical precision from physical requirements.
+
 ### Deliver a batch using local methods
 
 Use the [batch delivery procedure](references/batch-delivery.md) to select qualified placement, creation, modification and replacement methods, recover an interrupted move and measure the reopened row.
