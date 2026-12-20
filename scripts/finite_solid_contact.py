@@ -237,3 +237,48 @@ def axial_bore_clearance(moving, fixed, *, axis_xy, travel_z, moving_radius,
     except (_Unresolved, RuntimeError, Standard_Failure) as error:
         evidence['reason'] = str(error)
     return evidence
+
+
+def translated_solid_clearance(moving, fixed, *, displacement, fractions, required_gap,
+                               uncertainty, controls, moving_offset=(0, 0, 0), fixed_offset=(0, 0, 0)):
+    """Use finite-solid witnesses and a Lipschitz bound between sampled poses."""
+    from cadquery import Matrix, Shape
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    delta = vector(displacement)
+    offsets = vector(moving_offset), vector(fixed_offset)
+    if min(finite(required_gap), finite(uncertainty)) < 0:
+        raise ValueError('Gap and uncertainty must be nonnegative')
+    if (len(fractions) < 2 or fractions[0] != 0 or fractions[-1] != 1
+            or any(finite(b) <= finite(a) for a,b in zip(fractions, fractions[1:]))):
+        raise ValueError('Tool path fractions must strictly increase from 0 to 1')
+
+    def at(shape, offset):
+        transform = gp_Trsf()
+        transform.SetTranslation(gp_Vec(*offset))
+        return Shape.cast(shape).transformShape(Matrix(transform)).wrapped
+
+    fixed = at(fixed, offsets[1])
+    samples = []
+    error = uncertainty + controls['contact_tolerance']
+    for fraction in fractions:
+        offset = [x + fraction * d for x, d in zip(offsets[0], delta)]
+        # Witness coordinates in controls apply to a static pair only.
+        if controls.get('points') and any(delta):
+            raise ValueError('Moving pairs require pose-specific interior witnesses')
+        sample = finite_solid_contact(at(moving, offset), fixed, **controls)
+        samples.append(dict(fraction=fraction, **sample))
+        distance = sample.get('solid_distance')
+        collision = uncertainty == 0 and sample['state'] == 'POSITIVE_OVERLAP'
+        too_close = (sample['state'] != 'UNKNOWN' and distance is not None
+                     and distance + error < required_gap)
+        if collision or too_close:
+            return dict(result='FAIL', samples=samples, limiting_fraction=[fraction, fraction])
+    if any(row['state'] != 'SEPARATED' for row in samples):
+        return dict(result='OPEN', samples=samples, limiting_fraction=[0, 1])
+    travel = math.nextafter(math.hypot(*delta), math.inf) if any(delta) else 0
+    worst, a, b = min(
+        (min(left['solid_distance'], right['solid_distance']) - error - travel*(b-a)/2, a, b)
+        for left, right, a, b in zip(samples, samples[1:], fractions, fractions[1:]))
+    return dict(result='PASS' if worst > required_gap else 'OPEN', samples=samples,
+                lower_gap=worst, limiting_fraction=[a, b])

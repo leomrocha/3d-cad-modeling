@@ -565,3 +565,107 @@ class Assembly(unittest.TestCase):
             members['0']['origin_mm'][-1]=2
             separate = cad.receiving_cuts(receiver=host,cutters=members,stations_mm=[3.5])
             self.assertEqual(separate['cuts'][0]['overlap_mm3'],0)
+
+
+
+class PhysicalReviewCases(unittest.TestCase):
+    def geometry(self, low, high, geometry='boxes'):
+        return dict(kind='permanent', boxes=[[low, high]], geometry=geometry,
+                    frame='chute XYZ', revision='fixture-v1', source='synthetic bounded geometry')
+
+    def test_plant_chute_clash_list_and_protruding_bolt(self):
+        chute = self.geometry([0, 0, 0], [3, 1, 1])
+        bolt = self.geometry([2, 0, 0], [4, 1, 1])
+        frame = self.geometry([10, 0, 0], [11, 1, 1])
+        inputs = dict(unit='mm', occurrences=dict(chute=chute, bolt=bolt, frame=frame),
+                      required_gap=0.1, uncertainty=0, coverage='fixture assembly scope')
+        fit = cad.review(dict(operation='fit', inputs=inputs))['result']
+        self.assertEqual((fit['result'], fit['checked_pairs']), ('FAIL', 1))
+        clash = cad.review(dict(operation='clash-list', inputs=inputs))['result']
+        self.assertEqual(clash['checked_pairs'], 3)
+        self.assertEqual(clash['full_order_trials'], 0)
+        self.assertEqual([row['result'] for row in clash['pairs']], ['FAIL', 'PASS', 'PASS'])
+        inputs['occurrences']['bolt'] = dict(bolt, geometry='enclosure')
+        self.assertEqual(cad.review(dict(operation='fit', inputs=inputs))['result']['result'], 'OPEN')
+        inputs['occurrences']['bolt'] = self.geometry([4, 0, 0], [5, 1, 1])
+        self.assertEqual(cad.review(dict(operation='fit', inputs=inputs))['result']['result'], 'PASS')
+
+    def test_relative_translation_free_space_and_unresolved_robot_cable(self):
+        inputs = dict(unit='mm', required_gap=0.25, uncertainty=0.01,
+                      occurrences=dict(robot=self.geometry([0, 0, 0], [1, 1, 1]),
+                                       cable=self.geometry([3, 0, 0], [4, 1, 1])),
+                      motions=[dict(id='track', kind='translation',
+                                    displacements=dict(robot=[4, 0, 0], cable=[4, 0, 0]))],
+                      coverage='fixture translation'
+                      )
+        self.assertEqual(cad.review(dict(operation='motion', inputs=inputs))['result']['result'], 'PASS')
+        inputs['motions'][0]['displacements']['cable'] = [0, 0, 0]
+        self.assertEqual(cad.review(dict(operation='motion', inputs=inputs))['result']['result'], 'FAIL')
+        inputs['motions'][0].update(kind='deformable-cable')
+        verdict = cad.review(dict(operation='motion', inputs=inputs))['result']
+        self.assertEqual(verdict['result'], 'OPEN')
+        self.assertIn('relative bound', verdict['stages'][0]['witnesses'][0]['reason'])
+
+    def test_free_space_requires_supported_geometry(self):
+        body = self.geometry([0, 0, 0], [1, 1, 1], geometry='deformable-cable')
+        zone = self.geometry([-5, -5, -5], [5, 5, 5])
+        inputs = dict(unit='mm', required_gap=0, uncertainty=0.01,
+                      coverage='fixture translation', occurrences=dict(body=body),
+                      motions=[dict(id='track', kind='translation', displacements=dict(body=[1, 0, 0]),
+                                    free_space=dict(body=zone))])
+        self.assertEqual(cad.review(dict(operation='motion', inputs=inputs))['result']['result'], 'OPEN')
+        body['geometry'] = 'enclosure'
+        self.assertEqual(cad.review(dict(operation='motion', inputs=inputs))['result']['result'], 'PASS')
+
+    def test_fit_requires_positive_extent_for_exact_material_boxes(self):
+        block = self.geometry([0, 0, 0], [2, 2, 2])
+        point = self.geometry([1, 1, 1], [1, 1, 1])
+        inputs = dict(unit='mm', occurrences=dict(block=block, point=point),
+                      required_gap=0, uncertainty=0, coverage='fixture scope')
+        result = cad.review(dict(operation='fit', inputs=inputs))['result']
+        self.assertEqual(result['result'], 'OPEN')
+        self.assertIn('positive extent', result['pairs'][0]['reason'])
+
+    def test_step_unit_and_checkpoint_require_current_geometry(self):
+        import cadquery as cq
+
+        with tempfile.TemporaryDirectory() as directory:
+            step = Path(directory) / 'job.step'
+            cq.exporters.export(cq.Solid.makeBox(1, 1, 1), str(step))
+            geometry = self.geometry([0, 0, 0], [1, 1, 1], geometry='step')
+            geometry['step'] = dict(path=str(step), sha256=hashlib.sha256(step.read_bytes()).hexdigest())
+            other = self.geometry([4, 0, 0], [5, 1, 1])
+            inputs = dict(unit='inch', occurrences=dict(part=geometry, other=other),
+                          required_gap=0.1, uncertainty=0, coverage='fixture geometry survey')
+            self.assertEqual(cad.review(dict(operation='fit', inputs=inputs))['result']['result'], 'OPEN')
+            inputs['unit'] = 'mm'
+            self.assertEqual(cad.review(dict(operation='fit', inputs=inputs))['result']['result'], 'PASS')
+            tasks = [dict(id=name, action='work', part='part', after=after, requires_active=[],
+                          requires_absent=[], tools=[], supports=[], constraints_source='fixture survey')
+                     for name, after in [('first', []), ('second', ['first'])]]
+            trial = dict(unit='mm', occurrences={'part': geometry}, initial=['part'], tasks=tasks,
+                         joints={}, order=['first', 'second'], coverage='fixture scope')
+            result = cad.review(dict(operation='check-order', inputs=dict(trial, stop_after='first')))
+            checkpoint = result['result']['checkpoint']
+            step.write_bytes(b'changed source solid')
+            with self.assertRaisesRegex(ValueError, 'stale geometry'):
+                cad.review(dict(operation='check-order', inputs=dict(trial, checkpoint=checkpoint)))
+
+    def test_fixed_axis_requires_full_path_and_readback_error(self):
+        inputs = dict(unit='mm', required_gap=0.1, uncertainty=0.01,
+                      occurrences=dict(arm=self.geometry([0, 0, 0], [1, 1, 1]),
+                                       post=self.geometry([3, 0, 0], [4, 1, 1])),
+                      motions=[dict(id='sweep', kind='fixed-axis-rotation', pair=['arm', 'post'],
+                                    source='fixture samples', fixed_obstacle=True, pivot=[0, 0, 0],
+                                    axis=[0, 0, 1], radius_bound=1, angle_limits_deg=[0, 90],
+                                    sample_error_bound=0.01, samples=[[0, 0.5], [90, 0.5]])],
+                      coverage='fixture rotation')
+        self.assertEqual(cad.review(dict(operation='motion', inputs=inputs))['result']['result'], 'OPEN')
+        inputs['motions'][0]['samples'] = [[0, 0.5], [45, 0], [90, 0.5]]
+        self.assertEqual(cad.review(dict(operation='motion', inputs=inputs))['result']['result'], 'FAIL')
+        inputs['motions'][0]['samples'] = [[0, 1], [45, 1], [90, 1]]
+        self.assertEqual(cad.review(dict(operation='motion', inputs=inputs))['result']['result'], 'PASS')
+
+
+if __name__ == '__main__':
+    unittest.main()

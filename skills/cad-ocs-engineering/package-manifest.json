@@ -336,7 +336,7 @@
     },
     "scripts/assembly_plan.py": {
       "source": "scripts/assembly_plan.py",
-      "sha256": "d63a46bfdcea1715e0f459fe02ef3e077bf4ea187e666b6a5c8be0ec383d861a"
+      "sha256": "e191721a17f99452d8e674556fe44ef9a03026100b273c83d02578c4d6ae3058"
     },
     "scripts/assembly_repair.py": {
       "source": "scripts/assembly_repair.py",
@@ -344,7 +344,7 @@
     },
     "scripts/assembly_review.py": {
       "source": "scripts/assembly_review.py",
-      "sha256": "ed166265de725cb230401b52965e36800e44194ace093e2064e25ce6bdad5af0"
+      "sha256": "9e1c4a84975f77ed1098e3d7d67f0b3878ce28f35aa7eb62213a8c4cd13390e4"
     },
     "scripts/assembly_units.py": {
       "source": "scripts/assembly_units.py",
@@ -420,7 +420,7 @@
     },
     "scripts/cad_review.py": {
       "source": "scripts/cad_review.py",
-      "sha256": "a418ad539716caffb402b43dfbdd503b54ea42336fae692331af3630cb153344"
+      "sha256": "f5be4e09f39e246d3453f737c458c4794d46ea8c860e9835b221b2376b15e80c"
     },
     "scripts/cad_review_contracts.json": {
       "source": "scripts/cad_review_contracts.json",
@@ -524,7 +524,7 @@
     },
     "scripts/finite_solid_contact.py": {
       "source": "scripts/finite_solid_contact.py",
-      "sha256": "6d16f8dbc1461d031467b8ae4c4b1b6234a19ea9b2d97367332ef4b2a62e2f7b"
+      "sha256": "41d3fafe3ac75410ddfd6a4c7aba83aa378f436e3d835a8c4fea6c2b8f30a044"
     },
     "scripts/formed_profiles.py": {
       "source": "scripts/formed_profiles.py",
@@ -764,7 +764,7 @@
     },
     "scripts/service_clearance.py": {
       "source": "scripts/service_clearance.py",
-      "sha256": "1cc606129b31d43f7358b2402bab449a9dbded67e2c445708f432a0bfe84a62e"
+      "sha256": "63cc9508de75390e8f16bd55b9043b9e4ae055ecc9a176f25ef237442498c840"
     },
     "scripts/shape_match.py": {
       "source": "scripts/shape_match.py",

@@ -545,3 +545,36 @@ class EndpointAttribution(unittest.TestCase):
         sources[1], saved[1] = body('right', 1), body('two', 1)
         self.assertEqual(match_world_vertices(sources, saved, length_tolerance=0.01,
                                             require_unique_source=True)['result'], 'PASS')
+
+
+class PhysicalBounds(unittest.TestCase):
+    def test_enclosure_fills_frame_void_but_refined_material_boxes_clear(self):
+        from service_clearance import bounded_translation, swept_box_containment
+
+        moving = [[[-2, 0, 0], [-1, 1, 1]]]
+        frame_outer = [[[0, -2, -2], [1, 3, 3]]]
+        frame_legs = [[[0, -2, -2], [1, -1, 3]], [[0, 2, -2], [1, 3, 3]],
+                      [[0, -1, -2], [1, 2, -1]], [[0, -1, 2], [1, 2, 3]]]
+        kwargs = dict(required_gap=0.25, uncertainty=0.01)
+        self.assertEqual(bounded_translation(moving, frame_outer, [5, 0, 0], **kwargs)['result'], 'OPEN')
+        self.assertEqual(bounded_translation(moving, frame_legs, [5, 0, 0], **kwargs)['result'], 'PASS')
+        free = [[[-3, -1, -1], [5, 2, 2]]]
+        self.assertEqual(swept_box_containment(moving, free, [5, 0, 0], **kwargs)['result'], 'PASS')
+        self.assertEqual(swept_box_containment(moving, free, [9, 0, 0], **kwargs)['result'], 'OPEN')
+
+    def test_bolt_obstructs_between_clear_endpoints_and_uncertainty_keeps_near_case_open(self):
+        from service_clearance import bounded_translation
+
+        moving = [[[-2, 0, 0], [-1, 1, 1]]]
+        bolt = [[[0, 0, 0], [1, 1, 1]]]
+        hit = bounded_translation(moving, bolt, [4, 0, 0], exact=True,
+                                  required_gap=0, uncertainty=0.01)
+        self.assertEqual(hit['result'], 'FAIL')
+        self.assertAlmostEqual(float(Fraction(hit['witnesses'][0]['witness_fraction'])), 0.5)
+        self.assertEqual(bounded_translation(moving, bolt, [4, 0, 0], exact=True,
+                                             required_gap=0, uncertainty=1)['result'], 'OPEN')
+        self.assertEqual(bounded_translation(moving, bolt, [4, 0, 0], exact=True,
+                                             required_gap=0, uncertainty=0.01)['result'], 'FAIL')
+        bypass = [[[-2, 2, 0], [-1, 3, 1]]]
+        self.assertEqual(bounded_translation(bypass, bolt, [4, 0, 0], exact=True,
+                                             required_gap=0, uncertainty=0.01)['result'], 'PASS')

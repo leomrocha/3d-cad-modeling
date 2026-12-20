@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from assembly_review import pair_changes, sequence
+from assembly_review import fit_review, motion_review, pair_changes, search_orders, sequence
 from component_records import purpose_review
 from drawing_review import dimensions, ifc_section, projection, section
 from joint_review import fit_ends, receiving_cuts, step_comparison
@@ -27,14 +27,35 @@ OPERATIONS = {
     'step-comparison': step_comparison,
 }
 ISOLATED_OPERATIONS = frozenset({'projection', 'purpose'})
+PHYSICAL_OPERATIONS = frozenset({'fit', 'clash-list', 'motion', 'check-order', 'find-order'})
+
+
+def review_physical(operation, inputs):
+    """Check the requested physical decision in the project reader."""
+    if operation in ('fit', 'clash-list'):
+        return fit_review(**inputs, clash_list=operation == 'clash-list')
+    if operation == 'motion':
+        return motion_review(**inputs)
+    if operation == 'check-order':
+        if 'order' not in inputs or 'coverage' not in inputs:
+            return dict(result='OPEN', reason='supply an order and coverage evidence', full_order_trials=0)
+        verdict = sequence(**inputs)
+        return dict(verdict, full_order_trials=1)
+    if operation == 'find-order':
+        return search_orders(**inputs)
+    raise ValueError('Unknown physical assembly decision')
+
 
 
 def review(request):
     fields(request, 'CAD request', ['operation', 'inputs'])
     op = request['operation']
+    inputs = request['inputs']
+    if op in PHYSICAL_OPERATIONS and (op != 'fit' or 'occurrences' in inputs):
+        return dict(operation=op, result=review_physical(op, inputs))
     if op not in OPERATIONS:
-        raise ValueError(f'Expected an operation in {sorted(OPERATIONS)}')
-    return dict(operation=op, result=OPERATIONS[op](**request['inputs']))
+        raise ValueError(f'Expected an operation in {sorted(set(OPERATIONS) | PHYSICAL_OPERATIONS)}')
+    return dict(operation=op, result=OPERATIONS[op](**inputs))
 
 
 def export_assembly_purpose(plan, occurrence_path):

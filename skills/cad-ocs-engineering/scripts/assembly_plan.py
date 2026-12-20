@@ -241,6 +241,44 @@ def occurrence_scope(entries, purpose):
     return required
 
 
+def physical_decision(stage, decision, request_directory, occurrences, *, contradiction_reason=None):
+    """Select a read-only CAD review only for an explicitly requested outcome."""
+    from cad_review import PHYSICAL_OPERATIONS
+
+    outcome = decision["outcome"]
+    if outcome not in PHYSICAL_OPERATIONS:
+        raise ValueError("Select fit, clash-list, motion, check-order or find-order")
+    result = dict(operation=outcome, full_order_trials=0)
+    if stage["status"] == "BLOCKED":
+        return dict(result, state="BLOCKED", reason="stage eligibility blocks physical review")
+    if contradiction_reason:
+        return dict(result, state="BLOCKED", reason=contradiction_reason)
+    if stage["purpose"] == "spatial" and outcome in ("check-order", "find-order"):
+        return dict(result, state="OPEN", reason="assembly order requires an interface or exact purpose")
+    if outcome in ("check-order", "find-order"):
+        active = {(path, feature): row["assessment"]["state"]
+                  for path, occurrence in occurrences.items()
+                  for feature, row in occurrence["checks"].items()}
+        requested = decision.get("required_features")
+        relevant = [feature_key(entry) for entry in requested] if requested is not None else sorted(active)
+        open_checks = [dict(occurrence_path=list(path), feature=feature,
+                            state=active.get((path, feature), "MISSING"))
+                       for path, feature in relevant if active.get((path, feature)) != "PASS"]
+        if not relevant or open_checks:
+            return dict(result, state="OPEN", reason="physical order requires verified interface evidence",
+                        unresolved_features=open_checks)
+    inputs = decision.get("inputs")
+    if not isinstance(inputs, dict):
+        return dict(result, state="OPEN", reason="supply the physical review inputs")
+    # STEP evidence paths in an assembly request are relative to its directory.
+    inputs = json.loads(json.dumps(inputs, allow_nan=False))
+    geometry = inputs.get("job", inputs).get("occurrences", {})
+    for row in geometry.values():
+        if isinstance(row.get("step"), dict) and row["step"].get("path"):
+            row["step"]["path"] = str(request_directory / row["step"]["path"])
+    return dict(result, state="ELIGIBLE", request=dict(operation=outcome, inputs=inputs))
+
+
 def plan(request):
     """Recompute the eligible observations from the current revision and check receipts."""
     locator = Path(request).absolute()
@@ -377,11 +415,17 @@ def plan(request):
                 row["stop_reason"] != "requested feature evidence suffices" for row in occurrences.values()
             ) else "requested evidence suffices"
         )
-    return dict(
+    result = dict(
         stage=stage, occurrences=[occurrences[key] for key in sorted(occurrences)],
         next_operation=ordered[0] if ordered else None, stop_reason=stop_reason,
         inventory_work=dict(scans=inventory_batch.scans, audits=len(inventory_batch.audits)),
     )
+    if "physical_decision" in data:
+        result["physical_decision"] = physical_decision(
+            stage, data["physical_decision"], request.parent, occurrences,
+            contradiction_reason=stop_reason if contradiction and stop_on_failure else None,
+        )
+    return result
 
 
 if __name__ == "__main__":

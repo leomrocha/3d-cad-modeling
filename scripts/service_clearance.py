@@ -27,6 +27,13 @@ def _bounds(bounds):
     return low, high
 
 
+def _material_bounds(bounds):
+    low, high = _bounds(bounds)
+    if any(a == b for a, b in zip(low, high)):
+        raise ValueError('Exact material boxes require positive extent on every axis')
+    return low, high
+
+
 def sampled_rotation_clearance(samples, *, radius_bound, gap_error_bound,
                                required_reserve=0):
     """Bound continuous clearance for one body rotating about a fixed axis.
@@ -796,3 +803,73 @@ def sampled_lock_withdrawal(moving, retainer, obstacles, *, direction, stations_
     return dict(result="PASS" if passed and obstruction is not None else "FAIL",
                 moving=moving, retainer=retainer, direction=list(axis),
                 first_sampled_retainer_obstruction_mm=obstruction, samples=rows)
+
+
+def bounded_translation(moving, fixed, displacement, *, required_gap, uncertainty,
+                        exact=False, allow_boundary=False):
+    """Check all moving/fixed box pairs over a fixed-orientation linear path.
+
+    A required gap and its uncertainty use the box coordinate unit. With
+    exact material boxes an interior witness can disprove a candidate.
+    Conservative enclosures alone leave an intersecting path open.
+    """
+    reserve, error = _vector((required_gap, uncertainty), 2)
+    if min(reserve, error) < 0:
+        raise ValueError('Gap and uncertainty must be nonnegative')
+    if not moving or not fixed:
+        raise ValueError('Supply both box groups')
+    if exact:
+        for box in (*moving, *fixed):
+            _material_bounds(box)
+    delta = _vector(displacement, 3)
+    margin = reserve + error
+    candidates = []
+    for i, first in enumerate(moving):
+        for j, second in enumerate(fixed):
+            low, high = _bounds(second)
+            # Round the candidate box outward when converting the exact expansion.
+            expanded = [[math.nextafter(float(v - margin), -math.inf) for v in low],
+                        [math.nextafter(float(v + margin), math.inf) for v in high]] if margin else second
+            window = translation_box_contact(first, expanded, displacement)
+            interval = window['candidate_fraction']
+            if interval is None or (allow_boundary and not margin and window['result'] == 'BOUNDARY_ONLY'):
+                continue
+            record = dict(moving_box=i, fixed_box=j, **window)
+            candidates.append(record)
+            if exact:
+                a, b = map(Fraction, interval)
+                for t in ((a+b)/2, a, b):
+                    first_low, first_high = _bounds(first)
+                    shifted = [tuple(x + t*d for x, d in zip(corner, delta))
+                               for corner in (first_low, first_high)]
+                    gaps = [max(u-v, x-y, Fraction(0))
+                            for u,v,x,y in zip(shifted[0],high,low,shifted[1])]
+                    overlap_margin = min(min(v-u, y-x) for u,v,x,y in
+                                         zip(shifted[0], high, low, shifted[1]))
+                    if (overlap_margin > error or reserve > error and
+                            sum(g*g for g in gaps) < (reserve-error)**2):
+                        return dict(result='FAIL', witnesses=[dict(
+                            record, witness_fraction=str(t), squared_gap=str(sum(g*g for g in gaps)),
+                            overlap_margin=str(overlap_margin))])
+    return dict(result='OPEN' if candidates else 'PASS', witnesses=candidates,
+                checked_fraction=['0', '1'], checked_box_pairs=len(moving) * len(fixed))
+
+
+def swept_box_containment(moving, free, displacement, *, required_gap, uncertainty):
+    """Certify swept conservative boxes inside declared free boxes."""
+    delta = _vector(displacement, 3)
+    gap, error = _vector((required_gap, uncertainty), 2)
+    if min(gap, error) < 0 or not moving or not free:
+        raise ValueError('Supply box groups and nonnegative gap and uncertainty')
+    clearance = gap + error
+    places = [_bounds(box) for box in free]
+    outside = []
+    for index, box in enumerate(moving):
+        a, b = _bounds(box)
+        low = [x + min(d, 0) - clearance for x, d in zip(a, delta)]
+        high = [x + max(d, 0) + clearance for x, d in zip(b, delta)]
+        if not any(all(u <= x <= y <= v for u,x,y,v in zip(lo,low,high,hi))
+                   for lo, hi in places):
+            outside.append(index)
+    return dict(result='OPEN' if outside else 'PASS', unresolved_boxes=outside,
+                candidate_fraction=['0', '1'])

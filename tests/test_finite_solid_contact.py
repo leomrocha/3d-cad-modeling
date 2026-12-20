@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from finite_solid_contact import finite_solid_contact
+from finite_solid_contact import finite_solid_contact, translated_solid_clearance
 
 try:
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
@@ -23,6 +23,20 @@ class SolidContact(unittest.TestCase):
         return finite_solid_contact(first, second, relative_integration_target=1e-6,
                                     distance_deflection=1e-8, classifier_tolerance=1e-8,
                                     contact_tolerance=1e-6, witness_margin=1e-5, points=points)
+
+    def test_solid_translation_rejects_mid_path_collision_and_keeps_sparse_path_open(self):
+        controls = dict(relative_integration_target=1e-6, distance_deflection=1e-8,
+                        classifier_tolerance=1e-8, contact_tolerance=1e-6, witness_margin=1e-5)
+        moving, fixed = self.box(0), self.box(2)
+        options = dict(displacement=[4, 0, 0], required_gap=0.1, uncertainty=0, controls=controls)
+        sparse = translated_solid_clearance(moving, fixed, fractions=[0, 1], **options)
+        self.assertEqual(sparse['result'], 'OPEN')
+        collision = translated_solid_clearance(moving, fixed, fractions=[0, 0.5, 1], **options)
+        self.assertEqual(collision['result'], 'FAIL')
+        self.assertEqual(collision['limiting_fraction'], [0.5, 0.5])
+        clear = translated_solid_clearance(moving, fixed, fractions=[0, 0.5, 1],
+                                          moving_offset=[0, 4, 0], **options)
+        self.assertEqual(clear['result'], 'PASS')
 
     def test_positive_and_boundary_witness(self):
         source = self.box(0).Reversed()
