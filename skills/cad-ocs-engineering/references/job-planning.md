@@ -13,6 +13,10 @@ For a registered operation provide `catalogue`, `input`, `output` and the applic
 
 For a conversion, supply a directional tool inventory in `conversion`, its `connection`, exact `input` and `output` representations, and a `preserve` list. Review the returned steps and losses before running any tool.
 
+For an exact review, include the feature job when it defines required features. The planner checks that the occurrence inventory covers those features even when it reuses an existing model. Feature receipts bind to the part ID, configuration, reconciled model hashes and the feature's own dependency revisions. Review a sheet link that identifies a model owned by another indexed component before treating it as the current component's geometry.
+
+Set `FEATURE_TOLERANCES_ASSESSOR` to the absolute path of the installed Feature Tolerances `assess.py` for scalar receipt verification. The planner reruns the assessor with the record and applicable rules and requires a matching feature ID and receipt. Supply a discipline procedure with an `operation` and a `covers` list for a tolerance stack or geometric zone. Include the exact characteristic in that list.
+
 ## Compile a source table
 
 Run [table_recipe.py](../scripts/table_recipe.py) with a mapping file beside the intended recipe. Supply the relative `source` JSON path, `source_sha256`, `family`, `parameters` and `checks`. The [table reader](../scripts/source_variant_table.py) requires a table identifier, source location, variant headers and rows. Each check key names a variant header and supplies independent IFC expectations. Each parameter maps to a row as in this example.
@@ -37,3 +41,4 @@ Use matching units or explicit length conversions among mm, cm, m and in. Retain
 | RESUME_INTERRUPTED_JOB | Verify previous cases with qualification resume. |
 | REVIEW_CONVERSION | Review the steps and documented information losses. |
 | SELECT_OPERATION | Check method evidence and current model revision. |
+| SELECT_CONFIGURATION | Select the exact component configuration. |

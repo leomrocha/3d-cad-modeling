@@ -265,7 +265,7 @@ For a fixed-axis rotation sampled at increasing angles, `sampled_rotation_cleara
 
 ## Modeling job automation
 
-[Operation planning](../scripts/model_plan.py) combines project inventory, feature readiness, provider availability and template previews. [Table compilation](../scripts/table_recipe.py) maps reviewed variant cells to recipe parameters and source records. See the [request format](../skills/cad-ocs-engineering/references/job-planning.md).
+[Operation planning](../scripts/model_plan.py) combines project inventory, feature readiness, provider availability and template previews. [Assembly planning](../scripts/assembly_plan.py) calls the component planner for each occurrence after deriving the requested feature and prerequisite scope, then selects the next check for the requested stage. [Table compilation](../scripts/table_recipe.py) maps reviewed variant cells to recipe parameters and source records. See the [request format](../skills/cad-ocs-engineering/references/job-planning.md).
 
 [Native job support](../scripts/native_job.py) shares path, audit, session and save checks across the envelope and annular runners.
 

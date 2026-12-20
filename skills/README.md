@@ -45,6 +45,14 @@ The [tools page](../docs/tools.md) lists the packaged helper implementations and
 
 ## OCS engineering procedures
 
+Run `assembly_plan.py REQUEST.json` for a read-only assembly decision. Provide `stage` with the project `stage_ref`, its eligibility `status` and the decision `purpose`. Use `spatial` for layout, `interface` for a named mounting or connection question and `exact` for comparison against the complete source inventory. The planner includes transitive prerequisites across occurrences and retains open checks when the current representation supplies only part of the evidence.
+
+Each entry in `occurrences` supplies its `path` as a list of occurrence IDs, a relative `component_request`, `domain`, `representation`, `geometry_state` as nominal or actual, and `placement` with `unit`, `origin`, `axes` and `pose`. Supply the source `inventory` keyed by feature ID, the current `revisions` and existing `checks`. Each source feature names its `source`, revision `dependencies`, applicable `purposes` and available `operation`. Use `feature_ids` to select the interface under review. Spatial and interface omissions carry their reason and the condition that reopens them.
+
+Use the feature priority `contradiction`, `shared_datum` or `local`. Declare other feature prerequisites using their `occurrence_path` and `feature`. When recording a check, retain its `input_sha256`, evidence and the planner's `prerequisite_pins`. Interface measurements include a measurement record or a scalar assessment. Exact results require detailed geometry and an independent comparison for every source feature. Scalar checks require the applicable source-backed limit and the Feature Tolerances receipt. Retain nominal and surveyed dimensions with their respective scopes.
+
+Run the planner again after each result. The next operation names the occurrence and feature. The result also includes reusable evidence, unresolved prerequisites, omissions, and any proposed work-list update for the authorized runner. Include the latest attempt for each feature to suppress repeated attempts with identical inputs. For an uncertain attempt, retain its original request ID for recovery.
+
 [Deliver a batch using local methods](cad-ocs-engineering/references/batch-delivery.md) covers catalogue-based method selection, recovery and saved-model verification.
 
 For a project with an Engineering Skills CAD stage policy, use the guarded `ocs_control.py execute` and `batch_delivery.py` entry points. Run from the project or its bound runtime and set `ENG_SK_LAUNCHER` to the operator's installed launcher. Set `ENG_SK_SESSION` when the operator prepared the job in a named launcher session. Supply `--stage-file` with the prepared job's `request_id`, `operation`, `stage_ref` and authorized `effect_id`. Each entry point asks the launcher to verify project policy and the prepared job in the operator journal.

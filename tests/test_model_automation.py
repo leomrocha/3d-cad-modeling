@@ -190,6 +190,79 @@ class Automation(unittest.TestCase):
             operations.refresh(path, resources, selective=True)
             self.assertEqual(qualify.call_count, 1)
 
+    def test_read_only_plan_reconciles_matching_variant_and_missing_feature_check(self):
+        model = self.root / "fixture.step"
+        model.write_text("fixture model")
+        digest = hashlib.sha256(model.read_bytes()).hexdigest()
+        self.write("parts", [dict(id="PART1", name="fixture", file="sheet")])
+        check = dict(model_sha256=digest, result="PASS", evidence="saved model audit")
+        work = self.write("work", dict(jobs=[dict(part_id="PART1", configurations=[
+            dict(name="left", model=model.name, checks=[check], state="NOT_STARTED"),
+            dict(name="right"),
+        ])]))
+        before = work.read_bytes()
+        request = dict(
+            id="PART1", index="parts", work_index="work", project=".", cad=".",
+            output="STEP", configuration="left", catalogue="catalogue",
+        )
+        self.write("catalogue", dict(version=2, operations=[], resources=[
+            dict(id="parts", location=str(self.root), methods=[dict(probe="parts")]),
+        ]))
+        self.write("catalogue.json", [dict(id="PART1", name="fixture", variant="right")])
+        self.write("catalogue.sqlite", {})
+        review = dict(
+            occurrence="fixture", domain="mechanical", placement="fixture XYZ",
+            representation="partial", purpose="interface",
+            inventory={"mounting_face": dict(source="fixture drawing", dependencies=["face"],
+                                            purposes=["interface"])},
+            revisions=dict(face="A"), checks={},
+        )
+        result = plan(self.write("request", request), review=review)
+        self.assertEqual(result["action"], "REUSE_EXISTING_MODEL")
+        self.assertEqual(result["work_list_update"]["state"], "DONE")
+        self.assertEqual(result["work_list_update"]["models"][0]["path"], str(model))
+        self.assertEqual(result["reusable_evidence"], [check])
+        self.assertTrue(result["catalogues"]["parts"]["candidates"][0]["configuration_conflict"])
+        self.assertEqual(list(result["unresolved_checks"]), ["mounting_face"])
+        self.assertEqual(work.read_bytes(), before)
+        feature = result["unresolved_checks"]["mounting_face"]
+        review["checks"] = {"interface": {"mounting_face": dict(
+            input_sha256=feature["input_sha256"], evidence="fixture measurement",
+            measurement={"plane": "fixture mounting plane"}, result="PASS",
+        )}}
+        self.assertEqual(plan(self.write("request", request), review=review)["unresolved_checks"], {})
+        model.write_text("changed fixture geometry")
+        changed = plan(self.write("request", request), review=review)
+        self.assertEqual(changed["unresolved_checks"]["mounting_face"]["state"], "OPEN")
+        right_model = self.root / "right.step"
+        right_model.write_text("fixture model")
+        work.write_text(json.dumps(dict(jobs=[dict(part_id="PART1", configurations=[
+            dict(name="left", model=model.name), dict(name="right", model=right_model.name),
+        ])])))
+        request["configuration"] = "right"
+        right = plan(self.write("request", request), review=review)
+        self.assertEqual(right["action"], "REUSE_EXISTING_MODEL")
+        self.assertEqual(right["unresolved_checks"]["mounting_face"]["state"], "OPEN")
+        request.pop("configuration")
+        result = plan(self.write("request", request))
+        self.assertEqual(result["action"], "SELECT_CONFIGURATION")
+
+    def test_source_readiness_uses_only_the_active_feature_subset(self):
+        source = self.write("source", {})
+        body = dict(
+            id="external", name="external profile", source=str(source),
+            source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            unit="mm", value=10, required=True, source_location="fixture view",
+            evidence_status="example",
+        )
+        depth = dict(id="depth", name="blind bore depth", required=True, question="Inspect the depth")
+        job = dict(job_id="a", part_id="part", part_name="fixture", units="mm",
+                   frame="XYZ", representation="partial", features=[body, depth])
+        self.assertEqual(component_records.readiness(job)["state"], "NEEDS_INPUT")
+        result = component_records.readiness(job, active_features={"external"})
+        self.assertEqual(result["state"], "SOURCE_READY")
+        self.assertEqual(result["source_observations"][0]["feature"], "external profile")
+
     def test_geometry_index(self):
         a = {(i / 100, 0, 0) for i in range(200)}
         b = {(x + 0.001, y, z) for x, y, z in a}

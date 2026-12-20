@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from component_records import readiness
+from component_records import purpose_review, readiness
 from catalogue_candidates import lookup
 from job_paths import selected_roots
 from model_inventory import audit
@@ -25,18 +25,21 @@ ROUTES = {
     "RESUME_INTERRUPTED_JOB": "Verify previous cases with qualification resume.",
     "REVIEW_CONVERSION": "Review the steps and documented information losses.",
     "SELECT_OPERATION": "Check method evidence and current model revision.",
+    "SELECT_CONFIGURATION": "Select the exact component configuration.",
 }
 
 
-def plan(request):
-    result = _plan(request)
+def plan(request, *, review=None):
+    result = _plan(request, review=review)
     result["summary"] = ROUTES[result["action"]]
     return result
 
 
-def _plan(request):
+def _plan(request, *, review=None):
     request = Path(request).resolve()
     data = read_json(request)
+    if review is None:
+        review = data.get("review")
 
     def path(key):
         return request.parent / data[key]
@@ -69,12 +72,56 @@ def _plan(request):
         next_command=None,
     )
     action = row["action"]
-    if action != "NEW_MODEL_REQUIRED":
-        result["action"] = (
-            "REUSE_EXISTING_MODEL" if action == "SKIP_EXISTING_MODEL" else action
+    if action == "SKIP_NON_GEOMETRIC":
+        return dict(result, action=action)
+    if config is None and row.get("declared_configurations"):
+        return dict(
+            result, action="SELECT_CONFIGURATION",
+            questions=["Select the exact configuration for each occurrence"],
         )
-        return result
-    catalogue = load(path("catalogue") if "catalogue" in data else location())
+    active = None
+    job = (
+        read_json(path("job"))
+        if "job" in data and (action == "NEW_MODEL_REQUIRED" or review is not None)
+        else None
+    )
+    if job is not None and (job["part_id"] != part or job.get("configuration") != config):
+        raise ValueError("Job component or configuration differs from the request")
+    if review is not None:
+        identity = dict(part_id=part, configuration=config, models=sorted(
+            {model["sha256"] for model in row["models"]}
+        ))
+        review = dict(review, component_identity=identity)
+        if review["purpose"] == "exact" and job is not None:
+            inventory = dict(review["inventory"])
+            for feature in job["features"]:
+                if feature["required"]:
+                    key = feature.get("id", feature["name"])
+                    inventory.setdefault(key, dict(
+                        dependencies=[key], missing_inventory_entry=True,
+                    ))
+            review["inventory"] = inventory
+        decision = purpose_review(**review)
+        purpose = review["purpose"]
+        active = decision["purposes"][purpose]["features"]
+        result.update(
+            purpose_review=decision, purpose=purpose, feature_inventory=review["inventory"],
+            unresolved_checks={
+                feature: check for feature, check in decision["purposes"][purpose]["features"].items()
+                if check["state"] != "PASS"
+            },
+        )
+    catalogue_path = path("catalogue") if "catalogue" in data else location()
+    try:
+        catalogue = load(catalogue_path)
+    except (OSError, ValueError, TypeError) as error:
+        if action == "NEW_MODEL_REQUIRED":
+            return dict(
+                result, action="PROVIDER_UNAVAILABLE",
+                exclusions=[dict(resource=str(catalogue_path), reason=str(error))],
+            )
+        result["exclusions"].append(dict(resource=str(catalogue_path), reason=str(error)))
+        catalogue = dict(resources=[])
     result["catalogues"] = {}
     terms = {part.casefold(), row["part_name"].casefold()}
     for resource in catalogue["resources"]:
@@ -91,21 +138,42 @@ def _plan(request):
             snapshot = lookup(
                 None, Path(resource["location"]), part, include_record=matches
             )
+            for candidate in snapshot["candidates"]:
+                variant = candidate.get("variant")
+                if isinstance(variant, dict):
+                    variant = variant.get("configuration")
+                if config is not None and isinstance(variant, str) and variant != config:
+                    candidate["configuration_conflict"] = True
             result["catalogues"][resource["id"]] = snapshot
         except (ValueError, KeyError, OSError) as exc:
             result["exclusions"].append(dict(resource=resource["id"], reason=str(exc)))
-    if any(snapshot["candidates"] for snapshot in result["catalogues"].values()):
+    if action == "SKIP_EXISTING_MODEL":
+        result["action"] = "REUSE_EXISTING_MODEL"
+        result["reusable_evidence"] = row["reusable_checks"]
+        if row["recorded_state"] == "DONE" or (
+            row["recorded_state"] == "NOT_STARTED" and row["reusable_checks"]
+        ):
+            result["work_list_update"] = dict(
+                part_id=part, part_name=row["part_name"], configuration=config,
+                state="DONE", models=row["models"], checks=row["recorded_checks"],
+            )
+        if not row["reusable_checks"]:
+            result["completion_questions"] = ["Locate the geometry completion checks for the current model revision"]
+        return result
+    if action != "NEW_MODEL_REQUIRED":
+        return dict(result, action=action)
+    if any(
+        not candidate.get("configuration_conflict")
+        for snapshot in result["catalogues"].values() for candidate in snapshot["candidates"]
+    ):
         return dict(result, action="REVIEW_EXISTING_CANDIDATES")
-    if "job" not in data:
+    if job is None:
         return dict(
             result,
             action="NEEDS_SOURCE_INPUT",
             questions=["Supply the component feature job"],
         )
-    job = read_json(path("job"))
-    if job["part_id"] != part or job.get("configuration") != config:
-        raise ValueError("Job component or configuration differs from the request")
-    ready = readiness(job, roots, job_path=path("job"))
+    ready = readiness(job, roots, job_path=path("job"), active_features=active)
     result.update(readiness=ready, questions=ready["questions"])
     if ready["state"] != "SOURCE_READY":
         return dict(

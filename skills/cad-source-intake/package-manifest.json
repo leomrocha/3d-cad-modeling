@@ -40,7 +40,7 @@
     },
     "scripts/component_records.py": {
       "source": "scripts/component_records.py",
-      "sha256": "2b06f6fcd5213572b91856c6043744f3974e0a05619310c78a3c5149dbe3c5a0"
+      "sha256": "3b6b61131389ea15509cd761971fdb4deb9cff55778d0374bf9def0bad2d3b3c"
     },
     "scripts/image_observations.py": {
       "source": "scripts/image_observations.py",

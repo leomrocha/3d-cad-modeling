@@ -5,7 +5,6 @@ Data/output paths belong to the caller's component project. This module never
 imports a CAD client, connects to a session or chooses a missing geometry value.
 """
 import argparse
-from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
@@ -14,6 +13,8 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
+import tempfile
 
 try:
     from .part_index import read_json
@@ -86,7 +87,7 @@ def observe_file(path):
     return {'path': str(path), 'sha256': digest.hexdigest(), 'bytes': after.st_size}
 
 
-def readiness(job, root_map=None, *, job_path=None):
+def readiness(job, root_map=None, *, job_path=None, active_features=None):
     for key in ('job_id', 'part_id', 'part_name', 'representation', 'units', 'frame'):
         if not job.get(key):
             raise RecordError('Missing job field: ' + key)
@@ -105,6 +106,7 @@ def readiness(job, root_map=None, *, job_path=None):
         raise RecordError('At least one required feature is needed')
     seen, observations, questions = set(), [], []
     observed = {}
+    active = None if active_features is None else set(active_features)
     for feature in job['features']:
         if not isinstance(feature, dict):
             raise RecordError('Feature records must be objects')
@@ -114,11 +116,13 @@ def readiness(job, root_map=None, *, job_path=None):
         seen.add(name)
         if type(feature.get('required')) is not bool:
             raise RecordError('Feature required flag must be explicit: ' + name)
+        if active is not None and feature.get('id', name) not in active:
+            continue
         source = feature.get('source')
         expected_hash = feature.get('source_sha256')
         value = feature.get('value')
         if value is None:
-            if feature['required']:
+            if active is not None or feature['required']:
                 question = feature.get('question')
                 if not isinstance(question, str) or not question.strip():
                     raise RecordError('Required feature needs its exact input question: ' + name)
@@ -137,6 +141,10 @@ def readiness(job, root_map=None, *, job_path=None):
         if obs['sha256'] != expected_hash:
             raise RecordError('Source revision changed for ' + name)
         observations.append({'feature': name, **obs})
+    if active is not None:
+        known = {feature.get('id', feature['name']) for feature in job['features']}
+        questions.extend(dict(feature=feature, question='Supply the source for ' + feature)
+                         for feature in sorted(active - known))
     return {'job_id': job['job_id'], 'part_id': job['part_id'],
             'part_name': job['part_name'], 'state': 'NEEDS_INPUT' if questions else 'SOURCE_READY',
             'questions': questions, 'source_observations': observations,
@@ -184,115 +192,146 @@ def append_occurrence(path, occurrence):
     return occurrence['occurrence_id']
 
 
-def _tolerance_result(spec, receipt):
-    """Bind the existing assessor's decision to its scalar or selected rule evidence.
-
-    Validate inputs and scope only. The assessor owns signed fit and interval
-    decisions. The feature digest covers the applicable rule configuration.
-    """
-    def text(value):
-        return isinstance(value, str) and bool(value.strip())
-
-    def decimal(value):
-        if text(value):
-            try:
-                n = Decimal(value)
-                if n.is_finite():
-                    return n
-            except InvalidOperation:
-                pass
-        return None
-
-    def interval(bounds):
-        if not isinstance(bounds, dict) or not bounds or bounds.keys() - {'lower', 'upper'}:
-            return False
-        for end in bounds.values():
-            if (not isinstance(end, dict) or decimal(end.get('value')) is None or
-                    type(end.get('inclusive')) is not bool):
-                return False
-        if len(bounds) == 2:
-            lo, hi = bounds['lower'], bounds['upper']
-            a, b = decimal(lo['value']), decimal(hi['value'])
-            return a < b or (a == b and lo['inclusive'] and hi['inclusive'])
-        return True
-
+def _tolerance_result(feature, spec, receipt):
+    """Repeat the configured scalar assessment and compare its full receipt."""
     record = spec['tolerance_record']
-    if not isinstance(record, dict) or not isinstance(receipt, dict) or receipt.get('record') != record:
+    if (not isinstance(record, dict) or not isinstance(receipt, dict)
+            or receipt.get('record') != record):
         return 'OPEN'
+    selection = record.get('selection', record)
+    if (not isinstance(selection, dict) or selection.get('feature') != feature
+            or record.get('feature', feature) != feature):
+        return 'OPEN'
+    configured = os.environ.get('FEATURE_TOLERANCES_ASSESSOR')
+    assessor = Path(configured) if configured else None
+    if not assessor or not assessor.is_absolute() or not assessor.is_file():
+        return 'OPEN'
+    try:
+        with tempfile.TemporaryDirectory() as temporary:
+            record_path = Path(temporary) / 'record.json'
+            record_path.write_text(json.dumps(record, allow_nan=False))
+            command = [sys.executable, '-B', str(assessor), str(record_path)]
+            if 'tolerance_rules' in spec:
+                rules_path = Path(temporary) / 'rules.json'
+                rules_path.write_text(json.dumps(spec['tolerance_rules'], allow_nan=False))
+                command.extend(['--rules', str(rules_path)])
+            run = subprocess.run(command, cwd=temporary, capture_output=True, text=True, timeout=15)
+            if run.returncode != 0 or json.loads(run.stdout) != receipt:
+                return 'OPEN'
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 'OPEN'
+    comparison = receipt.get('comparison')
     assessment = receipt.get('assessment')
-    if 'comparison' in receipt:
-        if 'assessment' in receipt:
-            return 'OPEN'
-        status = receipt['comparison']
-    elif isinstance(assessment, dict) and assessment.get('resolved') is True:
-        status = assessment.get('status')
-    else:
-        return 'OPEN'
-    if status not in ('WITHIN', 'OUTSIDE'):
-        return 'OPEN'
-    req = record.get('requirement', {})
-    if not isinstance(req, dict):
-        return 'OPEN'
-    if assessment is None or assessment.get('basis') == 'record.requirement':
-        obs = record.get('observation')
-        if (req.get('state') != 'SPECIFIED' or not text(req.get('source')) or
-                not interval(req.get('range')) or not isinstance(obs, dict) or
-                not text(obs.get('source')) or decimal(obs.get('value')) is None or
-                not text(record.get('unit')) or obs.get('unit') != record['unit']):
-            return 'OPEN'
-        return status
+    if isinstance(assessment, dict) and assessment.get('resolved') is True:
+        comparison = assessment.get('status')
+    return comparison if comparison in ('WITHIN', 'OUTSIDE') else 'OPEN'
 
-    # A configured rule can fill an undefined limit. An inline specification
-    # or a provisional requirement takes precedence over external rules.
-    rules = spec.get('tolerance_rules')
-    selection = record.get('selection')
-    measurement = record.get('measurement')
-    if (req.get('state') not in ('UNDEFINED', None) or not isinstance(rules, list) or
-            not isinstance(selection, dict) or not isinstance(measurement, dict) or
-            not all(text(selection.get(k)) for k in ('feature', 'characteristic', 'material',
-                                                      'quality', 'purpose', 'scale', 'unit')) or
-            measurement.get('unit') != selection['unit'] or not text(measurement.get('source')) or
-            assessment.get('selection') != selection or not text(assessment.get('rule_id'))):
-        return 'OPEN'
-    fit = measurement.get('type') == 'mating_fit'
-    if (measurement.get('type') not in ('mating_fit', 'scalar') or
-            fit != (selection['characteristic'] == 'mating_fit')):
-        return 'OPEN'
-    if fit and (not text(measurement.get('axis')) or assessment.get('axis') != measurement['axis'] or
-                decimal(measurement.get('male')) is None):
-        return 'OPEN'
-    size = decimal(measurement.get('opening' if fit else 'size'))
-    if (size is None or size <= 0 or assessment.get('size') != dict(
-            value=str(size), unit=selection['unit'], basis='opening' if fit else 'measurement.size')):
-        return 'OPEN'
-    matches = []
-    for rule in rules:
-        if not isinstance(rule, dict) or not isinstance(rule.get('selection'), dict):
-            return 'OPEN'
-        if any(selection.get(k) != v for k, v in rule['selection'].items()):
+
+def scoped_features(inventory, purpose, feature_ids=None, *, prerequisite_ids=(), occurrence=None, allow_empty=False):
+    """Derive the requested dependency boundary from source feature records."""
+    if not isinstance(inventory, dict) or (not inventory and not allow_empty):
+        raise RecordError('Supply the source feature inventory')
+    if purpose not in ('spatial', 'interface', 'exact'):
+        raise RecordError('Specify spatial, interface or exact purpose')
+    if feature_ids is not None and (
+        purpose != 'interface' or not isinstance(feature_ids, list)
+        or not feature_ids or any(not isinstance(key, str) or key not in inventory for key in feature_ids)
+        or len(set(feature_ids)) != len(feature_ids)
+    ):
+        raise RecordError('Supply unique source feature IDs for the interface')
+    active, omitted = {}, {}
+    for key, spec in sorted(inventory.items()):
+        if not isinstance(spec, dict):
+            raise RecordError('Source feature records must be objects')
+        purposes = spec.get('purposes', [])
+        if not isinstance(purposes, list) or any(entry not in ('spatial', 'interface', 'exact') for entry in purposes):
+            raise RecordError('Invalid feature purposes for ' + key)
+        if purpose == 'exact' or (key in feature_ids if feature_ids is not None else purpose in purposes):
+            active[key] = spec
+        else:
+            omitted[key] = dict(
+                reason=spec.get('omission_reason', 'Source inventory places this feature outside the requested decision'),
+                reopen_when=spec.get('reopen_when', 'A later request depends on this feature'),
+            )
+    path = occurrence.split('/') if occurrence is not None else None
+
+    def local_prerequisites(spec):
+        return [
+            ref['feature'] for ref in spec.get('prerequisites', [])
+            if ref['occurrence_path'] == path and ref['feature'] in inventory
+        ]
+
+    pending = list(prerequisite_ids)
+    for spec in active.values():
+        pending.extend(local_prerequisites(spec))
+    while pending:
+        key = pending.pop()
+        if key in active:
             continue
-        scope = rule.get('size_interval')
-        if not interval(scope) or len(scope) != 2:
-            return 'OPEN'
-        lower, upper = scope['lower'], scope['upper']
-        if ((size > decimal(lower['value']) or (lower['inclusive'] and size == decimal(lower['value'])))
-                and (size < decimal(upper['value']) or (upper['inclusive'] and size == decimal(upper['value'])))):
-            matches.append(rule)
-    if len(matches) != 1:
-        return 'OPEN'
-    rule = matches[0]
-    source = rule.get('source')
-    if (rule.get('state') != 'SPECIFIED' or rule.get('id') != assessment['rule_id'] or
-            rule['selection'] != selection or not isinstance(source, dict) or
-            not all(text(source.get(k)) for k in ('id', 'title', 'revision', 'locator')) or
-            assessment.get('source') != source or not interval(rule.get('range')) or
-            assessment.get('range') != rule['range']):
-        return 'OPEN'
-    return status
+        active[key] = inventory[key]
+        omitted.pop(key)
+        pending.extend(local_prerequisites(active[key]))
+    if not active and not allow_empty:
+        raise RecordError('The requested purpose requires at least one source feature')
+    return active, omitted
 
 
-def purpose_review(*, occurrence, domain, placement, representation, requirements,
-                   revisions, checks):
+def _assessment_kind(spec):
+    kind = spec.get('assessment_kind')
+    if kind in ('stack', 'geometric_zone'):
+        return kind
+    if 'characteristic' in spec or 'tolerance_record' in spec or spec.get('requires_tolerance'):
+        return 'scalar'
+    return kind or 'categorical'
+
+
+def _scoped_assessment_gap(spec, row):
+    """Check applicability and defer observations spanning a limit to the discipline."""
+    kind = _assessment_kind(spec)
+    if kind == 'categorical':
+        return None
+    observation = spec.get('next_observation')
+    if kind in ('stack', 'geometric_zone'):
+        procedure = spec.get('discipline_procedure')
+        if (isinstance(procedure, dict) and isinstance(procedure.get('operation'), str)
+                and procedure['operation'].strip() and isinstance(procedure.get('covers'), list)
+                and isinstance(spec.get('characteristic'), str) and spec['characteristic'].strip()
+                and spec['characteristic'] in procedure['covers']):
+            row['discipline_procedure'] = procedure['operation']
+        return 'requires a discipline assessment of the stack or geometric zone'
+    if kind != 'scalar':
+        raise RecordError('Unknown feature assessment kind: ' + str(kind))
+    record = spec.get('tolerance_record')
+    if not isinstance(record, dict):
+        return 'missing applicable tolerance record'
+    scope = record.get('selection', record)
+    for key in ('characteristic', 'unit'):
+        if not isinstance(scope, dict) or not spec.get(key) or spec[key] != scope.get(key):
+            return 'tolerance characteristic or unit differs from the source inventory'
+    for key in ('datum', 'source_revision', 'direction', 'axis'):
+        if key in spec and record.get(key) != spec[key]:
+            return 'tolerance ' + key + ' differs from the source inventory'
+    if spec.get('uncertainty_spans_limit'):
+        row['next_observation'] = observation or 'Measure the characteristic with a decision rule that resolves the limit'
+        return 'measurement uncertainty spans the limit'
+    basis = spec.get('dimension_basis')
+    dimensions = spec.get('dimension_records')
+    if dimensions:
+        if (not isinstance(dimensions, dict) or set(dimensions) - {'nominal', 'surveyed'} or
+                basis not in dimensions or record.get('dimension_basis') != basis):
+            return 'select the applicable nominal or surveyed dimension'
+        if record.get('observation', record.get('measurement')) != dimensions[basis]:
+            return 'tolerance observation differs from the selected dimension record'
+    return None
+
+def feature_state(rows):
+    states = {row['state'] for row in rows.values()}
+    return 'FAIL' if 'FAIL' in states else ('OPEN' if not states or 'OPEN' in states else 'PASS')
+
+
+def purpose_review(*, occurrence, domain, placement, representation, revisions, checks,
+                   requirements=None, inventory=None, purpose=None, feature_ids=None,
+                   prerequisite_ids=(), component_identity=None, allow_empty=False):
     """Assess only the feature inventory declared by this occurrence's discipline.
 
     A per-check input digest binds the feature, purpose, source, pose and every
@@ -303,15 +342,26 @@ def purpose_review(*, occurrence, domain, placement, representation, requirement
             raise RecordError('Expected a nonempty identifier')
         return value
 
+    scoped = inventory is not None
+    occurrence = named(occurrence)
+    omitted = {}
+    if scoped:
+        if requirements is not None:
+            raise RecordError('Source inventory supplies the purpose requirements')
+        active, omitted = scoped_features(
+            inventory, purpose, feature_ids, prerequisite_ids=prerequisite_ids,
+            occurrence=occurrence, allow_empty=allow_empty,
+        )
+        requirements = {purpose: active}
     if not placement or not requirements:
         raise RecordError('Supply placement and feature inventory')
     if representation not in ('envelope', 'partial', 'detailed'):
         raise RecordError('Unknown representation')
-    result = dict(occurrence=named(occurrence), domain=named(domain), placement=placement,
+    result = dict(occurrence=occurrence, domain=named(domain), placement=placement,
                   representation=representation, purposes={})
     for purpose, required in requirements.items():
-        if purpose not in ('spatial', 'exact') or not isinstance(required, dict) or not required:
-            raise RecordError('Supply a spatial or exact feature inventory')
+        if purpose not in ('spatial', 'interface', 'exact') or not isinstance(required, dict) or (not required and not allow_empty):
+            raise RecordError('Supply a spatial, interface or exact feature inventory')
         rows = {}
         for feature, spec in required.items():
             dependencies = spec['dependencies']
@@ -319,34 +369,49 @@ def purpose_review(*, occurrence, domain, placement, representation, requirement
                 raise RecordError('Supply geometry and interface dependencies')
             pins = {named(k): revisions.get(k) for k in dependencies}
             contract = [occurrence, domain, placement, purpose, named(feature), spec, pins]
+            if component_identity is not None:
+                contract.append(component_identity)
             digest = hashlib.sha256(json.dumps(contract, sort_keys=True, allow_nan=False).encode()).hexdigest()
             check = checks.get(purpose, {}).get(feature, {})
             row = dict(input_sha256=digest, revisions=pins, state='OPEN')
-            if purpose == 'exact' and representation != 'detailed':
+            gap = _scoped_assessment_gap(spec, row) if (
+                scoped or {'assessment_kind', 'characteristic', 'requires_tolerance'} & spec.keys()
+            ) else None
+            if 'dimension_records' in spec:
+                row['dimension_records'] = spec['dimension_records']
+            if spec.get('missing_inventory_entry'):
+                row['reason'] = 'required job feature missing from occurrence inventory'
+            elif purpose == 'exact' and representation != 'detailed':
                 row['reason'] = 'incomplete representation'
             elif not spec.get('source') or not all(pins.values()):
                 row['reason'] = 'missing source or dependency'
+            elif gap:
+                row['reason'] = gap
             elif check.get('input_sha256') != digest or not check.get('evidence'):
                 row['reason'] = 'missing or stale check'
+            elif scoped and purpose == 'exact' and check.get('independent') is not True:
+                row['reason'] = 'missing independent comparison with the source feature'
             elif spec.get('tolerance_record') is not None:
                 # Consume the feature-tolerances assessor output verbatim. Its
                 # exit code alone says nothing about the measured interval.
                 receipt = check.get('assessor', {})
-                comparison = _tolerance_result(spec, receipt)
+                comparison = _tolerance_result(feature, spec, receipt)
                 row.update(comparison=comparison,
                            state={'WITHIN': 'PASS', 'OUTSIDE': 'FAIL'}.get(comparison, 'OPEN'))
                 if comparison == 'WITHIN':
                     row['geometry_action'] = 'RETAIN'
                 elif comparison == 'OPEN':
                     row['reason'] = 'open assessment or missing or mismatched tolerance evidence'
+            elif purpose == 'interface' and not check.get('measurement'):
+                row['reason'] = 'missing interface measurement'
             else:
                 row['state'] = check.get('result') if check.get('result') in ('PASS', 'FAIL') else 'OPEN'
-            if check:
+            if check and (not scoped or row['state'] in ('PASS', 'FAIL')):
                 row['check'] = check
             rows[feature] = row
-        states = {row['state'] for row in rows.values()}
-        state = 'FAIL' if 'FAIL' in states else ('OPEN' if 'OPEN' in states else 'PASS')
-        result['purposes'][purpose] = dict(state=state, features=rows)
+        result['purposes'][purpose] = dict(state=feature_state(rows), features=rows)
+    if scoped:
+        result['omitted_features'] = omitted
     return result
 
 

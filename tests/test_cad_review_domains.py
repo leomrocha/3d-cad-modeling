@@ -130,7 +130,7 @@ class DomainCases(unittest.TestCase):
         self.assertIn(run.returncode, (0, 1), run.stderr)
         receipt = json.loads(run.stdout)
         self.assertEqual(receipt['record'], record)
-        feature = record.get('feature', 'joint')
+        feature = record.get('feature') or record['selection']['feature']
         requirement = dict(source='fixture detail 1', dependencies=['body'], tolerance_record=record)
         if rules is not None:
             requirement['tolerance_rules'] = rules
@@ -213,3 +213,84 @@ class DomainCases(unittest.TestCase):
             if expected == 'PASS':
                 self.assertEqual(row['geometry_action'], 'RETAIN')
                 self.assertEqual(row['check']['assessor']['assessment']['fit_condition'], 'INTERFERENCE')
+
+    @unittest.skipUnless(ASSESSOR, 'Select the installed Feature Tolerances checker')
+    def test_scoped_mounting_rule_and_survey_datum(self):
+        nominal = dict(value='10.1', unit='mm', source='fixture nominal drawing')
+        surveyed = dict(value='10.2', unit='mm', source='fixture survey')
+        record = dict(
+            project='fixture', revision='A', feature='face', characteristic='seat height',
+            dimension_basis='nominal', datum='base plane', source_revision='A', unit='mm',
+            observation=nominal,
+            requirement=dict(state='SPECIFIED', source='fixture requirement',
+                             range=dict(upper=dict(value='10.2', inclusive=False))),
+        )
+        requirement = dict(
+            source='fixture inventory', dependencies=['datum', 'source'], purposes=['interface'],
+            characteristic='seat height', unit='mm', datum='base plane', source_revision='A',
+            dimension_basis='nominal', dimension_records=dict(nominal=nominal, surveyed=surveyed),
+            tolerance_record=record,
+        )
+        inputs = dict(
+            occurrence='fixture', domain='building', purpose='interface',
+            placement=dict(pose='bench fixture', unit='mm'), representation='partial',
+            inventory={'face': requirement}, revisions=dict(datum='A', source='A'), checks={},
+        )
+        record_path = self.directory / 'scoped-record.json'
+
+        def receipt():
+            record_path.write_text(json.dumps(record))
+            run = subprocess.run([sys.executable, '-B', ASSESSOR, str(record_path)],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+
+        def feature():
+            return cad.purpose_review(**inputs)['purposes']['interface']['features']['face']
+
+        def pin(**extra):
+            inputs['checks']['interface'] = {'face': dict(
+                input_sha256=feature()['input_sha256'], evidence='fixture measurement',
+                result='PASS', **extra,
+            )}
+
+        original = receipt()
+        pin(assessor=original)
+        self.assertEqual(feature()['state'], 'PASS')
+        self.assertEqual(feature()['geometry_action'], 'RETAIN')
+        self.assertEqual(feature()['dimension_records'], dict(nominal=nominal, surveyed=surveyed))
+
+        requirement.pop('tolerance_record')
+        pin()
+        self.assertEqual(feature()['reason'], 'missing applicable tolerance record')
+        self.assertEqual(feature()['state'], 'OPEN')
+        requirement['tolerance_record'] = record
+        requirement['datum'] = 'ceiling plane'
+        pin(assessor=original)
+        self.assertEqual(feature()['reason'], 'tolerance datum differs from the source inventory')
+        requirement['datum'] = 'base plane'
+
+        record.update(dimension_basis='surveyed', observation=surveyed)
+        requirement['dimension_basis'] = 'surveyed'
+        pin(assessor=original)
+        self.assertEqual(feature()['state'], 'OPEN')
+        pin(assessor=receipt())
+        self.assertEqual(feature()['state'], 'FAIL')
+        self.assertEqual(feature()['comparison'], 'OUTSIDE')
+        pin(assessor=dict(receipt(), comparison='WITHIN'))
+        self.assertEqual(feature()['state'], 'OPEN')
+        record.update(feature='other-face', dimension_basis='nominal', observation=nominal)
+        requirement['dimension_basis'] = 'nominal'
+        other_face = receipt()
+        self.assertEqual(other_face['comparison'], 'WITHIN')
+        pin(assessor=other_face)
+        self.assertEqual(feature()['state'], 'OPEN')
+        record.update(feature='face', dimension_basis='surveyed', observation=surveyed)
+        requirement['dimension_basis'] = 'surveyed'
+        requirement.update(
+            uncertainty_spans_limit=True,
+            next_observation='Measure the seat height from the base plane',
+        )
+        pin(assessor=receipt())
+        self.assertEqual(feature()['state'], 'OPEN')
+        self.assertEqual(feature()['next_observation'], requirement['next_observation'])

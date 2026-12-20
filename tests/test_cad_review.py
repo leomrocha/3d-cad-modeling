@@ -4,6 +4,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -197,6 +198,17 @@ class Assembly(unittest.TestCase):
         check()
 
     def test_purpose_and_assessor(self):
+        assessor = os.environ.get('FEATURE_TOLERANCES_ASSESSOR')
+        if not assessor:
+            self.skipTest('Select the installed Feature Tolerances checker')
+
+        def assess(record):
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / 'record.json'
+                path.write_text(json.dumps(record))
+                return subprocess.run([sys.executable, '-B', assessor, str(path)],
+                                      capture_output=True, text=True)
+
         for domain,feature in [('mechanical','bore'),('architectural','wall layers'),
                                ('structural','bearing faces')]:
             contract = dict(source='drawing A',dependencies=['outer'])
@@ -214,29 +226,41 @@ class Assembly(unittest.TestCase):
             self.assertEqual(read()['spatial']['state'],'PASS')
             request['revisions']['outer']='flange'
             self.assertEqual(read()['spatial']['state'],'OPEN')
-            record = dict(feature=feature, unit='mm',
+            record = dict(project=domain, revision='3', feature=feature,
+                          characteristic='width', unit='mm',
                           requirement=dict(state='UNDEFINED', reason='record absent'))
             interior['tolerance_record']=record
             evidence = dict(input_sha256=read()['exact']['features'][feature]['input_sha256'],
                             evidence='assessor receipt')
             request['checks']['exact']={feature:evidence}
-            evidence['assessor'] = dict(record=record, comparison='WITHIN')
             def expect_open():
                 evidence['input_sha256'] = read()['exact']['features'][feature]['input_sha256']
                 result = read()['exact']['features'][feature]
                 self.assertEqual(result['state'], 'OPEN')
                 self.assertNotIn('geometry_action', result)
+            undefined = assess(record)
+            self.assertEqual(undefined.returncode, 0, undefined.stderr)
+            evidence['assessor'] = json.loads(undefined.stdout)
             expect_open()
             record['requirement'] = dict(state='SPECIFIED', source='fixture drawing',
                                           range={'upper':dict(value='10', inclusive=True)})
+            unmeasured = assess(record)
+            self.assertEqual(unmeasured.returncode, 0, unmeasured.stderr)
+            evidence['assessor'] = json.loads(unmeasured.stdout)
             expect_open()
             record['observation'] = dict(value='10', unit='m', source='measurement 1')
+            self.assertEqual(assess(record).returncode, 2)
+            evidence['assessor'] = dict(record=record, comparison='WITHIN')
             expect_open()
             record['observation']['unit'] = 'mm'
-            evidence['input_sha256'] = read()['exact']['features'][feature]['input_sha256']
-            for comparison,state in [('WITHIN','PASS'),('OPEN','OPEN'),('OUTSIDE','FAIL')]:
-                evidence['assessor']=dict(record=record,comparison=comparison)
-                self.assertEqual(read()['exact']['state'],state)
+            for value, comparison, state in [('10', 'WITHIN', 'PASS'), ('10.1', 'OUTSIDE', 'FAIL')]:
+                record['observation']['value'] = value
+                result = assess(record)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                evidence['assessor'] = json.loads(result.stdout)
+                self.assertEqual(evidence['assessor']['comparison'], comparison)
+                evidence['input_sha256'] = read()['exact']['features'][feature]['input_sha256']
+                self.assertEqual(read()['exact']['state'], state)
 
     def test_cut_and_bearing(self):
         def prism(xy,axis,xdir,length,z):

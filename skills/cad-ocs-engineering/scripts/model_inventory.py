@@ -17,6 +17,7 @@ except ImportError:
     from .component_records import validate_geometry_requirement, RecordError, observe_file
 
 MODEL_SUFFIXES={'.ifc','.dwg','.step','.stp','.iges','.igs','.stl','.obj','.glb','.gltf','.blend','.3mf','.fcstd','.sldprt','.sldasm'}
+DRAWING_SUFFIXES={'.dxf'}
 
 
 def resolve_locator(value, base, root_map=None):
@@ -26,13 +27,13 @@ def resolve_locator(value, base, root_map=None):
 def inventory_models(project_root):
     rows=[]
     for p in sorted(Path(project_root).resolve().rglob('*')):
-        if not p.is_file() or p.suffix.lower() not in MODEL_SUFFIXES or '.git' in p.parts:
+        if not p.is_file() or p.suffix.lower() not in MODEL_SUFFIXES | DRAWING_SUFFIXES or '.git' in p.parts:
             continue
         if p.name.startswith('.'):continue
         observation = observe_file(p)
         observation.pop("path")
         rows.append(dict(path=str(p),format=p.suffix.lower()[1:],**observation,
-                         role='2d_reference' if '2d_schemas' in p.parts else '3d_model_file'))
+                         role='2d_reference' if '2d_schemas' in p.parts or p.suffix.lower() in DRAWING_SUFFIXES else '3d_model_file'))
     # Retaining a source drawing in an evidence packet does not change its
     # dimensional role. Reuse the known original's bytes rather than reopening
     # the drawing or treating its new directory as proof of a component model.
@@ -161,6 +162,32 @@ def _prepare(inventory):
             {p['path']: re.sub('[^a-z0-9]', '', Path(p['path']).stem.casefold()) for p in inventory})
 
 
+def reconciliation(row, record):
+    """Keep the geometry and its revision-bound checks as separate evidence."""
+    expected = record.get('model_sha256')
+    if expected is not None and not re.fullmatch('[0-9a-f]{64}', str(expected)):
+        raise ValueError('model_sha256 must be a lowercase SHA-256 digest')
+    row['model_revision_conflicts'] = [
+        model for model in row['models'] if expected and model['sha256'] != expected
+    ]
+    row['models'] = [model for model in row['models'] if model not in row['model_revision_conflicts']]
+    if row['model_revision_conflicts'] and not row['models']:
+        row['action'] = 'REVIEW_EXISTING_CANDIDATES'
+        row['candidates'] = row['model_revision_conflicts'] + row['candidates']
+    checks = record.get('checks', [])
+    if not isinstance(checks, list) or not all(isinstance(check, dict) for check in checks):
+        raise ValueError('Recorded model checks must be objects in a list')
+    model_digests = {model['sha256'] for model in row['models']}
+    row['recorded_checks'] = checks
+    row['reusable_checks'] = [
+        check for check in checks
+        if check.get('model_sha256') in model_digests
+        and check.get('result') == 'PASS' and check.get('evidence')
+        and (not record.get('source_revision') or check.get('source_revision') == record['source_revision'])
+    ]
+    return row
+
+
 def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,configuration=None,*,prepared=None):
     """Use attributed file links first; block construction on discovered candidates."""
     cad_root=Path(cad_root).resolve();job=job or {};files, stems = prepared or _prepare(inventory)
@@ -187,7 +214,8 @@ def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,config
             if name==configuration:continue
             for key in ['model','output','native_model']:
                 if declaration.get(key):other_scoped_links.append((name,str(resolve_locator(declaration[key],cad_root,root_map))))
-        scoped_matches=[files[p] for p in dict.fromkeys(scoped_links) if p in files and files[p]['role']=='3d_model_file' and files[p]['bytes']>0]
+        shared_paths = set(scoped_links) & {path for _, path in other_scoped_links}
+        scoped_matches=[files[p] for p in dict.fromkeys(scoped_links) if p in files and files[p]['role']=='3d_model_file' and files[p]['bytes']>0 and p not in shared_paths]
         other_matches=[]
         for name,path in dict.fromkeys(other_scoped_links):
             if path in files and files[path]['role']=='3d_model_file' and files[path]['bytes']>0:
@@ -205,7 +233,7 @@ def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,config
         if sheet.is_file():
             for target in re.findall(r'\]\(([^)]+)\)',sheet.read_text()):
                 if target.startswith(('http:','https:')):continue
-                if Path(target).suffix.lower() in MODEL_SUFFIXES:
+                if Path(target).suffix.lower() in MODEL_SUFFIXES | DRAWING_SUFFIXES:
                     unscoped_links.append(str(resolve_locator(target,sheet.parent,root_map)))
         scoped_paths=set(scoped_links)|{path for _,path in other_scoped_links}
         unscoped_link_models=[files[p] for p in dict.fromkeys(unscoped_links)
@@ -214,10 +242,11 @@ def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,config
         codes={compact(v) for v in [part['id']]+re.findall(r'[A-Za-z]*\d[A-Za-z0-9.\-]*',part['name']) if len(compact(v))>=4}
         unscoped_candidates=[p for p in inventory if p['role']=='3d_model_file' and p['bytes']>0
             and p['path'] not in scoped_paths and any(v in stems[p['path']] for v in codes)]
-        blockers={p['path']:p for p in unscoped_link_models+unscoped_candidates}
+        shared_models = [model['model'] for model in other_matches if model['model']['path'] in shared_paths]
+        blockers={p['path']:p for p in unscoped_link_models+unscoped_candidates+shared_models}
         candidates,reviewed_candidates,unmatched_candidate_reviews=_apply_candidate_reviews(
             list(blockers.values()),job,root_map or {},
-            protected_paths=[p['path'] for p in unscoped_link_models])
+            protected_paths=[p['path'] for p in unscoped_link_models+shared_models])
         reference_paths=dict.fromkeys(scoped_links+unscoped_links)
         references=[files[p] for p in reference_paths if p in files and files[p]['role']=='2d_reference']
         selected_state=selected.get('state','NOT_STARTED')
@@ -225,23 +254,25 @@ def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,config
         elif candidates:action='REVIEW_EXISTING_CANDIDATES'
         elif selected_state=='DONE':action='LOCATE_COMPLETED_MODEL'
         else:action='NEW_MODEL_REQUIRED'
-        return dict(part_id=part['id'],part_name=part['name'],recorded_state=selected_state,
+        return reconciliation(dict(part_id=part['id'],part_name=part['name'],recorded_state=selected_state,
             action=action,configuration=configuration,models=scoped_matches,
             other_configuration_models=other_matches,candidates=candidates,references_2d=references,
             reviewed_candidates=reviewed_candidates,
             unmatched_candidate_reviews=unmatched_candidate_reviews,
-            input_sheet=str(sheet),filesystem_model_files_checked=len(inventory))
+            input_sheet=str(sheet),filesystem_model_files_checked=len(inventory),
+            direct_model_paths=scoped_links), selected)
 
     links=[]
     for key in ['model','output','native_model']:
         if job.get(key):links.append(str(resolve_locator(job[key],cad_root,root_map)))
     if part.get('existing_cad'):
         links.append(str(resolve_locator(part['existing_cad'],cad_root,root_map)))
+    direct_links = links.copy()
     sheet=resolve_locator(part['file'],Path(index_path).resolve().parent,root_map)
     if sheet.is_file():
         for target in re.findall(r'\]\(([^)]+)\)',sheet.read_text()):
             if target.startswith(('http:','https:')):continue
-            if Path(target).suffix.lower() in MODEL_SUFFIXES:
+            if Path(target).suffix.lower() in MODEL_SUFFIXES | DRAWING_SUFFIXES:
                 links.append(str(resolve_locator(target,sheet.parent,root_map)))
     matches=[files[p] for p in dict.fromkeys(links) if p in files and files[p]['role']=='3d_model_file' and files[p]['bytes']>0]
     references=[files[p] for p in dict.fromkeys(links) if p in files and files[p]['role']=='2d_reference']
@@ -256,35 +287,72 @@ def start_check(part,index_path,cad_root,inventory,job=None,root_map=None,config
     elif job.get('state')=='DONE' or part.get('cad_state')=='DONE':action='LOCATE_COMPLETED_MODEL'
     elif candidates:action='REVIEW_EXISTING_CANDIDATES'
     else:action='NEW_MODEL_REQUIRED'
-    return dict(part_id=part['id'],part_name=part['name'],recorded_state=job.get('state','NOT_STARTED'),
+    return reconciliation(dict(part_id=part['id'],part_name=part['name'],recorded_state=job.get('state',part.get('cad_state','NOT_STARTED')),
                 action=action,models=matches,candidates=candidates,references_2d=references,
                 reviewed_candidates=reviewed_candidates,
                 unmatched_candidate_reviews=unmatched_candidate_reviews,
                 input_sheet=str(sheet),filesystem_model_files_checked=len(inventory),
-                geometry_requirement=non_geometric)
+                direct_model_paths=direct_links,
+                geometry_requirement=non_geometric,
+                declared_configurations=sorted(_declared_configurations(job)) if job.get('configurations') else []), job)
 
 
 def audit(index_path,work_index,cad_root,project_root,root_map=None,configuration=None,part_id=None):
     parts=load_index(index_path);work=read_json(work_index);jobs={p['part_id']:p for p in work['jobs']}
+    if len(jobs) != len(work['jobs']):
+        raise ValueError('Duplicate component identity in work records')
     root_map=selected_roots(root_map, project=project_root, cad=cad_root,
                             index=index_path, work_index=work_index)
-    inventory=inventory_models(project_root)
+    project, cad = Path(project_root).resolve(), Path(cad_root).resolve()
+    if project.is_relative_to(cad):
+        inventory = inventory_models(cad)
+    else:
+        inventory = inventory_models(project)
+        if not cad.is_relative_to(project):
+            inventory.extend(inventory_models(cad))
     if configuration is not None and not part_id:
         raise ValueError('--configuration requires --id')
     prepared = _prepare(inventory)
     components=[start_check(p['record'],index_path,cad_root,inventory,jobs.get(p['id']),root_map,
         configuration if configuration is not None and p['id']==part_id else None, prepared=prepared) for p in parts]
     owners={}
+    known_models = {model['path'] for model in inventory if model['role'] == '3d_model_file'}
     for row in components:
-        for model in row['models']:owners.setdefault(model['path'],set()).add(row['part_id'])
+        part = row['part_id']
+        direct = set(row['direct_model_paths'])
+        job = jobs.get(part, {})
+        for declaration in job.get('configurations', []):
+            direct.update(str(resolve_locator(declaration[key], cad, root_map))
+                          for key in ('model', 'output', 'native_model') if declaration.get(key))
+        for path in direct & known_models:
+            owners.setdefault(path, set()).add(part)
     for row in components:
-        dependencies=set(jobs.get(row['part_id'],{}).get('geometry_inputs',[]))
-        related=[m for m in row['candidates'] if owners.get(m['path'],set()) & dependencies]
+        part = row['part_id']
+        dependencies=set(jobs.get(part,{}).get('geometry_inputs',[]))
+        foreign = {
+            model['path']: owners[model['path']] - {part}
+            for model in row['candidates'] + row['models']
+            if model['path'] not in row['direct_model_paths']
+            and owners.get(model['path'], set()) - {part}
+        }
+        related=[m for m in row['candidates'] + row['models']
+                 if m['path'] in foreign and foreign[m['path']] <= dependencies
+                 and m not in row['model_revision_conflicts']]
+        conflicts = [dict(model, indexed_owners=sorted(foreign[model['path']]))
+                     for model in row['models']
+                     if model['path'] in foreign and model not in related]
         row['dependency_models']=related
-        row['candidates']=[m for m in row['candidates'] if m not in related]
+        row['models']=[m for m in row['models'] if m not in related and m['path'] not in foreign]
+        row['reusable_checks']=[check for check in row['reusable_checks']
+                               if any(check['model_sha256']==m['sha256'] for m in row['models'])]
+        row['candidates']=[m for m in row['candidates'] if m not in related] + conflicts
+        if row['action']=='SKIP_EXISTING_MODEL' and not row['models']:
+            row['action']='REVIEW_EXISTING_CANDIDATES'
         if row['action']=='REVIEW_EXISTING_CANDIDATES' and not row['candidates']:
             if row.get('geometry_requirement') is not None:
                 row['action']='SKIP_NON_GEOMETRIC'
+            elif row['recorded_state']=='DONE':
+                row['action']='LOCATE_COMPLETED_MODEL'
             else:
                 row['action']='NEW_MODEL_REQUIRED'
     return dict(inventory=inventory,components=components)

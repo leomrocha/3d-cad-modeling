@@ -23,6 +23,61 @@ class ExistingModelTests(unittest.TestCase):
         self.part['existing_cad']='parts/existing.dwg'
         result=self.check({'state':'NOT_STARTED'})
         self.assertEqual(result['action'],'SKIP_EXISTING_MODEL');self.assertEqual(result['models'][0]['path'],str(p))
+
+    def test_existing_model_revision_and_checks_bind_to_observed_bytes(self):
+        model = self.cad / 'parts' / 'fixture.step'
+        model.write_bytes(b'current geometry')
+        digest = hashlib.sha256(model.read_bytes()).hexdigest()
+        current = dict(model_sha256=digest, result='PASS', evidence='verified source check')
+        stale = dict(current, model_sha256='0' * 64)
+        job = dict(model=str(model), model_sha256=digest, checks=[current, stale])
+        report = self.check(job)
+        self.assertEqual(report['reusable_checks'], [current])
+        self.assertEqual(report['recorded_checks'], [current, stale])
+        model.write_bytes(b'changed geometry')
+        report = self.check(job)
+        self.assertEqual(report['action'], 'REVIEW_EXISTING_CANDIDATES')
+        self.assertEqual(report['model_revision_conflicts'][0]['path'], str(model))
+        self.assertEqual(report['reusable_checks'], [])
+
+    def test_drawing_link_cannot_supply_a_model(self):
+        drawing = self.cad / 'parts' / 'C001-interface.dxf'
+        drawing.write_text('fixture drawing')
+        self.sheet.write_text(f'[Drawing]({drawing})')
+        result = self.check()
+        self.assertEqual(result['action'], 'NEW_MODEL_REQUIRED')
+        self.assertEqual([row['path'] for row in result['references_2d']], [str(drawing)])
+
+    def test_input_sheet_dependency_link_preserves_the_actual_model_owner(self):
+        model = self.cad / 'parts' / 'motor.step'
+        model.write_bytes(b'motor fixture')
+        self.sheet.write_text(f'[Mounting reference]({model})')
+        motor = dict(id='M', name='Motor fixture', file='motor.md', existing_cad=str(model))
+        self.index.write_text(json.dumps([self.part, motor]))
+        work = self.root / 'work.json'
+        work.write_text(json.dumps({'jobs': [{'part_id': 'C001', 'geometry_inputs': ['M']}]}))
+        rows = {row['part_id']: row for row in audit(self.index, work, self.cad, self.root)['components']}
+        self.assertEqual(rows['C001']['models'], [])
+        self.assertEqual(rows['C001']['action'], 'NEW_MODEL_REQUIRED')
+        self.assertEqual(rows['C001']['dependency_models'][0]['path'], str(model))
+        self.assertEqual(rows['M']['models'][0]['path'], str(model))
+        work.write_text(json.dumps({'jobs': [{'part_id': 'C001'}]}))
+        rows = {row['part_id']: row for row in audit(self.index, work, self.cad, self.root)['components']}
+        self.assertEqual(rows['C001']['models'], [])
+        self.assertEqual(rows['C001']['action'], 'REVIEW_EXISTING_CANDIDATES')
+        self.assertEqual(rows['C001']['candidates'][0]['indexed_owners'], ['M'])
+        self.assertEqual(rows['M']['action'], 'SKIP_EXISTING_MODEL')
+
+    def test_same_file_linked_to_two_configurations_requires_identity_check(self):
+        model = self.cad / 'parts' / 'C001-shared.step'
+        model.write_bytes(b'one model')
+        job = {'configurations': [
+            {'name': 'left', 'model': str(model)}, {'name': 'right', 'model': str(model)},
+        ]}
+        report = self.config_check(job, 'left')
+        self.assertEqual(report['action'], 'REVIEW_EXISTING_CANDIDATES')
+        self.assertEqual(report['models'], [])
+        self.assertEqual(report['candidates'][0]['path'], str(model))
     def test_native_solidworks_parts_and_assemblies(self):
         for suffix in ('.SLDPRT', '.SLDASM'):
             with self.subTest(suffix=suffix):

@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Read assembly evidence and select the next check for the requested decision."""
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+
+from model_plan import plan as component_plan
+from component_records import feature_state, scoped_features
+from part_index import read_json
+
+
+PRIORITIES = {"contradiction": 0, "shared_datum": 1, "local": 2}
+STAGE_FIELDS = {
+    "project", "route_id", "route_revision", "stage_id",
+    "artifact_revision", "authorization_event_id",
+}
+COMPONENT_OPERATIONS = {
+    "SELECT_OPERATION", "GENERATE_FROM_TEMPLATE", "RESUME_INTERRUPTED_JOB", "REVIEW_CONVERSION",
+}
+
+
+def occurrence_path(value):
+    if not isinstance(value, list) or not value or any(
+        not isinstance(item, str) or not item.strip() or "/" in item for item in value
+    ):
+        raise ValueError("Occurrence paths require a list of occurrence IDs")
+    return tuple(value)
+
+
+def feature_key(entry):
+    feature = entry["feature"]
+    if not isinstance(feature, str) or not feature.strip():
+        raise ValueError("Feature ID must be text")
+    return occurrence_path(entry["occurrence_path"]), feature
+
+
+def placement_record(entry):
+    placement = entry["placement"]
+    if not isinstance(placement, dict) or not all(key in placement for key in ("unit", "origin", "axes", "pose")):
+        raise ValueError("Placement requires units, origin, axes and pose")
+    if not isinstance(placement["unit"], str) or not placement["unit"].strip() or not placement["pose"]:
+        raise ValueError("Placement requires a unit and a pose identity")
+    axes = placement["axes"]
+    if not isinstance(axes, list) or len(axes) != 3:
+        raise ValueError("Placement axes require three XYZ vectors")
+    for vector in [placement["origin"], *axes]:
+        if not isinstance(vector, list) or len(vector) != 3 or any(
+            type(value) not in (int, float) or not math.isfinite(value) for value in vector
+        ):
+            raise ValueError("Placement origin and axes require finite XYZ coordinates")
+    state = entry["geometry_state"]
+    if state not in ("nominal", "actual"):
+        raise ValueError("Occurrence geometry state must be nominal or actual")
+    return dict(placement, geometry_state=state)
+
+
+def blockers(nodes):
+    """Return observation prerequisites and their transitive dependents."""
+    reverse = {key: set() for key in nodes}
+    for key, node in nodes.items():
+        for prerequisite in node["prerequisite_keys"]:
+            if prerequisite in reverse:
+                reverse[prerequisite].add(key)
+
+    def downstream(key, visiting):
+        if key in visiting:
+            raise ValueError("Feature prerequisite cycle at " + repr(key))
+        if key not in dependents:
+            all_dependents = reverse[key].copy()
+            for item in reverse[key]:
+                all_dependents.update(downstream(item, visiting | {key}))
+            dependents[key] = all_dependents
+        return dependents[key]
+
+    dependents = {}
+    for key in nodes:
+        downstream(key, set())
+    return dependents
+
+
+def next_operation(node, component, attempt):
+    row = node["assessment"]
+    if attempt and attempt.get("state") in ("UNCERTAIN", "RUNNING"):
+        if not attempt.get("request_id"):
+            raise ValueError("Uncertain or running operation requires the original request ID")
+        return {"operation": "recover original operation", "request_id": attempt["request_id"]}
+    if row["state"] != "OPEN":
+        return None
+    if (attempt and attempt.get("input_sha256") == row["input_sha256"]
+            and attempt.get("prerequisite_pins", []) == node["prerequisite_pins"]):
+        node["stop_reason"] = "previous attempt requires new evidence"
+        return None
+    if node["unresolved_prerequisites"]:
+        node["stop_reason"] = "resolve feature prerequisites"
+        return None
+    spec = node["source_feature"]
+    if row.get("reason") in {
+        "required job feature missing from occurrence inventory",
+        "requires a discipline assessment of the stack or geometric zone",
+    } and not row.get("discipline_procedure"):
+        node["stop_reason"] = row["reason"]
+        return None
+    if component["action"] != "REUSE_EXISTING_MODEL":
+        if component["action"] in COMPONENT_OPERATIONS:
+            return dict(operation=component["action"], component_operation=component.get("operation"))
+        node["stop_reason"] = component["summary"]
+        return None
+    operation = row.get("next_observation") or row.get("discipline_procedure")
+    if row.get("reason") in {
+        "missing source or dependency", "missing applicable tolerance record",
+        "tolerance characteristic or unit differs from the source inventory",
+        "select the applicable nominal or surveyed dimension",
+    } or (row.get("reason") or "").startswith("tolerance "):
+        node["stop_reason"] = row["reason"]
+        return None
+    if row.get("reason") == "requires a discipline assessment of the stack or geometric zone":
+        if not operation:
+            node["stop_reason"] = row["reason"]
+            return None
+    elif row.get("reason") == "incomplete representation":
+        node["required_representation"] = "detailed"
+        operation = spec.get("revision_operation")
+    if not operation:
+        operation = spec.get("operation") if row.get("reason") != "incomplete representation" else None
+    if not operation:
+        node["stop_reason"] = row.get("reason", "missing observation procedure")
+        return None
+    return dict(operation=operation)
+
+
+def check_prerequisites(nodes):
+    """Require current prerequisite receipts before reusing a dependent receipt."""
+    visited = set()
+
+    def check(key):
+        if key in visited:
+            return
+        node = nodes[key]
+        pending, pins = [], []
+        for parent, feature in node["prerequisite_keys"]:
+            prerequisite = parent, feature
+            ref = dict(occurrence_path=list(parent), feature=feature)
+            if prerequisite in nodes:
+                check(prerequisite)
+                row = nodes[prerequisite]["assessment"]
+                if row["state"] == "PASS":
+                    receipt = json.dumps(row["check"], sort_keys=True, allow_nan=False)
+                    pins.append(dict(ref, receipt_sha256=hashlib.sha256(receipt.encode()).hexdigest()))
+                    continue
+            pending.append(ref)
+        node["unresolved_prerequisites"] = pending
+        node["prerequisite_pins"] = pins
+        assessment = node["assessment"]
+        if node["prerequisite_keys"] and assessment["state"] in ("PASS", "FAIL") and (
+            pending or assessment["check"].get("prerequisite_pins") != pins
+        ):
+            assessment.update(state="OPEN", reason="missing or stale prerequisite receipt")
+            assessment.pop("check")
+            assessment.pop("comparison", None)
+            assessment.pop("geometry_action", None)
+        visited.add(key)
+
+    for key in nodes:
+        check(key)
+
+
+def occurrence_scope(entries, purpose):
+    """Include transitive prerequisites in each occurrence before component readiness."""
+    required = {}
+    pending = []
+    for path, entry in entries.items():
+        active, _ = scoped_features(
+            entry["inventory"], purpose, entry.get("feature_ids"), allow_empty=True,
+        )
+        required[path] = set()
+        pending.extend((path, feature) for feature in active)
+    while pending:
+        path, feature = pending.pop()
+        if path not in entries or feature not in entries[path]["inventory"] or feature in required[path]:
+            continue
+        required[path].add(feature)
+        spec = entries[path]["inventory"][feature]
+        pending.extend(feature_key(ref) for ref in spec.get("prerequisites", []))
+    return required
+
+
+def plan(request):
+    """Recompute the eligible observations from the current revision and check receipts."""
+    request = Path(request).resolve()
+    data = read_json(request)
+    stage = data["stage"]
+    if not isinstance(stage["stage_ref"], dict) or set(stage["stage_ref"]) != STAGE_FIELDS or not all(stage["stage_ref"].values()):
+        raise ValueError("Supply the selected stage reference")
+    if stage["status"] not in ("ELIGIBLE", "BLOCKED"):
+        raise ValueError("Use the stage eligibility result from the project")
+    purpose = stage["purpose"]
+    if purpose not in ("spatial", "interface", "exact"):
+        raise ValueError("Specify spatial, interface or exact purpose")
+    if not isinstance(data["occurrences"], list) or not data["occurrences"]:
+        raise ValueError("Supply the affected component occurrences")
+
+    entries = {}
+    for entry in data["occurrences"]:
+        path = occurrence_path(entry["path"])
+        if path in entries:
+            raise ValueError("Duplicate occurrence path")
+        entries[path] = entry
+    required = occurrence_scope(entries, purpose)
+    occurrences, nodes, attempts = {}, {}, {}
+    for path, entry in entries.items():
+        placement = placement_record(entry)
+        component = component_plan(request.parent / entry["component_request"], review=dict(
+            occurrence="/".join(path), domain=entry["domain"], placement=placement,
+            representation=entry["representation"], inventory=entry["inventory"],
+            revisions=entry["revisions"], checks=entry.get("checks", {}), purpose=purpose,
+            feature_ids=entry.get("feature_ids"), prerequisite_ids=sorted(required[path]),
+            allow_empty=True,
+        ))
+        prior = {}
+        for attempt in entry.get("attempts", []):
+            if attempt["feature"] in prior:
+                raise ValueError("Supply the latest attempt for each feature")
+            prior[attempt["feature"]] = attempt
+        review = component.get("purpose_review", {})
+        occurrences[path] = dict(
+            occurrence_path=list(path), placement=placement, component=component,
+            omitted_features=review.get("omitted_features", {}),
+            reusable_evidence={}, checks={}, next_operation=None,
+        )
+        for feature, assessment in review.get("purposes", {}).get(purpose, {}).get("features", {}).items():
+            spec = component["feature_inventory"][feature]
+            priority = spec.get("priority", "local")
+            if priority not in PRIORITIES:
+                raise ValueError("Feature priority must be contradiction, shared_datum or local")
+            key = path, feature
+            attempts[key] = prior.get(feature)
+            nodes[key] = dict(
+                occurrence_path=list(path), feature=feature, assessment=assessment,
+                source_feature=spec, priority=priority,
+                prerequisite_keys=[feature_key(ref) for ref in spec.get("prerequisites", [])],
+            )
+    dependents = blockers(nodes)
+    check_prerequisites(nodes)
+    eligible = []
+    contradiction = any(
+        node["assessment"]["state"] == "FAIL" and node["priority"] == "contradiction"
+        for node in nodes.values()
+    )
+    stop_on_failure = stage.get("stop_on_contradiction") is True
+    for key, node in sorted(nodes.items()):
+        path, feature = key
+        occurrence = occurrences[path]
+        node.pop("prerequisite_keys")
+        if node["assessment"]["state"] == "PASS" and not node["unresolved_prerequisites"]:
+            occurrence["reusable_evidence"][feature] = node["assessment"]["check"]
+        if stage["status"] == "BLOCKED":
+            node["stop_reason"] = "stage eligibility blocks scheduling"
+        elif contradiction and stop_on_failure:
+            node["stop_reason"] = "verified contradiction settles the decision"
+        else:
+            operation = next_operation(node, occurrence["component"], attempts[key])
+            if operation is not None:
+                open_dependents = sum(nodes[item]["assessment"]["state"] == "OPEN" for item in dependents[key])
+                rank = (PRIORITIES[node["priority"]], -open_dependents, path, feature)
+                eligible.append((rank, dict(operation, occurrence_path=list(path), feature=feature,
+                                            input_sha256=node["assessment"]["input_sha256"],
+                                            prerequisite_pins=node["prerequisite_pins"])))
+        occurrence["checks"][feature] = node
+    ordered = [operation for _, operation in sorted(eligible)]
+    for operation in ordered:
+        occurrence = occurrences[tuple(operation["occurrence_path"])]
+        if occurrence["next_operation"] is None:
+            occurrence["next_operation"] = operation
+    for occurrence in occurrences.values():
+        rows = list(occurrence["checks"].values())
+        component = occurrence["component"]
+        if "purpose_review" in component:
+            review = component["purpose_review"]["purposes"][purpose]
+            review["state"] = feature_state(review["features"])
+            component["unresolved_checks"] = {
+                feature: row for feature, row in review["features"].items()
+                if row["state"] != "PASS"
+            }
+        if occurrence["next_operation"] is not None:
+            occurrence["stop_reason"] = None
+        elif not rows:
+            occurrence["stop_reason"] = occurrence["component"]["summary"]
+        elif any(row.get("unresolved_prerequisites") or row["assessment"]["state"] == "OPEN" for row in rows):
+            occurrence["stop_reason"] = "unresolved observation or prerequisite"
+        else:
+            occurrence["stop_reason"] = "requested feature evidence suffices"
+    stop_reason = None
+    if stage["status"] == "BLOCKED":
+        stop_reason = "stage eligibility blocks scheduling"
+    elif contradiction and stop_on_failure:
+        stop_reason = "verified contradiction settles the decision"
+    elif not ordered:
+        stop_reason = (
+            "unresolved observation or prerequisite" if any(
+                row["stop_reason"] != "requested feature evidence suffices" for row in occurrences.values()
+            ) else "requested evidence suffices"
+        )
+    return dict(
+        stage=stage, occurrences=[occurrences[key] for key in sorted(occurrences)],
+        next_operation=ordered[0] if ordered else None, stop_reason=stop_reason,
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("request", type=Path)
+    try:
+        print(json.dumps(plan(parser.parse_args().request), indent=2, allow_nan=False))
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        parser.error(str(error))

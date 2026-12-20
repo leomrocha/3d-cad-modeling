@@ -188,7 +188,7 @@
     },
     "references/job-planning.md": {
       "source": "references/job-planning.md",
-      "sha256": "7833d836e4c235a7c32a691055d0b7b164291e78e47f3e18fedb2d347588c2bc"
+      "sha256": "fd1488e38c93cdde7c8bd334bac18663a88a1ef5ad81f4e323b1840ce6f3be0c"
     },
     "references/manufacturer-assembly.md": {
       "source": "references/manufacturer-assembly.md",
@@ -334,6 +334,10 @@
       "source": "scripts/assembly_occurrences.py",
       "sha256": "8ceba29c5974eb76aa13c3f83853e80ad22d55c9ceb0e40cebd3d2c92fbdf4e4"
     },
+    "scripts/assembly_plan.py": {
+      "source": "scripts/assembly_plan.py",
+      "sha256": "4e37ee5d34f48d3208f9f834c30e0c0a1ea84431d2292eecc769477cc6967d37"
+    },
     "scripts/assembly_repair.py": {
       "source": "scripts/assembly_repair.py",
       "sha256": "4fd3cad5cb0c809900f20fef9ad4e3d3a9af2b167c488825283354b92b8a5727"
@@ -468,7 +472,7 @@
     },
     "scripts/component_records.py": {
       "source": "scripts/component_records.py",
-      "sha256": "2b06f6fcd5213572b91856c6043744f3974e0a05619310c78a3c5149dbe3c5a0"
+      "sha256": "3b6b61131389ea15509cd761971fdb4deb9cff55778d0374bf9def0bad2d3b3c"
     },
     "scripts/conical_washer_profile.py": {
       "source": "scripts/conical_washer_profile.py",
@@ -604,11 +608,11 @@
     },
     "scripts/model_inventory.py": {
       "source": "scripts/model_inventory.py",
-      "sha256": "2a9d4b56a43683e1fab8021f33f313229ebd99c66bfacd8ff64769c3df082cc8"
+      "sha256": "b74e99d4ebee307743ba3b5e59d610c9c2e61a01eac7568a16ae8541e8f78508"
     },
     "scripts/model_plan.py": {
       "source": "scripts/model_plan.py",
-      "sha256": "3966dc236e9974e9db1d5b5e4ee11847d99d60e42a93d60211bb5723a63102c0"
+      "sha256": "0f8af29360bb876a79e94999e05e30f460fe3c2415d61847df11cafd91b8c16d"
     },
     "scripts/mounting_pattern.py": {
       "source": "scripts/mounting_pattern.py",
