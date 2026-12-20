@@ -265,6 +265,14 @@ For a fixed-axis rotation sampled at increasing angles, `sampled_rotation_cleara
 
 ## Modeling job automation
 
+Assembly planning shares the scanned inventory, prepared lookup and reconciled audit within a batch. Carry the resulting `inventory_pin` into the reviewed batch request. The batch writer checks the inventory and linked records before the effect. [Model inventory](../scripts/model_inventory.py)
+
+Use the definition key to identify a shared part by source digest, configuration, local geometry parameters, units and construction method revision. A placement records the occurrence path and its local, parent and world transforms. [Assembly occurrences](../scripts/assembly_occurrences.py)
+
+Use `revision_checks` with a scene, the optional previous result and the caller's observation function. Supply occurrence bounds in one unit, actual revision digests, the observation method revision and the applicable source dependencies. The function retains all occurrence pairs and reports observed and reused checks for measurements, placements, interactions, visibility and decisions. [Assembly verification](../scripts/assembly_verification.py)
+
+Keep the geometry predecessor under `after`. Use `evidence_after` for additional correction evidence. Each evidence parent must pass before the dependent edit runs. [Correction sequence](../scripts/correction_sequence.py)
+
 [Operation planning](../scripts/model_plan.py) combines project inventory, feature readiness, provider availability and template previews. [Assembly planning](../scripts/assembly_plan.py) calls the component planner for each occurrence after deriving the requested feature and prerequisite scope, then selects the next check for the requested stage. [Table compilation](../scripts/table_recipe.py) maps reviewed variant cells to recipe parameters and source records. See the [request format](../skills/cad-ocs-engineering/references/job-planning.md).
 
 The [CAD reader descriptors](../scripts/cad_review_contracts.json) name each reader, its runner, input and output contracts, dependency files, Python modules and verification fields. Catalogue qualification verifies the callable and permitted operation for the declared runner. The command `cad-reader OPERATION` reports the status in the selected catalogue. To create a data-only purpose request from validated assembly evidence, run `cad_review.py ASSEMBLY_RESULT.json --assembly-occurrence PATH`.

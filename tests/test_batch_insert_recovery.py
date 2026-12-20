@@ -1,12 +1,15 @@
 """Exercise actual DXF insertion, interruption, journal reuse and stale seats."""
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, os.environ.get(
+    "CAD_REVISION_TEST_SCRIPTS", str(Path(__file__).resolve().parents[1] / "scripts"),
+))
 import batch_insert_recovery as recovery
 
 
@@ -40,6 +43,38 @@ class InsertRecoveryTest(unittest.TestCase):
         self.assertEqual(results["first"]["count"], 1)
         self.assertEqual(recovery.resume(self.job), results)
         self.assertEqual(len(recovery.Journal(self.job / "requests.jsonl").requests), 3)
+
+    def test_shared_definition_and_independent_placement_after_interrupted_move(self):
+        import ezdxf
+        import batch_dxf_placement as placement
+
+        inserted = recovery.resume(self.job)
+        source = self.job / "model.dxf"
+        first = inserted["first"]["handles"][0]
+        second = inserted["dependent"]["handles"][0]
+        digest = recovery.file_digest(source)
+        revision = dict(model=str(source), model_unit="mm", revision=digest,
+                        selection={"scope": [], "paths": [[first]]}, assignments={first: "moved"})
+        positions = dict(unit="mm", reference="fixture datum",
+                         frame={"x": [1, 0, 0], "y": [0, 1, 0]},
+                         positions=[dict(id="moved", xyz=[12, 4, 0])])
+        review = placement.review(revision, positions, {"operations": []})
+        moved = self.job.parent / "moved"
+        placement.start(review, moved, "fixture", sample=True)
+        with self.assertRaises(InterruptedError):
+            placement.resume(moved, after_save=lambda _: self.interrupt())
+        key, = recovery.Journal(moved / "requests.jsonl").requests
+        work = []
+        readings = placement.resume(moved, after_save=work.append)
+        self.assertEqual(work, [])
+        self.assertEqual(readings[first]["request_id"], key)
+        self.assertEqual(len(recovery.Journal(moved / "requests.jsonl").requests), 1)
+        old, new = [ezdxf.readfile(file) for file in (source, moved / "result.dxf")]
+        self.assertEqual(new.entitydb[first].dxf.name, new.entitydb[second].dxf.name)
+        self.assertEqual(old.blocks["pin"].block.dxf.handle, new.blocks["pin"].block.dxf.handle)
+        self.assertEqual(new.entitydb[second].dxf.insert, old.entitydb[second].dxf.insert)
+        self.assertAlmostEqual(placement.resolve_frame(new, first)[2][0][3], 12)
+        self.assertEqual(recovery.file_digest(source), digest)
 
     def interrupt(self):
         raise InterruptedError

@@ -8,7 +8,7 @@ from pathlib import Path
 from component_records import purpose_review, readiness
 from catalogue_candidates import lookup
 from job_paths import selected_roots
-from model_inventory import audit
+from model_inventory import InventoryBatch, audit, inventory_roots
 from operation_catalogue import load, location
 from part_index import read_json
 from sculta_ifc_recipe import preview_size
@@ -29,14 +29,15 @@ ROUTES = {
 }
 
 
-def plan(request, *, review=None):
-    result = _plan(request, review=review)
+def plan(request, *, review=None, inventory_batch=None, reviewed_sources=()):
+    result = _plan(request, review=review, inventory_batch=inventory_batch, reviewed_sources=reviewed_sources)
     result["summary"] = ROUTES[result["action"]]
     return result
 
 
-def _plan(request, *, review=None):
-    request = Path(request).resolve()
+def _plan(request, *, review=None, inventory_batch=None, reviewed_sources=()):
+    request_locator = Path(request).absolute()
+    request = request_locator.resolve()
     data = read_json(request)
     if review is None:
         review = data.get("review")
@@ -46,6 +47,10 @@ def _plan(request, *, review=None):
 
     part = data["id"]
     config = data.get("configuration")
+    if inventory_batch is None and "batch" in data:
+        inventory_batch = InventoryBatch()
+    if inventory_batch is not None:
+        inventory_batch.file_digest(request_locator)
     roots = selected_roots(
         project=path("project"),
         cad=path("cad"),
@@ -60,6 +65,7 @@ def _plan(request, *, review=None):
         roots,
         config,
         part,
+        batch=inventory_batch,
     )
     (row,) = [r for r in report["components"] if r["part_id"] == part]
     result = dict(
@@ -80,6 +86,8 @@ def _plan(request, *, review=None):
             questions=["Select the exact configuration for each occurrence"],
         )
     active = None
+    if inventory_batch is not None and "job" in data:
+        inventory_batch.file_digest(path("job"))
     job = (
         read_json(path("job"))
         if "job" in data and (action == "NEW_MODEL_REQUIRED" or review is not None)
@@ -112,6 +120,14 @@ def _plan(request, *, review=None):
             },
         )
     catalogue_path = path("catalogue") if "catalogue" in data else location()
+    reviewed_files = [
+        request_locator, path("index"), path("work_index"), catalogue_path, location(),
+        *map(Path, reviewed_sources), *map(Path, report["linked_inputs"]),
+        *(path(name) for name in ("job", "recipe", "template", "conversion", "qualification", "batch") if name in data),
+    ]
+    if inventory_batch is not None:
+        for source in reviewed_files:
+            inventory_batch.file_digest(source)
     try:
         catalogue = load(catalogue_path)
     except (OSError, ValueError, TypeError) as error:
@@ -135,10 +151,19 @@ def _plan(request, *, review=None):
             )
 
         try:
+            asset_root = Path(resource["location"])
+            reviewed_files.extend(
+                asset_root / name for name in ("catalogue.json", "catalogue.sqlite", "catalogue.sqlite-wal")
+            )
+            if inventory_batch is not None:
+                for source in reviewed_files[-3:]:
+                    inventory_batch.file_digest(source)
             snapshot = lookup(
-                None, Path(resource["location"]), part, include_record=matches
+                None, asset_root, part, include_record=matches
             )
             for candidate in snapshot["candidates"]:
+                if candidate.get("file"):
+                    reviewed_files.append(asset_root / candidate["file"])
                 variant = candidate.get("variant")
                 if isinstance(variant, dict):
                     variant = variant.get("configuration")
@@ -147,6 +172,10 @@ def _plan(request, *, review=None):
             result["catalogues"][resource["id"]] = snapshot
         except (ValueError, KeyError, OSError) as exc:
             result["exclusions"].append(dict(resource=resource["id"], reason=str(exc)))
+    if inventory_batch is not None:
+        result["inventory_pin"] = inventory_batch.freshness(
+            inventory_roots(path("project"), path("cad")), reviewed_files,
+        )
     if action == "SKIP_EXISTING_MODEL":
         result["action"] = "REUSE_EXISTING_MODEL"
         result["reusable_evidence"] = row["reusable_checks"]
@@ -174,6 +203,11 @@ def _plan(request, *, review=None):
             questions=["Supply the component feature job"],
         )
     ready = readiness(job, roots, job_path=path("job"), active_features=active)
+    if inventory_batch is not None:
+        reviewed_files.extend(Path(item["path"]) for item in ready["source_observations"])
+        result["inventory_pin"] = inventory_batch.freshness(
+            inventory_roots(path("project"), path("cad")), reviewed_files,
+        )
     result.update(readiness=ready, questions=ready["questions"])
     if ready["state"] != "SOURCE_READY":
         return dict(
@@ -294,7 +328,7 @@ def _plan(request, *, review=None):
             operation["output"],
         ):
             raise ValueError("Batch contract differs from selected operation")
-        result["batch"] = prepare(batch, catalogue).read()
+        result["batch"] = prepare(dict(batch, inventory_pin=result["inventory_pin"]), catalogue).read()
     return result
 
 

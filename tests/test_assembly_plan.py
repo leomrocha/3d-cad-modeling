@@ -9,11 +9,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_ROOT = Path(os.environ.get("CAD_ASSEMBLY_PLAN_TEST_SCRIPTS", ROOT / "scripts"))
 sys.path.insert(0, str(SCRIPT_ROOT))
 from assembly_plan import plan
+import model_inventory
+from model_plan import plan as component_plan
+from batch_request import require_fresh_inventory
 
 
 class AssemblyPlanning(unittest.TestCase):
@@ -70,6 +74,94 @@ class AssemblyPlanning(unittest.TestCase):
 
     def request(self):
         return self.write("assembly.json", self.data)
+
+    def test_batch_inventory_one_scan_and_audit_matches_fresh_component_plans(self):
+        second_model = self.root / "second.step"
+        second_model.write_bytes(b"fixture second model")
+        index = json.loads((self.root / "parts.json").read_text())
+        index.append(dict(id="second", name="Second fixture", file="other.md", existing_cad=second_model.name))
+        self.write("parts.json", index)
+        request = json.loads((self.root / "component.json").read_text())
+        self.write("second.json", dict(request, id="second"))
+        second = deepcopy(self.entry)
+        second.update(path=["frame", "second"], component_request="second.json")
+        self.data["occurrences"].append(second)
+        with patch.object(model_inventory, "inventory_models", wraps=model_inventory.inventory_models) as scan:
+            batch = self.plan()
+            repeated = self.plan()
+            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(batch["inventory_work"], {"scans": 1, "audits": 1})
+            self.assertEqual(repeated, batch)
+            fresh = {row["component"]["component"]["part_id"]: component_plan(
+                self.root / ("component.json" if row["component"]["component"]["part_id"] == "fixture" else "second.json")
+            ) for row in batch["occurrences"]}
+            self.assertEqual(scan.call_count, 4)
+        for row in batch["occurrences"]:
+            component = row["component"]
+            expected = fresh[component["component"]["part_id"]]
+            self.assertEqual(component["component"], expected["component"])
+            self.assertEqual(component["action"], expected["action"])
+
+    def test_move_rebinds_local_measurement_to_current_purpose_pose(self):
+        self.data["stage"]["purpose"] = "interface"
+        self.entry["feature_ids"] = ["face"]
+        measurement = dict(datum="fixture seat", unit="mm", point=[0, 0, 0])
+        self.receipt("face", measurement=measurement)
+        first = self.plan()["occurrences"][0]["reusable_evidence"]["face"]
+        self.entry["placement"].update(origin=[7, 0, 0], pose="new fixture seat")
+        moved = self.plan()
+        self.assertNotEqual(first["input_sha256"], moved["next_operation"]["input_sha256"])
+        self.assertEqual(moved["occurrences"][0]["reusable_evidence"], {})
+        self.receipt("face", measurement=measurement)
+        rebound = self.plan()["occurrences"][0]["reusable_evidence"]["face"]
+        self.assertEqual(rebound["input_sha256"], moved["next_operation"]["input_sha256"])
+        self.assertEqual(rebound["measurement"], first["measurement"])
+
+    def test_shared_variant_keeps_other_components_unscoped_model_owners(self):
+        (self.root / "sheet.md").write_text("[Supporting housing](example.step)")
+        self.write("parts.json", [
+            dict(id="fixture", name="Fixture", file="sheet.md"),
+            dict(id="support", name="Support", file="support.md", existing_cad="example.step"),
+        ])
+        self.write("work.json", dict(jobs=[
+            dict(part_id="fixture", configurations=[dict(name="base")], geometry_inputs=["support"]),
+            dict(part_id="support", configurations=[dict(name="base")]),
+        ]))
+        request = json.loads((self.root / "component.json").read_text())
+        self.write("component.json", dict(request, configuration="base"))
+        raw = dict(index_path=self.root / "parts.json", work_index=self.root / "work.json",
+                   cad_root=self.root, project_root=self.root, configuration="base", part_id="fixture")
+        with patch.object(model_inventory, "inventory_models", wraps=model_inventory.inventory_models) as scan:
+            batch = model_inventory.InventoryBatch()
+            shared = model_inventory.audit(**raw, batch=batch)["components"][0]
+            self.assertEqual(shared, model_inventory.audit(**raw, batch=batch)["components"][0])
+            self.assertEqual(scan.call_count, 1)
+        fresh = model_inventory.audit(**raw)["components"][0]
+        self.assertEqual(shared, fresh)
+        self.assertEqual(shared["action"], "NEW_MODEL_REQUIRED")
+        self.assertEqual([Path(model["path"]).name for model in shared["dependency_models"]],
+                         ["example.step"])
+
+    def test_assembly_freshness_pins_request_and_lexical_sheet_target(self):
+        sheet = self.root / "sheet.md"
+        first = self.root / "sheet-1.md"
+        second = self.root / "sheet-2.md"
+        for path in (first, second):
+            path.write_text("Fixture input sheet")
+        sheet.symlink_to(first)
+        pin = self.plan()["next_operation"]["inventory_pin"]
+        self.assertEqual(pin["files"][str(sheet)]["path"], str(first))
+        self.assertIn(str(self.root / "assembly.json"), pin["files"])
+        require_fresh_inventory(pin)
+        self.entry["placement"]["origin"][0] = 15
+        self.request()
+        with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+            require_fresh_inventory(pin)
+        pin = self.plan()["next_operation"]["inventory_pin"]
+        sheet.unlink()
+        sheet.symlink_to(second)
+        with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+            require_fresh_inventory(pin)
 
     def plan(self):
         return plan(self.request())

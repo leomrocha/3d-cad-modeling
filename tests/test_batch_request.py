@@ -1,17 +1,21 @@
 from dataclasses import FrozenInstanceError
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+SOURCE_SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+sys.path[:0] = [os.environ.get("CAD_REVISION_TEST_SCRIPTS", SOURCE_SCRIPTS), SOURCE_SCRIPTS]
 from batch_request import execution_rows, prepare
 import batch_dxf_lines as dxf
 import build_skill_packages as packages
 from operation_catalogue import file_digest, load, record_result, refresh
+from model_inventory import InventoryBatch
 
 try:
     import ezdxf
@@ -28,6 +32,25 @@ def request(model="frame", revision=2):
 
 
 class BatchRequestTests(unittest.TestCase):
+    def test_reviewed_link_and_catalogue_changes_precede_execution_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sheet = root / "sheet.md"
+            sheet.write_text("[Existing model](part.step)")
+            catalogue = root / "catalogue.json"
+            catalogue.write_text("{}")
+            pin = InventoryBatch().freshness((root,), [sheet, catalogue])
+            preview = prepare(dict(request(), inventory_pin=pin), {"operations": []})
+            sheet.write_text("[Existing model](substituted.step)")
+            with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+                execution_rows(preview, "fixture", "method", catalogue_path=catalogue,
+                               read_revision=lambda _: self.fail("requested live revision"))
+            sheet.write_text("[Existing model](part.step)")
+            catalogue.write_text('{"revision":2}')
+            with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+                execution_rows(preview, "fixture", "method", catalogue_path=catalogue,
+                               read_revision=lambda _: self.fail("requested live revision"))
+
     def test_reject_invalid_values_and_revisions(self):
         for value in ({}, [], False, "unparseable", {"value": 1, "unit": "rad"},
                       {"value": 10 ** 400, "unit": "m"}, {"value": 1}, {"unit": 1}):
@@ -39,6 +62,28 @@ class BatchRequestTests(unittest.TestCase):
         for revision in (-1, True, {}, ""):
             with self.assertRaises(ValueError):
                 prepare(request(revision=revision), {"operations": []})
+
+    def test_inventory_change_during_qualification_blocks_execution_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            request_data = request()
+            catalogue = root / "catalogue.json"
+            row = dict(resource="fixture", name="method", action=request_data["action"],
+                       input=request_data["entity"], output=request_data["output"], usable=True,
+                       readback_verified=True, evidence_sha256="receipt", readback_file="sample.json")
+            data = dict(version=2, operations=[row], resources=[dict(id="fixture")])
+            catalogue.write_text(json.dumps(data))
+            pin = InventoryBatch().freshness((root,), [catalogue])
+            preview = prepare(dict(request_data, inventory_pin=pin), data)
+
+            def qualify(*args):
+                (root / "new.step").write_bytes(b"arrived during qualification")
+                return "receipt"
+
+            with patch("batch_request.verify_method", side_effect=qualify):
+                with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+                    execution_rows(preview, "fixture", "method", catalogue_path=catalogue,
+                                   read_revision=lambda _: request_data["revision"])
 
     def test_group_value_and_copied_preview(self):
         req = request()

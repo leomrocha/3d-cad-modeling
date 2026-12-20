@@ -332,11 +332,11 @@
     },
     "scripts/assembly_occurrences.py": {
       "source": "scripts/assembly_occurrences.py",
-      "sha256": "8ceba29c5974eb76aa13c3f83853e80ad22d55c9ceb0e40cebd3d2c92fbdf4e4"
+      "sha256": "15390209ac90edba3f90418087e481de12a54192667cdb6c523d668d1940cbf2"
     },
     "scripts/assembly_plan.py": {
       "source": "scripts/assembly_plan.py",
-      "sha256": "4e37ee5d34f48d3208f9f834c30e0c0a1ea84431d2292eecc769477cc6967d37"
+      "sha256": "3d71ee3c7b6e1b55a9a1c8a036433f48ba390cca004e52a72265b758ad2a3c32"
     },
     "scripts/assembly_repair.py": {
       "source": "scripts/assembly_repair.py",
@@ -352,7 +352,7 @@
     },
     "scripts/assembly_verification.py": {
       "source": "scripts/assembly_verification.py",
-      "sha256": "db2e24081892742061cf1db73366c34ab0cefecb90ae128115d451cc79cb3d01"
+      "sha256": "8e07ef4bcc2f20dcfdf3727d6226fde2af25285a9af69bc82897e1ab3a8ca052"
     },
     "scripts/axial_motor.py": {
       "source": "scripts/axial_motor.py",
@@ -364,7 +364,7 @@
     },
     "scripts/batch_delivery.py": {
       "source": "scripts/batch_delivery.py",
-      "sha256": "5ce264dda967595c05416ffe029bf2a38d32665f8720e95a090f757a9b5a1ab2"
+      "sha256": "34491eab2d80b1c05258137e9155e6d4e8d33e2aa94edf6889b48e275b2726ca"
     },
     "scripts/batch_dxf_frames.py": {
       "source": "scripts/batch_dxf_frames.py",
@@ -396,7 +396,7 @@
     },
     "scripts/batch_request.py": {
       "source": "scripts/batch_request.py",
-      "sha256": "95acc688d82a360fe8fddbf7dbcef1b1a0a278c827bd3388eb5c42fb0a0f11bd"
+      "sha256": "31c7b7e284a4c036d53645b5d65f8901fe869b466e0bdcef423ca787f0130f70"
     },
     "scripts/batch_sample_readback.py": {
       "source": "scripts/batch_sample_readback.py",
@@ -488,7 +488,7 @@
     },
     "scripts/correction_sequence.py": {
       "source": "scripts/correction_sequence.py",
-      "sha256": "f85715db9c73641fd80e6faa8504d22a0a9e21e2ba0d3d1ddb429715fa56d24a"
+      "sha256": "146aee93348fdfdc0c81f95426ee60a249c40dea8df7bb5e7c94b89bde0c30ad"
     },
     "scripts/drawing_review.py": {
       "source": "scripts/drawing_review.py",
@@ -612,11 +612,11 @@
     },
     "scripts/model_inventory.py": {
       "source": "scripts/model_inventory.py",
-      "sha256": "b74e99d4ebee307743ba3b5e59d610c9c2e61a01eac7568a16ae8541e8f78508"
+      "sha256": "3b58afa0c8f935d0b5ce15f44fd79a9a157f1c837089062eac016e51dfebb734"
     },
     "scripts/model_plan.py": {
       "source": "scripts/model_plan.py",
-      "sha256": "0f8af29360bb876a79e94999e05e30f460fe3c2415d61847df11cafd91b8c16d"
+      "sha256": "340930b46135c73d209887b5dde8eaf7960f0dd39a3f99b4271db8ee977ae4d7"
     },
     "scripts/mounting_pattern.py": {
       "source": "scripts/mounting_pattern.py",

@@ -5,7 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
-from batch_request import Preview
+from batch_request import InventoryStale, Preview, require_fresh_inventory
 import sys
 import hashlib
 import stat
@@ -277,11 +277,46 @@ def legacy_footprint_verification(directory, request):
     )
 
 
+def result_suffix(spec):
+    return {"circle": "dxf", "cut": "step", "bore diameter": "step"}.get(
+        spec["operation"], "xbf"
+    ) if "operation" in spec else "dxf"
+
+
+def existing_batch_artifact(directory, request, spec, digest):
+    """Exclude the current job's existing artifact from its original inventory."""
+    artifact = directory / ("result." + result_suffix(spec))
+    if not artifact.is_file() or artifact.is_symlink():
+        return None
+    if "operation" in spec:
+        original = directory / "request.json"
+        if original.is_file() and not original.is_symlink() and file_digest(original) == digest:
+            return artifact.resolve()
+    elif spec.get("action") == "place":
+        plan_file = directory / "plan.json"
+        if not plan_file.is_file() or plan_file.is_symlink():
+            return None
+        plan = read(plan_file)
+        if (
+            read(directory / "review.json")["plan_sha256"] == file_digest(plan_file)
+            and not plan["sample"]
+            and plan["source_sha256"] == spec["revision"]
+            and plan["source"] == str(batch_source(request, spec))
+            and set(plan["expected"]) == {row["target"] for row in spec["rows"]}
+            and all(plan["expected"][row["target"]]["world_frame"] == row["requested"]["world_frame"]
+                    for row in spec["rows"])
+        ):
+            return artifact.resolve()
+    else:
+        operation = directory / "operation.json"
+        if operation.is_file() and not operation.is_symlink() and read(operation).get("preview_sha256") == digest:
+            return artifact.resolve()
+    return None
+
+
 def published_readback(directory, request, spec, digest, targets, row, *, governed=False):
     """Check the worker's result and receipt against the job actually published."""
-    suffix = {"circle": "dxf", "cut": "step", "bore diameter": "step"}.get(
-        spec.get("operation"), "xbf"
-    )
+    suffix = result_suffix(spec)
     if governed:
         verify_staged_artifacts(directory, spec, suffix)
     receipt = read(directory / "readback.json")
@@ -481,6 +516,8 @@ class BatchStage:
         )
         if result != report["readback"]:
             raise StageError("Batch response differs from the staged readback")
+        if "inventory_pin" in spec:
+            require_fresh_inventory(spec["inventory_pin"])
         stage_record(self.stage["request_id"], self.handoff_id, result, "VERIFIED", 15, binding=binding)
 
 
@@ -521,6 +558,9 @@ def deliver(
         guard.record(request, payload, report)
         from batch_dxf_lines import publish_directory
 
+        spec = Preview(payload.decode()).read()
+        if "inventory_pin" in spec:
+            require_fresh_inventory(spec["inventory_pin"])
         publish_directory(workspace / "result", output)
         return report
     except Exception as exc:
@@ -547,6 +587,8 @@ def recover_delivery(request, directory, workspace):
     parent = stage_manifest(workspace, "parent")
     payload = request.read_bytes()
     spec = Preview(payload.decode()).read()
+    if "inventory_pin" in spec:
+        require_fresh_inventory(spec["inventory_pin"])
     digest = stage_digest(payload)
     parent_binding = batch_binding(parent, request, spec, digest, output)
     if "parent_handoff_id" in parent["stage"]:
@@ -580,14 +622,90 @@ def recover_delivery(request, directory, workspace):
         ):
             raise StageError("Recovery child differs from the original batch delegation")
         child_binding = batch_binding(child, request, spec, digest, output)
+        if "inventory_pin" in spec:
+            require_fresh_inventory(spec["inventory_pin"])
         stage_record(expected["request_id"], child["handoff_id"], record, "VERIFIED", 15,
                      binding=child_binding)
+    if "inventory_pin" in spec:
+        require_fresh_inventory(spec["inventory_pin"])
     stage_record(parent["stage"]["request_id"], parent["handoff_id"], record, "VERIFIED", 15,
                  binding=parent_binding)
     from batch_dxf_lines import publish_directory
 
+    if "inventory_pin" in spec:
+        require_fresh_inventory(spec["inventory_pin"])
     publish_directory(directory, output)
     return record
+
+
+REUSE_ORDER = {"unchanged": 0, "parameter": 1, "script": 2, "guided": 3}
+
+
+def observed_cost(row, method, objective):
+    """Compare measurements for the same observation, units and price basis."""
+    record = method.get("cost_observation", row.get("cost_observation"))
+    if not isinstance(record, dict) or any(
+        record.get(key) != value for key, value in objective.items()
+    ):
+        return None
+    expected = row.get("evidence_sha256")
+    if not expected or record.get("qualification_sha256") != expected:
+        return None
+    try:
+        if file_digest(row["readback_file"]) != expected:
+            return None
+    except (OSError, KeyError, TypeError):
+        return None
+    phases = ("setup", "execution", "correction", "verification") if objective["metric"] == "elapsed" else ("charge",)
+    values = [record.get(phase) for phase in phases]
+    if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in values):
+        return None
+    return math.fsum(values)
+
+
+def rank_routes(candidates, resources, objective):
+    if objective is not None and (
+        not isinstance(objective, dict)
+        or objective.keys() != {"metric", "unit", "observation", "basis"}
+        or objective["metric"] not in ("elapsed", "charge")
+        or any(not isinstance(value, str) or not value.strip() for value in objective.values())
+    ):
+        raise ValueError("Supply the cost metric, unit, comparable observation and cost basis")
+    levels = {}
+    for row in candidates:
+        definitions = resources[row["resource"]].get("methods", [])
+        method = next((m for m in definitions if m["name"] == row["name"]), {})
+        level = REUSE_ORDER.get(method.get("reuse", "script"), len(REUSE_ORDER))
+        cost = observed_cost(row, method, objective) if objective else None
+        levels.setdefault(level, []).append((row, cost))
+    result = []
+    for level in sorted(levels):
+        rows = levels[level]
+        if all(cost is not None for _, cost in rows):
+            rows = sorted(rows, key=lambda entry: entry[1])
+        result.extend(row for row, _ in rows)
+    return result
+
+
+def occurrence_definitions(spec, report, row, runner):
+    """Describe the shared XCAF definition verified by the occurrence writer."""
+    if spec.get("operation") != "occurrence":
+        return
+    from assembly_occurrences import occurrence_definition
+    from step_placements import eye
+
+    identity = dict(
+        source_sha256=spec["revision"], configuration=spec.get("configuration", spec["part"]["id"]),
+        local_parameters={}, unit=report["readback"]["unit"],
+        method_revision=stage_digest([
+            row.get("backend"), row.get("evidence_sha256"),
+            file_digest(runner.with_name("batch_creation.py")),
+        ]),
+    )
+    report["occurrences"] = [
+        occurrence_definition([element["id"]], [*element["frame"], [0, 0, 0, 1]], eye(), identity)
+        for element in report["readback"]["elements"]
+    ]
 
 
 def _deliver(
@@ -601,6 +719,10 @@ def _deliver(
         raise ValueError("Reviewed request digest differs")
     preview = Preview(payload.decode())
     spec = preview.read()
+    if "inventory_pin" in spec:
+        require_fresh_inventory(
+            spec["inventory_pin"], owned_result=existing_batch_artifact(directory, request, spec, digest),
+        )
     data = load(catalogue)
     placement = spec.get("action") == "place"
     # Pattern target enumeration can require the provider's geometry libraries.
@@ -612,16 +734,20 @@ def _deliver(
         contract = CONTRACTS[operation]
     attempts = []
     report = dict(attempts=attempts, completed=[], remaining=targets or [])
-    # Registration order breaks ties within the user's reuse preference.
-    order = {"unchanged": 0, "parameter": 1, "script": 2, "guided": 3}
     resources = {resource["id"]: resource for resource in data["resources"]}
-
-    def priority(row):
-        definitions = resources[row["resource"]].get("methods", [])
-        method = next((m for m in definitions if m["name"] == row["name"]), {})
-        return order.get(method.get("reuse", "script"), len(order))
-
-    candidates = sorted(data["operations"], key=priority)
+    candidates = [row for row in data["operations"]
+                  if (row.get("action"), row["input"], row["output"]) == contract]
+    if "rows" in spec:
+        candidates = [row for row in candidates if row in spec["routes"]]
+    if "selected_route" in spec:
+        choice = spec["selected_route"]
+        if (not isinstance(choice, dict) or choice.keys() != {"resource", "method"}
+                or not all(isinstance(value, str) and value.strip() for value in choice.values())):
+            raise ValueError("An explicit route requires resource and method")
+        candidates = [row for row in candidates
+                      if (row["resource"], row["name"]) == (choice["resource"], choice["method"])]
+        if not candidates:
+            raise ValueError("The selected route cannot deliver the reviewed action, input and output")
     if placement and directory.exists():
         owner = read(directory / "plan.json")["resource"]
         candidates = [row for row in candidates if row["resource"] == owner]
@@ -641,17 +767,20 @@ def _deliver(
                 "Selected resource or interpreter changed before batch execution"
             )
         candidates = [row]
+    available = []
     for row in candidates:
-        if (row.get("action"), row["input"], row["output"]) != contract:
-            continue
+        if row.get("usable") and row.get("readback_verified"):
+            available.append(row)
+        else:
+            attempts.append(dict(resource=row["resource"], method=row["name"],
+                                 outcome=row.get("reason", "Method lacks a verified sample")))
+    for row in rank_routes(available, resources, spec.get("objective")):
         entry = dict(resource=row["resource"], method=row["name"])
         attempts.append(entry)
         owns_result = False
         try:
             if spec.get("relationship", "individual") != "individual":
                 raise ValueError("An editable native pattern provider is required")
-            if not row.get("usable") or not row.get("readback_verified"):
-                raise ValueError(row.get("reason", "Method lacks a verified sample"))
             resource = next(r for r in data["resources"] if r["id"] == row["resource"])
             method = next(m for m in resource["methods"] if m["name"] == row["name"])
             runner = provider_runner(resource, row, method)
@@ -660,10 +789,17 @@ def _deliver(
                 or runner != Path(__file__).resolve()
             )
             def reserve():
+                if "inventory_pin" in spec:
+                    require_fresh_inventory(
+                        spec["inventory_pin"],
+                        owned_result=existing_batch_artifact(directory, request, spec, digest),
+                    )
                 if guard:
                     guard.reserve(
                         request, catalogue, spec, digest, row, resource, runner, delegated
                     )
+                    if "inventory_pin" in spec:
+                        require_fresh_inventory(spec["inventory_pin"])
 
             if delegated:
                 reserve()
@@ -765,6 +901,7 @@ def _deliver(
                         )
                     report["footprint_verification"] = verified
                 report.update(completed=completed, remaining=[], readback=record)
+                occurrence_definitions(spec, report, row, runner)
                 if "row_check" in spec:
                     report["row_measurements"] = record["row_measurements"]
                 entry["outcome"] = "completed"
@@ -858,7 +995,10 @@ def _deliver(
                     )
                 report.update(completed=targets, remaining=[], readback=receipt)
             entry["outcome"] = "completed"
+            occurrence_definitions(spec, report, row, runner)
             return report
+        except InventoryStale:
+            raise
         except (
             OSError,
             ValueError,

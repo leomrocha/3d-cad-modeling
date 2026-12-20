@@ -1,7 +1,9 @@
 """Check reviewed request pinning, target identity and command exit status."""
 
 import hashlib
+import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +11,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+SOURCE_SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+sys.path[:0] = [os.environ.get("CAD_REVISION_TEST_SCRIPTS", SOURCE_SCRIPTS), SOURCE_SCRIPTS]
 import batch_delivery as delivery
+from model_inventory import InventoryBatch
 
 
 class DeliveryTests(unittest.TestCase):
@@ -45,6 +49,193 @@ class DeliveryTests(unittest.TestCase):
         self.catalogue.write_text(
             json.dumps(dict(version=2, resources=[resource], operations=[row]))
         )
+
+    def test_added_removed_and_replaced_models_stop_before_handoff(self):
+        linked = self.root / "existing.step"
+        linked.write_bytes(b"reviewed geometry")
+        added = self.root / "new.step"
+        edits = [(lambda: added.write_bytes(b"new geometry"), added.unlink),
+                 (linked.unlink, lambda: linked.write_bytes(b"reviewed geometry")),
+                 (lambda: linked.write_bytes(b"substituted geometry"),
+                  lambda: linked.write_bytes(b"reviewed geometry"))]
+        for edit, restore in edits:
+            self.spec["inventory_pin"] = InventoryBatch().freshness((self.root,), [self.catalogue])
+            self.request.write_text(json.dumps(self.spec))
+            edit()
+            with (patch.object(delivery, "writer") as writer,
+                  patch.object(delivery, "provider_call") as provider):
+                with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+                    delivery.deliver(self.request, self.catalogue, self.job)
+                writer.assert_not_called()
+                provider.assert_not_called()
+            restore()
+
+    def test_inventory_changes_during_qualification_stop_before_first_effect(self):
+        self.spec["inventory_pin"] = InventoryBatch().freshness((self.root,), [self.catalogue])
+        self.request.write_text(json.dumps(self.spec))
+        def qualify(*args, **kwargs):
+            (self.root / "new.step").write_bytes(b"fixture geometry after qualification")
+            return "digest"
+        with (patch.object(delivery, "verify_job_sample", side_effect=qualify),
+              patch.object(delivery, "writer") as writer):
+            with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+                delivery.deliver(self.request, self.catalogue, self.job)
+            writer.assert_not_called()
+
+    def prepare_governed_batch(self):
+        source = self.root / "source.step"
+        source.write_bytes(b"fixture source")
+        self.spec.update(model=source.name, revision=delivery.file_digest(source))
+        self.spec["inventory_pin"] = InventoryBatch().freshness((self.root,), [self.catalogue])
+        self.request.write_text(json.dumps(self.spec))
+        return dict(request_id="job", effect_id="root")
+
+    def fixture_writer(self, request, directory, *, reviewed_bytes):
+        directory.mkdir()
+        (directory / "request.json").write_bytes(reviewed_bytes)
+        artifact = directory / "result.xbf"
+        artifact.write_bytes(b"fixture result")
+        receipt = dict(
+            request_sha256=delivery.file_digest(request), operation=self.spec["operation"],
+            source_sha256=self.spec["revision"], result_sha256=delivery.file_digest(artifact),
+            elements=[{"id": "selected"}],
+        )
+        (directory / "readback.json").write_text(json.dumps(receipt))
+        (directory / "manifest.json").write_text(json.dumps({
+            name: delivery.file_digest(directory / name)
+            for name in ("request.json", "readback.json", artifact.name)
+        }))
+        return receipt
+
+    def test_inventory_change_during_stage_reservation_blocks_writer(self):
+        stage = self.prepare_governed_batch()
+
+        def reserve(*args):
+            (self.root / "new.step").write_bytes(b"appeared during stage-check")
+            return "handoff"
+
+        with (patch.object(delivery, "verify_job_sample", return_value="digest"),
+              patch.object(delivery, "stage_handoff", side_effect=reserve),
+              patch.object(delivery, "writer") as writer):
+            with self.assertRaisesRegex(delivery.StageError, "refresh the reviewed model inventory"):
+                delivery.deliver(self.request, self.catalogue, self.job, stage=stage)
+            writer.assert_not_called()
+        self.assertFalse(self.job.exists())
+
+    def test_receipt_time_inventory_changes_withhold_publication_and_recovery(self):
+        stage = self.prepare_governed_batch()
+        added = self.root / "new.step"
+
+        def record(*args, **kwargs):
+            added.write_bytes(b"appeared during stage-result")
+
+        with (patch.object(delivery, "verify_job_sample", return_value="digest"),
+              patch.object(delivery, "stage_handoff", return_value="handoff"),
+              patch.object(delivery, "stage_record", side_effect=record),
+              patch.object(delivery, "writer", return_value=self.fixture_writer)):
+            with self.assertRaisesRegex(delivery.StageError, "refresh the reviewed model inventory"):
+                delivery.deliver(self.request, self.catalogue, self.job, stage=stage)
+        self.assertFalse(self.job.exists())
+        workspace, = self.root.glob(".cad-stage-*")
+        added.unlink()
+        with patch.object(delivery, "stage_record", side_effect=record):
+            with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+                delivery.recover_delivery(self.request, self.job, workspace)
+        self.assertFalse(self.job.exists())
+        added.unlink()
+        with patch.object(delivery, "stage_record"):
+            delivery.recover_delivery(self.request, self.job, workspace)
+        self.assertTrue((self.job / "result.xbf").is_file())
+
+    def test_explicit_empty_route_refuses_to_select_a_writer(self):
+        self.spec["selected_route"] = {}
+        self.request.write_text(json.dumps(self.spec))
+        with patch.object(delivery, "writer") as writer:
+            with self.assertRaisesRegex(ValueError, "An explicit route requires resource and method"):
+                delivery.deliver(self.request, self.catalogue, self.job)
+            writer.assert_not_called()
+
+    def test_equivalent_cost_ranking_preserves_selection_and_registration_order(self):
+        data = json.loads(self.catalogue.read_bytes())
+        row = data["operations"][0]
+        objective = dict(metric="elapsed", unit="s", observation="fixture name check",
+                         basis="pin sample on this interpreter")
+        evidence = self.root / "qualification.json"
+        evidence.write_bytes(b"fixture receipt")
+        revision = delivery.file_digest(evidence)
+        def alternative(resource, name, setup, *, output=row["output"], record=objective):
+            operation = dict(row, resource=resource, name=name, output=output,
+                             readback_file=str(evidence), evidence_sha256=revision)
+            method = dict(name=name, sample_request=str(self.request), reuse="script",
+                          cost_observation=dict(record, qualification_sha256=revision,
+                                                setup=setup, execution=1, correction=0, verification=1))
+            return operation, dict(id=resource, methods=[method])
+        options = [alternative("registered", "slow", 5), alternative("second", "fast", 1),
+                   alternative("incompatible", "faster", 0, output="other result")]
+        data["operations"], data["resources"] = map(list, zip(*options))
+        self.spec["objective"] = objective
+
+        def selected():
+            self.catalogue.write_text(json.dumps(data))
+            self.request.write_text(json.dumps(self.spec))
+            with (patch.object(delivery, "verify_job_sample", return_value=revision),
+                  patch.object(delivery, "writer", return_value=lambda *a, **k: {"elements": [{"id": "selected"}]})):
+                outcome = delivery.deliver(self.request, self.catalogue, self.job)
+            self.assertEqual(outcome["completed"], ["selected"])
+            return outcome["attempts"][0]["resource"]
+        self.assertEqual(selected(), "second")
+        self.assertEqual(selected(), "second")
+        self.spec["selected_route"] = {"resource": "registered", "method": "slow"}
+        self.assertEqual(selected(), "registered")
+        self.spec.pop("selected_route")
+        data["resources"][1]["methods"][0]["cost_observation"]["unit"] = "ms"
+        self.assertEqual(selected(), "registered")
+        data["resources"][1]["methods"][0]["cost_observation"].update(unit="s", setup=5)
+        self.assertEqual(selected(), "registered")
+
+    @unittest.skipUnless(importlib.util.find_spec("cadquery"), "requires local CadQuery")
+    def test_shared_xcaf_definition_survives_interrupted_publication(self):
+        import cadquery as cq
+        import batch_creation
+
+        model = self.root / "source.step"
+        cq.exporters.export(cq.Solid.makeBox(1, 2, 3), str(model))
+        spec = dict(
+            operation="occurrence", relationship="individual", model=model.name, revision=delivery.file_digest(model),
+            part=dict(id="fixture-part", data="fixture-parts", search_cli="fixture-search.py"),
+            pattern=dict(kind="explicit", unit="mm", reference="fixture datum", tolerance=0.001,
+                         frame=dict(origin=[0, 0, 0], x=[1, 0, 0], y=[0, 1, 0]),
+                         positions=[dict(id="A", xy=[0, 0]), dict(id="B", xy=[5, 0])]),
+        )
+        self.request.write_text(json.dumps(spec))
+        data = json.loads(self.catalogue.read_text())
+        action, entity, output = delivery.CONTRACTS["occurrence"]
+        data["operations"][0].update(action=action, input=entity, output=output)
+        self.catalogue.write_text(json.dumps(data))
+        spec["inventory_pin"] = InventoryBatch().freshness((self.root,), [self.catalogue])
+        self.request.write_text(json.dumps(spec))
+        publish = batch_creation.publish_directory
+
+        def lose_receipt(staged, output):
+            publish(staged, output)
+            raise InterruptedError("fixture acknowledgement lost after rename")
+
+        with (patch.object(delivery, "verify_job_sample", return_value="digest"),
+              patch.object(batch_creation, "selected_part", return_value=model),
+              patch.object(batch_creation, "load_solid", wraps=batch_creation.load_solid) as definition,
+              patch.object(batch_creation, "publish_directory", side_effect=lose_receipt) as saves):
+            interrupted = delivery.deliver(self.request, self.catalogue, self.job)
+            self.assertIn("acknowledgement lost", interrupted["blocker"])
+            recovered = delivery.deliver(self.request, self.catalogue, self.job)
+            repeated = delivery.deliver(self.request, self.catalogue, self.job)
+            definition.assert_called_once()
+            saves.assert_called_once()
+        self.assertEqual(repeated, recovered)
+        self.assertEqual(recovered["completed"], ["A", "B"])
+        self.assertEqual(len({row["definition_key"] for row in recovered["occurrences"]}), 1)
+        self.assertEqual([row["world_matrix"][0][3] for row in recovered["occurrences"]], [0, 5])
+        first, second = cq.Assembly.load(str(self.job / "result.xbf")).children
+        self.assertTrue(first.obj.wrapped.IsPartner(second.obj.wrapped))
 
     def test_pinned_payload_and_wrong_output_id(self):
         original = self.request.read_bytes()

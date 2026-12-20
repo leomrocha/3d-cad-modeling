@@ -2,13 +2,69 @@
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import json
 import math
 from pathlib import Path
 
-from operation_catalogue import ACTIONS, load, location, read, verify_method
+from operation_catalogue import ACTIONS, file_digest, load, location, read, verify_method
 
 LENGTH_MM = {"mm": 1, "cm": 10, "m": 1000, "in": 25.4, "ft": 304.8}
+MODEL_SUFFIXES = {'.ifc', '.dwg', '.step', '.stp', '.iges', '.igs', '.stl', '.obj',
+                  '.glb', '.gltf', '.blend', '.3mf', '.fcstd', '.sldprt', '.sldasm'}
+DRAWING_SUFFIXES = {'.dxf'}
+
+
+class InventoryStale(ValueError):
+    """The reviewed inventory needs a fresh planning pass."""
+
+
+def model_files(root):
+    for path in sorted(Path(root).resolve().rglob("*")):
+        if (path.suffix.lower() not in MODEL_SUFFIXES | DRAWING_SUFFIXES
+                or ".git" in path.parts or path.name.startswith(".")
+                or any(part.startswith(".cad-stage-") for part in path.parts)):
+            continue
+        if path.is_file():
+            yield path
+
+
+def observe_inventory_file(path):
+    """Hash a local artifact and detect replacement during observation."""
+    path = Path(path).resolve()
+    before = path.stat()
+    digest = file_digest(path)
+    after = path.stat()
+    keys = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+    if any(getattr(before, key) != getattr(after, key) for key in keys):
+        raise InventoryStale("Source changed during inventory capture: " + str(path))
+    return dict(path=str(path), sha256=digest, bytes=after.st_size)
+
+
+def linked_file_observation(path):
+    try:
+        return observe_inventory_file(path)
+    except FileNotFoundError:
+        return None
+
+
+def inventory_digest(rows):
+    pins = [[row["path"], row["sha256"], row["bytes"]] for row in rows]
+    return hashlib.sha256(json.dumps(pins, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def require_fresh_inventory(pin, *, owned_result=None):
+    """Rebuild the observation at handoff and require a new plan if it differs."""
+    roots = tuple(Path(root) for root in pin["roots"])
+    if not roots or any(not root.is_absolute() or root.resolve() != root for root in roots):
+        raise ValueError("Inventory freshness requires the reviewed absolute roots")
+    if any(not root.is_dir() for root in roots):
+        raise InventoryStale("Inventory roots changed; refresh the reviewed model inventory")
+    rows = [dict(observe_inventory_file(path), path=str(path))
+            for root in roots for path in model_files(root) if path != owned_result]
+    if (inventory_digest(rows) != pin["inventory_sha256"]
+            or any(linked_file_observation(path) != expected for path, expected in pin["files"].items())):
+        raise InventoryStale("Inventory or linked evidence changed; refresh the reviewed model inventory")
 
 
 def label(value, field):
@@ -138,12 +194,17 @@ def prepare(request, catalogue):
                   rows=rows, routes=routes)
     if "selection" in request:
         result["selection"] = request["selection"]
+    for key in ("inventory_pin", "objective", "selected_route"):
+        if key in request:
+            result[key] = request[key]
     return Preview(json.dumps(result, indent=2, allow_nan=False))
 
 
 def execution_rows(preview, resource, method, *, catalogue_path, read_revision, read_inventory=None):
     """Recheck the selected route and actual model revision before handing off reviewed rows."""
     data = preview.read()
+    if "inventory_pin" in data:
+        require_fresh_inventory(data["inventory_pin"])
     catalogue = load(Path(catalogue_path))
     for row in catalogue["operations"]:
         if (row["resource"], row["name"]) != (resource, method) or row not in data["routes"]:
@@ -162,6 +223,8 @@ def execution_rows(preview, resource, method, *, catalogue_path, read_revision, 
                 paths = verify_reopened(preview, read_inventory(data["model"], data["model_unit"]))
                 for target, path in zip(data["rows"], paths):
                     target["target"] = "/".join(path)
+            if "inventory_pin" in data:
+                require_fresh_inventory(data["inventory_pin"])
             return data["rows"]
     raise ValueError(f"No matching operation with verified readback: {resource}/{method}")
 

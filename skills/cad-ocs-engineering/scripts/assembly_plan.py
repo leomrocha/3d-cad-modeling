@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 from model_plan import plan as component_plan
+from model_inventory import InventoryBatch
 from component_records import feature_state, scoped_features
 from part_index import read_json
 
@@ -189,7 +190,10 @@ def occurrence_scope(entries, purpose):
 
 def plan(request):
     """Recompute the eligible observations from the current revision and check receipts."""
-    request = Path(request).resolve()
+    locator = Path(request).absolute()
+    request = locator.resolve()
+    inventory_batch = InventoryBatch()
+    inventory_batch.file_digest(locator)
     data = read_json(request)
     stage = data["stage"]
     if not isinstance(stage["stage_ref"], dict) or set(stage["stage_ref"]) != STAGE_FIELDS or not all(stage["stage_ref"].values()):
@@ -212,7 +216,8 @@ def plan(request):
     occurrences, nodes, attempts = {}, {}, {}
     for path, entry in entries.items():
         placement = placement_record(entry)
-        component = component_plan(request.parent / entry["component_request"], review=dict(
+        component = component_plan(request.parent / entry["component_request"],
+                                   inventory_batch=inventory_batch, reviewed_sources=(locator,), review=dict(
             occurrence="/".join(path), domain=entry["domain"], placement=placement,
             representation=entry["representation"], inventory=entry["inventory"],
             revisions=entry["revisions"], checks=entry.get("checks", {}), purpose=purpose,
@@ -265,9 +270,12 @@ def plan(request):
             if operation is not None:
                 open_dependents = sum(nodes[item]["assessment"]["state"] == "OPEN" for item in dependents[key])
                 rank = (PRIORITIES[node["priority"]], -open_dependents, path, feature)
-                eligible.append((rank, dict(operation, occurrence_path=list(path), feature=feature,
-                                            input_sha256=node["assessment"]["input_sha256"],
-                                            prerequisite_pins=node["prerequisite_pins"])))
+                next_check = dict(operation, occurrence_path=list(path), feature=feature,
+                                  input_sha256=node["assessment"]["input_sha256"],
+                                  prerequisite_pins=node["prerequisite_pins"])
+                if "inventory_pin" in occurrence["component"]:
+                    next_check["inventory_pin"] = occurrence["component"]["inventory_pin"]
+                eligible.append((rank, next_check))
         occurrence["checks"][feature] = node
     ordered = [operation for _, operation in sorted(eligible)]
     for operation in ordered:
@@ -306,6 +314,7 @@ def plan(request):
     return dict(
         stage=stage, occurrences=[occurrences[key] for key in sorted(occurrences)],
         next_operation=ordered[0] if ordered else None, stop_reason=stop_reason,
+        inventory_work=dict(scans=inventory_batch.scans, audits=len(inventory_batch.audits)),
     )
 
 

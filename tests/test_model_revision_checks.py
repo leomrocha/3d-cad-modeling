@@ -1,19 +1,194 @@
 """Exercise correction reuse and inspect reopened geometry through the installed-style APIs."""
+from copy import deepcopy
+import hashlib
 import importlib.util
 import json
 import math
+import os
 import re
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT/"scripts"), str(ROOT/"format_translation")]
+sys.path[:0] = [os.environ.get("CAD_REVISION_TEST_SCRIPTS", str(ROOT/"scripts")), str(ROOT/"format_translation")]
 from correction_sequence import run
+from assembly_verification import revision_checks
+from service_clearance import static_box_gap
+from step_placements import eye
 from mesh_repair_evidence import compare
 from operation_catalogue import file_digest
 from convert import convert
+
+
+class IncrementalAssemblyChecks(unittest.TestCase):
+    def test_scoped_reuse_agrees_with_fresh_checks_for_each_change(self):
+        def occurrence(name, x, digest):
+            matrix = eye()
+            matrix[0][3] = x
+            return dict(
+                path=[name], world_matrix=matrix, bounds=[[x, 0, 0], [x + 1, 1, 1]],
+                native_shape_sha256=digest * 64, interaction_sha256="b" * 64,
+                visibility_sha256="c" * 64, local_features=dict(width="width-v1", rib="rib-v1"),
+            )
+
+        scene = dict(
+            unit="mm", method_revision="fixture checks v1", interaction_margin=0,
+            occurrences=[occurrence("A", 0, "a"), occurrence("B", 6, "a"), occurrence("C", 12, "d")],
+            revisions=dict(datum="D1", camera="C1"),
+            measurements=dict(
+                width_A=dict(path=["A"], feature="width", observation="body width", dependencies=["datum"]),
+                width_B=dict(path=["B"], feature="width", observation="body width", dependencies=["datum"]),
+                rib_A=dict(path=["A"], feature="rib", observation="rib inspection"),
+            ),
+            cameras=dict(east=dict(bounds=[[9, -1, -1], [14, 2, 2]], observation="east view",
+                                   dependencies=["camera"])),
+            decisions=dict(layout=dict(requirement="R1", checks=[dict(kind="measurement", id="width_A")])),
+        )
+
+        def observe(kind, data):
+            if kind == "interaction":
+                a, b = [item["bounds"] for item in data["occurrences"]]
+                return dict(static=static_box_gap(a, b)["result"], motion=data["motion_bounds"])
+            if kind == "visibility":
+                return [item["path"] for item in data["occurrences"]]
+            return data
+
+        def compare(before, name, expected, *, alternatives=None):
+            current = revision_checks(scene, observe, previous=before)
+            fresh = revision_checks(scene, observe)
+            self.assertEqual(current["checks"], fresh["checks"], name)
+            self.assertEqual([row["paths"] for row in current["pairs"] if row["current"]],
+                             [row["paths"] for row in fresh["pairs"] if row["current"]], name)
+            self.assertEqual(fresh["transient_checks"], {}, name)
+            self.assertEqual(current["counts"]["observed"], expected, name)
+            if alternatives is not None:
+                self.assertEqual(sum(fresh["counts"]["observed"].values()), alternatives)
+            return current
+
+        initial = compare(None, "first", {"placement": 3, "measurement": 2, "visibility": 1, "decision": 1})
+        self.assertEqual(initial["counts"]["reused"], {"measurement": 1})
+        compare(initial, "unchanged", {}, alternatives=7)
+        scene["occurrences"][0]["native_shape_sha256"] = "e" * 64
+        scene["occurrences"][0]["local_features"]["rib"] = "rib-v2"
+        interior = compare(initial, "internal rib", {"measurement": 1}, alternatives=7)
+        scene["occurrences"][0]["world_matrix"][0][3] = 11.5
+        scene["occurrences"][0]["bounds"] = [[11.5, 0, 0], [12.5, 1, 1]]
+        moved = compare(interior, "new neighbour", {
+            "placement": 1, "interaction": 1, "visibility": 1,
+            "swept_interaction": 2, "swept_visibility": 1,
+        }, alternatives=8)
+        self.assertTrue(any(row["paths"] == [["A"], ["C"]] and row["current"] for row in moved["pairs"]))
+        self.assertTrue(any(row["paths"] == [["A"], ["B"]] and row["swept"] and not row["current"]
+                            for row in moved["pairs"]))
+        scene["revisions"]["camera"] = "C2"
+        camera = compare(moved, "camera", {"visibility": 1}, alternatives=8)
+        scene["revisions"]["datum"] = "D2"
+        datum = compare(camera, "shared datum", {"measurement": 1, "decision": 1}, alternatives=8)
+        scene["decisions"]["layout"]["requirement"] = "R2"
+        rule = compare(datum, "requirement", {"decision": 1}, alternatives=8)
+        corrupt = deepcopy(rule)
+        corrupt["checks"][json.dumps(["measurement", "rib_A"])]["result"] = "tampered"
+        compare(corrupt, "receipt corruption", {"measurement": 1}, alternatives=8)
+        del scene["revisions"]["datum"]
+        missing = compare(rule, "missing shared datum", {}, alternatives=6)
+        self.assertEqual(missing["checks"][json.dumps(["decision", "layout"])]["status"], "OPEN")
+        self.assertEqual(missing["checks"][json.dumps(["measurement", "rib_A"])]["status"], "CHECKED")
+
+    def test_swept_occluder_and_missing_measurement_occurrence(self):
+        def occurrence(name, x):
+            matrix = eye()
+            matrix[0][3] = x
+            return dict(
+                path=[name], world_matrix=matrix, bounds=[[x, 0, 0], [x + 1, 1, 1]],
+                native_shape_sha256="b" * 64,
+            )
+
+        scene = dict(
+            unit="mm", method_revision="fixture checks v1", interaction_margin=0,
+            occurrences=[occurrence("A", 0), occurrence("B", 5), occurrence("removed", 15)],
+            revisions={}, cameras=dict(east=dict(bounds=[[4, -1, -1], [6, 2, 2]],
+                                                 observation="east view")),
+            measurements=dict(a=dict(path=["removed"], feature="width", observation="width"),
+                              b=dict(path=["B"], feature="width", observation="width")),
+            decisions=dict(layout=dict(requirement="R1", checks=[dict(kind="measurement", id="a")])),
+        )
+
+        def observe(kind, data):
+            if kind == "visibility":
+                return [item["path"] for item in data["occurrences"]]
+            return data
+
+        previous = revision_checks(scene, observe)
+        scene["occurrences"] = [occurrence("A", 10), occurrence("B", 5)]
+        incremental = revision_checks(scene, observe, previous=previous)
+        fresh = revision_checks(scene, observe)
+        self.assertEqual(incremental["checks"], fresh["checks"])
+        self.assertEqual(incremental["checks"]['["visibility", "east"]']["result"], [["B"]])
+        self.assertEqual(incremental["transient_checks"]['["swept_visibility", "east"]']["result"],
+                         [["A"], ["B"]])
+        self.assertIn('["swept_interaction", [["A"], ["B"]]]', incremental["transient_checks"])
+        self.assertEqual(incremental["checks"]['["measurement", "a"]']["status"], "OPEN")
+        self.assertEqual(incremental["checks"]['["measurement", "b"]']["status"], "CHECKED")
+        self.assertEqual(incremental["checks"]['["decision", "layout"]']["status"], "OPEN")
+
+    def test_additional_evidence_parents_block_and_recover_independently(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            graph = [
+                dict(id="geometry", edit=dict(operation="bore diameter", model="source.step", revision="g")),
+                dict(id="child", after="geometry", evidence_after=["inspection"],
+                     edit=dict(operation="bore diameter")),
+                dict(id="inspection", edit=dict(operation="bore diameter", model="inspect.step", revision="i")),
+                dict(id="independent", edit=dict(operation="bore diameter", model="other.step", revision="u")),
+            ]
+            path = root / "steps.json"
+            calls = []
+
+            def execute(request, directory):
+                spec = json.loads(request.read_bytes())
+                del spec["model"]
+                raw = json.dumps(spec, sort_keys=True).encode()
+                artifact = directory / "result.step"
+                if artifact.exists():
+                    if artifact.read_bytes() != raw:
+                        raise ValueError("corrupt predecessor")
+                else:
+                    directory.mkdir()
+                    artifact.write_bytes(raw)
+                    calls.append(directory)
+                return {"result_sha256": hashlib.sha256(raw).hexdigest()}
+
+            def evaluate(name="cache"):
+                path.write_text(json.dumps({"steps": graph}))
+                return run(path, root / name)
+            with (patch("correction_sequence.execute", side_effect=execute),
+                  patch("correction_sequence.writer_identity", return_value={"method": "test"})):
+                initial = evaluate()
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(len(evaluate()), 4)
+                self.assertEqual(len(calls), 4)
+                for parent in ("inspection", "geometry"):
+                    artifact = Path(initial[parent]["output"])
+                    raw = artifact.read_bytes()
+                    artifact.write_bytes(b"corrupt")
+                    blocked = evaluate()
+                    self.assertEqual(blocked[parent]["status"], "FAILED")
+                    self.assertEqual(blocked["child"]["dependency"], parent)
+                    self.assertTrue(blocked["independent"]["reused"])
+                    artifact.write_bytes(raw)
+                    self.assertEqual(evaluate()["child"]["status"], "PASS")
+                graph[2]["edit"]["revision"] = "inspection-new"
+                changed = evaluate()
+                self.assertEqual({key for key, row in changed.items() if not row["reused"]},
+                                 {"inspection", "child"})
+                fresh = evaluate("fresh")
+                self.assertEqual(fresh["child"]["sha256"], changed["child"]["sha256"])
+                graph[0]["evidence_after"] = ["child"]
+                with self.assertRaisesRegex(ValueError, "dependency cycle"):
+                    evaluate()
 
 
 @unittest.skipUnless(importlib.util.find_spec("cadquery"), "requires local CadQuery")

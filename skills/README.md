@@ -45,6 +45,10 @@ The [tools page](../docs/tools.md) lists the packaged helper implementations and
 
 ## OCS engineering procedures
 
+Carry the assembly planner's `inventory_pin` into the batch preview. If a model, input sheet or catalogue revision changes, refresh the plan before the write. A saved occurrence keeps its definition key when only its placement changes.
+
+Use `selected_route` with `resource` and `method` to select a qualified batch route. For cost ranking, supply `objective` with the `metric` (`elapsed` or `charge`), `unit`, `observation` and `basis`. Supply matching `cost_observation` records on the candidate methods. Each record identifies its `qualification_sha256` and the measured `setup`, `execution`, `correction` and `verification` times, or its `charge`. The ranker checks capability and reuse priority before cost and keeps catalogue order when costs tie or a comparison lacks evidence.
+
 The [CAD reader descriptors](cad-ocs-engineering/scripts/cad_review_contracts.json) describe the installed CAD operations and their dependency files. A staged isolated entry calls `run_isolated(expected_operation, request_path)` with its fixed operation. Supply the `operation` and `inputs` envelope and check the returned `request_sha256` against the request bytes. The isolated `projection` and `purpose` readers accept data records. File-dependent readers and scalar receipt verification use the authorized project runner. Use `operation_catalogue.py --catalogue CATALOGUE cad-reader OPERATION` to check a local registration.
 
 For an assembly purpose request, first save the project reader's result from `assembly_plan.py`. Run `cad_review.py ASSEMBLY_RESULT.json --assembly-occurrence HOUSING/BRACKET` and supply the exported JSON to the isolated reader. The export includes checks that passed prerequisite validation, including prerequisites on other occurrences.

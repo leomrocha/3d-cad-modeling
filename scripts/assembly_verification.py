@@ -4,12 +4,16 @@ Inputs share caller-declared XYZ frames/length units. Matrix linear tolerances
 are dimensionless; translation and point tolerances use the length unit.
 """
 from fractions import Fraction
+import hashlib
+import json
 import math
+from itertools import combinations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from copy import deepcopy
 from cadtools.geometry import finite,vector
 from solid_transfer import verify_solid_transfer
-from step_placements import apply, solid_instances
+from step_placements import apply, classify_hand, solid_instances
 
 
 def _tolerance(value):
@@ -83,6 +87,179 @@ def compare_native_occurrence_revisions(previous, current):
                 reshaped=sorted(reshaped), moved=sorted(moved),
                 added=sorted(after.keys() - before.keys()),
                 removed=sorted(before.keys() - after.keys()))
+
+
+def _revision_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _current_check(row, digest):
+    if not isinstance(row, dict) or row.get("status") != "CHECKED" or row.get("input_sha256") != digest:
+        return False
+    try:
+        return row.get("result") is not None and row.get("result_sha256") == _revision_digest(row["result"])
+    except (ValueError, TypeError):
+        return False
+
+
+def _world_bounds(bounds):
+    lo, hi = [vector(row, 3) for row in bounds]
+    if any(a > b for a, b in zip(lo, hi)):
+        raise ValueError("Bounds require ordered minimum and maximum XYZ coordinates")
+    return [lo, hi]
+
+
+def _overlap(left, right, margin):
+    return all(a <= d + margin and c <= b + margin
+               for a, b, c, d in zip(*left, *right))
+
+
+def _swept_box(old, current):
+    if "swept_bounds" in current:
+        swept = _world_bounds(current["swept_bounds"])
+        if any(swept[side][axis] > bound[side][axis] if side == 0
+               else swept[side][axis] < bound[side][axis]
+               for bound in (old["bounds"], current["bounds"]) for side in range(2) for axis in range(3)):
+            raise ValueError("Swept bounds must contain both endpoint bounds")
+        return swept
+    before, after = old["world_matrix"], current["world_matrix"]
+    if any(a[:3] != b[:3] for a, b in zip(before, after)):
+        return None  # The endpoint boxes alone cannot bound rotation.
+    return [
+        [combine(a, b) for a, b in zip(old["bounds"][side], current["bounds"][side])]
+        for side, combine in enumerate((min, max))
+    ]
+
+
+def revision_checks(scene, observe, *, previous=None):
+    """Reuse independently pinned local, placement, pair, visibility and decision observations.
+
+    The caller supplies conservative world bounds, named check procedures and
+    their revisions. An intersecting bound requests a geometric check.
+    """
+    unit, method = scene["unit"], scene["method_revision"]
+    if not isinstance(unit, str) or not unit.strip() or not isinstance(method, str) or not method.strip():
+        raise ValueError("Supply the scene units and observation method revision")
+    margin = finite(scene["interaction_margin"])
+    if margin < 0:
+        raise ValueError("Interaction margin must be nonnegative")
+    current = {}
+    records = deepcopy(scene["occurrences"])
+    compare_native_occurrence_revisions(records, records)
+    for row in records:
+        path = tuple(row["path"])
+        current[path] = dict(row, bounds=_world_bounds(row["bounds"]),
+                             hand=classify_hand(row["world_matrix"]))
+    prior = previous or {}
+    if prior and prior.get("unit") != unit:
+        raise ValueError("Compare assembly scene revisions in the same unit")
+    old = {tuple(row["path"]): row for row in prior.get("occurrences", [])}
+    old_cache = prior.get("checks", {})
+    checks, transient_checks, pairs = {}, {}, []
+    local_cache = {row["input_sha256"]: row for key, row in old_cache.items()
+                   if key.startswith('["measurement", ') and isinstance(row, dict)
+                   and isinstance(row.get("input_sha256"), str) and row.get("status") == "CHECKED"}
+    counts = dict(observed={}, reused={})
+
+    def pins(spec):
+        return {key: scene["revisions"].get(key) for key in spec.get("dependencies", [])}
+
+    def submit(kind, identity, data, *, unavailable=None):
+        transient = kind.startswith("swept_")
+        destination = transient_checks if transient else checks
+        cache = prior.get("transient_checks", {}) if transient else old_cache
+        key = json.dumps([kind, identity], sort_keys=True)
+        if key in destination:
+            raise ValueError("Duplicate observation identity")
+        digest = _revision_digest([unit, method, kind, None if kind == "measurement" else identity, data])
+        retained = local_cache.get(digest, {}) if kind == "measurement" else cache.get(key, {})
+        if (unavailable or any(value is None for value in data.get("dependencies", {}).values())
+                or (kind == "decision" and any(row["status"] != "CHECKED" for row in data["evidence"].values()))):
+            destination[key] = dict(status="OPEN", input_sha256=digest,
+                                    reason=unavailable or "unresolved decision evidence")
+            return key
+        if _current_check(retained, digest):
+            counter = counts["reused"]
+            destination[key] = deepcopy(retained)
+        else:
+            counter = counts["observed"]
+            try:
+                observation = deepcopy(observe(kind.removeprefix("swept_"), data))
+                if observation is None:
+                    raise ValueError("Observation procedure supplied no result")
+                destination[key] = dict(status="CHECKED", input_sha256=digest, result=observation,
+                                        result_sha256=_revision_digest(observation))
+            except (ValueError, OSError, RuntimeError) as error:
+                destination[key] = dict(status="OPEN", input_sha256=digest, reason=str(error))
+        counter[kind] = counter.get(kind, 0) + 1
+        if kind == "measurement" and checks[key]["status"] == "CHECKED":
+            local_cache[digest] = checks[key]
+        return key
+
+    sweep = {path: _swept_box(old[path], row) if path in old else row["bounds"]
+             for path, row in current.items()}
+    moving = {
+        path for path in current.keys() & old.keys()
+        if (sweep[path] != current[path]["bounds"]
+            or old[path]["world_matrix"] != current[path]["world_matrix"])
+    }
+    for path, row in sorted(current.items()):
+        submit("placement", path, dict(
+            matrix=row["world_matrix"], handedness=row["hand"], dependencies=pins(row),
+        ))
+    for name, spec in sorted(scene.get("measurements", {}).items()):
+        row = current.get(tuple(spec["path"]))
+        if row is None:
+            submit("measurement", name, spec,
+                   unavailable="missing measurement occurrence: " + "/".join(spec["path"]))
+            continue
+        revision = row.get("local_features", {}).get(spec["feature"], row["native_shape_sha256"])
+        submit("measurement", name, dict(feature=spec["feature"], revision=revision,
+                                         dependencies=pins(spec), observation=spec["observation"]))
+    for first, second in combinations(sorted(current.keys() | old.keys()), 2):
+        before = first in old and second in old and _overlap(old[first]["bounds"], old[second]["bounds"], margin)
+        present = first in current and second in current
+        now = present and _overlap(current[first]["bounds"], current[second]["bounds"], margin)
+        swept = present and (sweep[first] is None or sweep[second] is None or _overlap(sweep[first], sweep[second], margin))
+        pairs.append(dict(paths=[list(first), list(second)], before=before, current=now, swept=swept))
+        motion_check = present and (before or swept) and bool(moving.intersection((first, second)))
+        if not (now or motion_check):
+            continue
+        rows = [current[path] for path in (first, second)]
+        scope = [dict(path=row["path"], bounds=row["bounds"], matrix=row["world_matrix"],
+                      revision=row.get("interaction_sha256", row["native_shape_sha256"]), mates=row.get("mates", []))
+                 for row in rows]
+        if now:
+            submit("interaction", [first, second], dict(occurrences=scope, motion_bounds=None, margin=margin))
+        if motion_check:
+            submit("swept_interaction", [first, second], dict(
+                occurrences=scope, motion_bounds=[sweep[first], sweep[second]], margin=margin,
+                previous_matrices=[old.get(path, current[path])["world_matrix"] for path in (first, second)],
+            ))
+    for name, spec in sorted(scene.get("cameras", {}).items()):
+        bounds = _world_bounds(spec["bounds"])
+        visible, swept_visible = [], []
+        for path, row in sorted(current.items()):
+            item = dict(path=list(path), matrix=row["world_matrix"],
+                        revision=row.get("visibility_sha256", row["native_shape_sha256"]))
+            if _overlap(row["bounds"], bounds, 0):
+                visible.append(item)
+            if sweep[path] is None or _overlap(sweep[path], bounds, 0):
+                swept_visible.append(dict(item, motion_bounds=sweep[path],
+                                          previous_matrix=old.get(path, row)["world_matrix"]))
+        submit("visibility", name, dict(camera=spec["observation"], bounds=bounds,
+                                        dependencies=pins(spec), occurrences=visible))
+        if any(tuple(item["path"]) in moving for item in swept_visible):
+            submit("swept_visibility", name, dict(camera=spec["observation"], bounds=bounds,
+                                                   dependencies=pins(spec), occurrences=swept_visible))
+    for name, spec in sorted(scene.get("decisions", {}).items()):
+        evidence = {
+            key: checks.get(key, transient_checks.get(key, {"status": "OPEN"}))
+            for key in sorted(json.dumps([row["kind"], row["id"]], sort_keys=True) for row in spec["checks"])
+        }
+        submit("decision", name, dict(requirement=spec["requirement"], evidence=evidence, dependencies=pins(spec)))
+    return dict(unit=unit, occurrences=list(current.values()), checks=checks,
+                transient_checks=transient_checks, pairs=pairs, counts=counts)
 
 
 def check_axis_aligned_placement(local_bounds, target_bounds, matrix, *, length_tolerance):

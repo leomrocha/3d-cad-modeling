@@ -24,17 +24,46 @@ def writer_identity():
                 python=sys.version, code={name:file_digest(root / (name + ".py")) for name in modules})
 
 
-def run(plan_path, store):
-    plan = json.loads(plan_path.read_bytes())
-    steps = plan["steps"]
-    seen = set()
+def dependency_order(steps):
+    """Keep the geometry predecessor distinct from additional evidence parents."""
+    seen = {}
+    dependencies = {}
     for step in steps:
         name = step["id"]
         if not isinstance(name, str) or not name.strip() or name in seen:
             raise ValueError("Use distinct readable step identifiers")
         if "after" in step and step["after"] not in seen:
             raise ValueError("Each predecessor must appear earlier in the plan")
-        seen.add(name)
+        evidence = step.get("evidence_after", [])
+        if (not isinstance(evidence, list) or not all(isinstance(item, str) and item.strip() for item in evidence)
+                or len(set(evidence)) != len(evidence) or step.get("after") in evidence):
+            raise ValueError("Use distinct evidence predecessors separate from the geometry predecessor")
+        dependencies[name] = sorted([*evidence, *([step["after"]] if "after" in step else [])])
+        seen[name] = step
+    ready = {}
+    active = set()
+
+    def visit(name):
+        if name in active:
+            raise ValueError("Correction evidence dependency cycle at " + name)
+        if name not in seen:
+            raise ValueError("Unknown evidence predecessor: " + name)
+        if name in ready:
+            return
+        active.add(name)
+        for parent in dependencies[name]:
+            visit(parent)
+        active.remove(name)
+        ready[name] = seen[name]
+
+    for name in seen:
+        visit(name)
+    return ready.values(), dependencies
+
+
+def run(plan_path, store):
+    plan = json.loads(plan_path.read_bytes())
+    steps, dependencies = dependency_order(plan["steps"])
     store.mkdir(parents=True, exist_ok=True)
     provider = writer_identity()
     results = {}
@@ -43,8 +72,9 @@ def run(plan_path, store):
         for step in steps:
             name = step["id"]
             parent = results.get(step.get("after"))
-            if parent and parent["status"] != "PASS":
-                results[name] = dict(status="BLOCKED", dependency=step["after"])
+            blocked = [ref for ref in dependencies[name] if results[ref]["status"] != "PASS"]
+            if blocked:
+                results[name] = dict(status="BLOCKED", dependency=blocked[0], dependencies=blocked)
                 continue
             try:
                 spec = dict(step["edit"])
@@ -58,7 +88,9 @@ def run(plan_path, store):
                 else:
                     spec["model"] = str((plan_path.parent / spec["model"]).resolve())
                 request = json.dumps(spec, sort_keys=True, allow_nan=False).encode()
-                binding = [provider, spec, parent["key"] if parent else None]
+                evidence = [(ref, results[ref]["key"], results[ref]["sha256"])
+                            for ref in dependencies[name]]
+                binding = [provider, spec, evidence]
                 key = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
                 job = store / key
                 cached = job.exists()

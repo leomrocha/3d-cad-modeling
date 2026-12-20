@@ -6,6 +6,32 @@ from pathlib import Path
 from step_placements import eye,multiply,classify_hand
 
 
+def definition_key(source_sha256, configuration, local_parameters, unit, method_revision):
+    """Identify constructed geometry independently of occurrence identity or pose."""
+    if (not isinstance(source_sha256, str) or len(source_sha256) != 64
+            or any(char not in '0123456789abcdef' for char in source_sha256)):
+        raise ValueError('Definition requires the actual source SHA-256')
+    if not isinstance(unit, str) or not unit.strip() or not isinstance(method_revision, str) or not method_revision.strip():
+        raise ValueError('Definition requires units and a construction method revision')
+    if not isinstance(local_parameters, dict):
+        raise ValueError('Definition requires the local geometry parameter object')
+    if configuration is not None and (not isinstance(configuration, str) or not configuration.strip()):
+        raise ValueError('Definition configuration must be a named variant')
+    record = [source_sha256, configuration, local_parameters, unit, method_revision]
+    return hashlib.sha256(json.dumps(record, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def occurrence_definition(path, local, parent, definition):
+    if not path or any(not isinstance(item, str) or not item.strip() for item in path):
+        raise ValueError('Occurrence requires its stable path')
+    classify_hand(local)
+    classify_hand(parent)
+    world = multiply(parent, local)
+    return dict(path=list(path), definition_key=definition_key(**definition),
+                local_matrix=local, parent_matrix=parent, world_matrix=world,
+                hand=classify_hand(world))
+
+
 def placement(child):
     if 'matrix' in child:value=child['matrix']
     else:
@@ -24,7 +50,7 @@ def expand_occurrences(root,groups,*,max_occurrences=100000,max_depth=128):
         if len(active)>=max_depth:raise ValueError('Assembly depth bound exceeded')
         group=groups[key]
         for child in group['children']:
-            source=child['source'];transform=multiply(matrix,placement(child));ancestry=path+[child['name']]
+            source=child['source'];local=placement(child);transform=multiply(matrix,local);ancestry=path+[child['name']]
             digest=child.get('source_sha256')
             if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):raise ValueError('Insertion-time source digest required')
             if source in groups:
@@ -32,7 +58,12 @@ def expand_occurrences(root,groups,*,max_occurrences=100000,max_depth=128):
                 visit(source,transform,ancestry,active|{key})
             else:
                 if len(out)>=max_occurrences:raise ValueError('Occurrence bound exceeded')
-                out.append(dict(part=source,source_sha256=digest,name=child['name'],hand=classify_hand(transform),matrix=transform,path=ancestry))
+                row = dict(part=source,source_sha256=digest,name=child['name'],hand=classify_hand(transform),matrix=transform,path=ancestry)
+                if 'definition' in child:
+                    row.update(occurrence_definition(
+                        ancestry, local, matrix, dict(child['definition'], source_sha256=digest),
+                    ))
+                out.append(row)
     visit(root,eye(),[],set())
     if not out:raise ValueError('No leaf part occurrences reached')
     counts=Counter((r['part'],r['source_sha256'],r['hand']) for r in out)
