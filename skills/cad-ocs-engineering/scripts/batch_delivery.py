@@ -3,13 +3,17 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 from batch_request import Preview
 import sys
 import hashlib
+import stat
 from batch_sample_readback import target_ids, measured_ids, verify_native
 import subprocess
+import tempfile
 
+from ocs_control import StageError, stage_digest, stage_handoff, stage_record, stage_required
 from operation_catalogue import file_digest, load, read, provider_call, provider_python
 
 
@@ -156,7 +160,8 @@ def measure_row(spec, doc, *, planned):
 
 
 def place_existing(
-    preview, spec, targets, row, resource, directory, catalogue, report, entry
+    preview, spec, targets, row, resource, directory, catalogue, report, entry,
+    *, reserve=None,
 ):
     from batch_dxf_frames import METHOD
     from batch_dxf_placement import resume, start
@@ -167,6 +172,8 @@ def place_existing(
         from batch_dxf_lines import drawing
 
         measure_row(spec, drawing(spec["model"], spec["model_unit"]), planned=True)
+    if reserve:
+        reserve()
     if directory.exists():
         plan = read(directory / "plan.json")
         if (
@@ -270,23 +277,21 @@ def legacy_footprint_verification(directory, request):
     )
 
 
-def published_readback(directory, request, spec, digest, targets, row):
+def published_readback(directory, request, spec, digest, targets, row, *, governed=False):
     """Check the worker's result and receipt against the job actually published."""
+    suffix = {"circle": "dxf", "cut": "step", "bore diameter": "step"}.get(
+        spec.get("operation"), "xbf"
+    )
+    if governed:
+        verify_staged_artifacts(directory, spec, suffix)
     receipt = read(directory / "readback.json")
     if not isinstance(receipt, dict) or not receipt:
         raise ValueError("Published readback must contain measured target properties")
-    source = (
-        (request.parent / spec["model"]).resolve()
-        if "operation" in spec
-        else Path(spec["model"]).resolve()
-    )
+    source = batch_source(request, spec)
     if file_digest(source) != spec["revision"]:
         raise ValueError("Published batch source revision differs")
     if "operation" in spec:
         operation = spec["operation"]
-        suffix = {"circle": "dxf", "cut": "step", "bore diameter": "step"}.get(
-            operation, "xbf"
-        )
         result = directory / ("result." + suffix)
         manifest = read(directory / "manifest.json")
         expected = {
@@ -375,12 +380,219 @@ def published_readback(directory, request, spec, digest, targets, row):
     return receipt
 
 
+def verify_staged_artifacts(directory, spec, suffix):
+    if directory.is_symlink() or not directory.is_dir():
+        raise StageError("Governed result requires a regular staging directory")
+    entries = {path.name: path.lstat() for path in directory.iterdir()}
+    if "operation" in spec:
+        expected = {"request.json", "readback.json", "manifest.json", "result." + suffix}
+    else:
+        expected = {"result.dxf", "operation.json", "readback.json", "evidence.json"}
+        if spec["action"] == "place":
+            expected.update({"plan.json", "review.json", "results.json", "writer.lock"})
+            # A placement with no saved move intent has no requests journal.
+            if "requests.jsonl" in entries:
+                expected.add("requests.jsonl")
+    if entries.keys() != expected or any(
+        not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 for info in entries.values()
+    ):
+        raise StageError("Governed result artifacts differ from the expected file set or contain links")
+
+
+def stage_manifest(workspace, name):
+    path = workspace / (name + ".json")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise StageError("Governed batch manifest must be a regular file")
+    return read(path)
+
+
+def batch_binding(manifest, request, spec, digest, output):
+    target = dict(source_digest=spec["revision"], output_target=str(output))
+    payload = manifest["payload"]
+    if (
+        target != manifest["target"]
+        or payload["request"] != str(request.resolve())
+        or payload["preview_digest"] != digest
+    ):
+        raise StageError("Recovery source, preview or output differs from the original batch")
+    return dict(target=target, payload_digest=stage_digest(payload),
+                effect_id=manifest["stage"]["effect_id"])
+
+
 def lacks_dependency(error):
     return isinstance(error, ImportError) or isinstance(error.__cause__, ImportError)
 
 
+class BatchStage:
+    """Reserve each writer effect once and keep its output in a private directory."""
+
+    def __init__(self, stage, output, workspace, child_effect_id=None):
+        self.stage = stage
+        self.output = output
+        self.workspace = workspace
+        self.child_effect_id = child_effect_id
+        self.handoff_id = None
+
+    def reserve(self, request, catalogue, spec, digest, row, resource, runner, delegated):
+        source = batch_source(request, spec)
+        if file_digest(source) != spec["revision"]:
+            raise StageError("Reviewed batch source revision differs")
+        if delegated and (
+            not self.child_effect_id or file_digest(runner) != file_digest(__file__)
+        ):
+            raise StageError("Governed delegation requires a child effect and the matching runner")
+        if not delegated and self.child_effect_id:
+            raise StageError("Child effect requires a delegated batch writer")
+        target = dict(source_digest=spec["revision"], output_target=str(self.output))
+        payload = dict(
+            preview_digest=digest,
+            request=str(request.resolve()),
+            catalogue=str(catalogue.resolve()),
+            catalogue_digest=file_digest(catalogue),
+            selected=[row, resource],
+            runner_digest=file_digest(runner),
+            delegated=delegated,
+            child_effect_id=self.child_effect_id,
+        )
+        self.handoff_id = stage_handoff(self.stage, target, stage_digest(payload), 15)
+        name = "child" if "parent_handoff_id" in self.stage else "parent"
+        with (self.workspace / (name + ".json")).open("x") as stream:
+            json.dump(dict(
+                stage=self.stage, handoff_id=self.handoff_id, target=target,
+                payload=payload,
+            ), stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def child(self):
+        return dict(self.stage, effect_id=self.child_effect_id, parent_handoff_id=self.handoff_id)
+
+    def record(self, request, payload, report):
+        manifest = stage_manifest(self.workspace, "child" if "parent_handoff_id" in self.stage else "parent")
+        if manifest["stage"] != self.stage or manifest["handoff_id"] != self.handoff_id:
+            raise StageError("Governed batch manifest differs from the original handoff")
+        spec = Preview(payload.decode()).read()
+        digest = stage_digest(payload)
+        binding = batch_binding(manifest, request, spec, digest, self.output)
+        result = published_readback(
+            self.workspace / "result", request, spec,
+            digest, report["completed"], manifest["payload"]["selected"][0], governed=True,
+        )
+        if result != report["readback"]:
+            raise StageError("Batch response differs from the staged readback")
+        stage_record(self.stage["request_id"], self.handoff_id, result, "VERIFIED", 15, binding=binding)
+
+
+def batch_source(request, spec):
+    return (
+        (request.parent / spec["model"]).resolve()
+        if "operation" in spec else Path(spec["model"]).resolve()
+    )
+
+
 def deliver(
-    request, catalogue, directory, *, request_sha256=None, payload=None, selected=None
+    request, catalogue, directory, *, request_sha256=None, payload=None, selected=None,
+    stage=None, child_effect_id=None,
+):
+    if not stage_required(stage) and child_effect_id is None:
+        return _deliver(
+            request, catalogue, directory, request_sha256=request_sha256,
+            payload=payload, selected=selected,
+        )
+    if not isinstance(stage, dict) or "parent_handoff_id" in stage or selected is not None:
+        raise StageError("A governed batch requires a prepared root stage effect")
+    if payload is None:
+        payload = request.read_bytes()
+    output = directory.resolve()
+    if output.exists():
+        raise StageError("Governed batch output already exists")
+    workspace = Path(tempfile.mkdtemp(prefix=".cad-stage-", dir=output.parent))
+    guard = BatchStage(stage, output, workspace, child_effect_id)
+    try:
+        report = _deliver(
+            request, catalogue, workspace / "result", request_sha256=request_sha256,
+            payload=payload, guard=guard,
+        )
+        if not guard.handoff_id:
+            return report
+        if "blocker" in report or report["remaining"] or not report.get("readback"):
+            raise StageError(report.get("blocker", "Batch readback is incomplete"))
+        guard.record(request, payload, report)
+        from batch_dxf_lines import publish_directory
+
+        publish_directory(workspace / "result", output)
+        return report
+    except Exception as exc:
+        if guard.handoff_id:
+            raise StageError(
+                f"Batch output withheld for {stage['request_id']}, handoff {guard.handoff_id}. "
+                f"Recovery directory {workspace}. {exc}"
+            ) from exc
+        raise
+    finally:
+        if not (workspace / "result").exists() and not guard.handoff_id:
+            workspace.rmdir()
+
+
+def recover_delivery(request, directory, workspace):
+    """Reconcile saved readback through the original handoffs without a provider call."""
+    output = directory.resolve()
+    if (workspace.is_symlink() or not workspace.name.startswith(".cad-stage-")
+            or workspace.resolve().parent != output.parent):
+        raise StageError("Recovery requires the original batch staging directory")
+    info = workspace.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise StageError("Recovery requires a private batch staging directory")
+    parent = stage_manifest(workspace, "parent")
+    payload = request.read_bytes()
+    spec = Preview(payload.decode()).read()
+    digest = stage_digest(payload)
+    parent_binding = batch_binding(parent, request, spec, digest, output)
+    if "parent_handoff_id" in parent["stage"]:
+        raise StageError("Recovery requires the root batch handoff")
+    directory = workspace / "result"
+    selected = parent["payload"]["selected"]
+    targets = target_ids(spec)
+    record = published_readback(
+        directory, request, spec, digest, targets, selected[0], governed=True,
+    )
+    if "pattern" in spec:
+        from batch_creation import needs_disk_clearances
+
+        if needs_disk_clearances(spec):
+            try:
+                verified = legacy_footprint_verification(directory, request)
+            except ImportError as exc:
+                raise StageError("Recovery requires the footprint verification dependencies") from exc
+            if set(verified) != set(targets):
+                raise StageError("Recovery footprint verification differs from the reviewed targets")
+    if parent["payload"]["delegated"]:
+        child = stage_manifest(workspace, "child")
+        expected = dict(
+            parent["stage"], effect_id=parent["payload"]["child_effect_id"],
+            parent_handoff_id=parent["handoff_id"],
+        )
+        if (
+            child["stage"] != expected or child["payload"] != dict(
+                parent["payload"], delegated=False, child_effect_id=None
+            )
+        ):
+            raise StageError("Recovery child differs from the original batch delegation")
+        child_binding = batch_binding(child, request, spec, digest, output)
+        stage_record(expected["request_id"], child["handoff_id"], record, "VERIFIED", 15,
+                     binding=child_binding)
+    stage_record(parent["stage"]["request_id"], parent["handoff_id"], record, "VERIFIED", 15,
+                 binding=parent_binding)
+    from batch_dxf_lines import publish_directory
+
+    publish_directory(directory, output)
+    return record
+
+
+def _deliver(
+    request, catalogue, directory, *, request_sha256=None, payload=None, selected=None,
+    guard=None,
 ):
     if payload is None:
         payload = request.read_bytes()
@@ -443,11 +655,20 @@ def deliver(
             resource = next(r for r in data["resources"] if r["id"] == row["resource"])
             method = next(m for m in resource["methods"] if m["name"] == row["name"])
             runner = provider_runner(resource, row, method)
-            if selected is None and (
+            delegated = selected is None and (
                 provider_python(resource) != Path(sys.executable)
                 or runner != Path(__file__).resolve()
-            ):
+            )
+            def reserve():
+                if guard:
+                    guard.reserve(
+                        request, catalogue, spec, digest, row, resource, runner, delegated
+                    )
+
+            if delegated:
+                reserve()
                 owns_result = True
+                child = dict(stage=guard.child(), output_target=str(guard.output)) if guard else {}
                 response = provider_call(
                     resource,
                     runner,
@@ -459,6 +680,7 @@ def deliver(
                         payload=preview.document,
                         digest=digest,
                         selected=[row, resource],
+                        **child,
                     ),
                 )
                 completed = response.get("completed")
@@ -562,6 +784,7 @@ def deliver(
                     catalogue,
                     report,
                     entry,
+                    reserve=reserve,
                 )
             elif spec.get("action") == "modify" and "rows" in spec:
                 from batch_dxf_lines import (
@@ -571,6 +794,7 @@ def deliver(
 
                 if row["name"] != resize_method or row not in spec["routes"]:
                     raise ValueError("No reviewed DXF line-length adapter")
+                reserve()
                 owns_result = True
                 if directory.exists():
                     from operation_catalogue import verify_receipts
@@ -616,11 +840,12 @@ def deliver(
                     raise ValueError("No installed adapter for this method")
                 if read(Path(method["sample_request"]))["operation"] != operation:
                     raise ValueError("Sample uses a different writer")
-                digest = verify_job_sample(
+                qualification_digest = verify_job_sample(
                     row, resource, Path(row["readback_file"]), replay=False
                 )
-                if digest != row["evidence_sha256"]:
+                if qualification_digest != row["evidence_sha256"]:
                     raise ValueError("Qualification changed")
+                reserve()
                 owns_result = True
                 receipt = writer(operation)(request, directory, reviewed_bytes=payload)
                 if set(measured_ids(receipt["elements"])) != set(targets):
@@ -644,7 +869,7 @@ def deliver(
             subprocess.SubprocessError,
         ) as exc:
             entry["outcome"] = str(exc)
-            if owns_result and directory.exists():
+            if (guard and guard.handoff_id) or (owns_result and directory.exists()):
                 break  # Preserve the published job for reconciliation by its owning writer.
     report["blocker"] = (
         attempts[-1]["outcome"]
@@ -659,6 +884,46 @@ def deliver(
             report["unresolved_pattern"] = spec["pattern"]
             report["blocker"] += f"; target enumeration: {exc}"
     return report
+
+
+def deliver_provider(job):
+    """Run the exact selected writer with its own delegated effect."""
+    stage = job.get("stage")
+    directory = Path(job["directory"])
+    guard = None
+    if stage_required(stage):
+        if not isinstance(stage, dict) or not stage.get("parent_handoff_id"):
+            raise StageError("A governed provider requires its original parent handoff")
+        output = Path(job["output_target"]).resolve()
+        if (
+            directory != directory.resolve() or directory.name != "result"
+            or directory.parent.parent != output.parent
+            or not directory.parent.name.startswith(".cad-stage-")
+            or directory.parent.stat().st_uid != os.getuid()
+            or directory.parent.stat().st_mode & 0o077
+        ):
+            raise StageError("Governed provider requires the batch staging directory")
+        parent = stage_manifest(directory.parent, "parent")
+        expected = dict(
+            parent["stage"], effect_id=parent["payload"]["child_effect_id"],
+            parent_handoff_id=parent["handoff_id"],
+        )
+        if stage != expected or str(output) != parent["target"]["output_target"]:
+            raise StageError("Governed provider differs from its parent batch handoff")
+        guard = BatchStage(stage, output, directory.parent)
+    payload = job["payload"].encode()
+    result = _deliver(
+        Path(job["request"]),
+        Path(job["catalogue"]),
+        directory,
+        request_sha256=job["digest"],
+        payload=payload,
+        selected=job["selected"],
+        guard=guard,
+    )
+    if guard and "blocker" not in result and not result["remaining"]:
+        guard.record(Path(job["request"]), payload, result)
+    return result
 
 
 if __name__ == "__main__":
@@ -685,14 +950,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["execute-method"]:
         try:
             job = json.load(sys.stdin)
-            result = deliver(
-                Path(job["request"]),
-                Path(job["catalogue"]),
-                Path(job["directory"]),
-                request_sha256=job["digest"],
-                payload=job["payload"].encode(),
-                selected=job["selected"],
-            )
+            result = deliver_provider(job)
             print(json.dumps(result))
         except (
             KeyError,
@@ -701,6 +959,7 @@ if __name__ == "__main__":
             OSError,
             ImportError,
             RuntimeError,
+            StageError,
         ) as error:
             sys.exit(str(error))
         sys.exit(0)
@@ -729,17 +988,31 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("request", type=Path)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--catalogue", required=True, type=Path)
-    parser.add_argument("--request-sha256", required=True)
+    parser.add_argument("--catalogue", type=Path)
+    parser.add_argument("--request-sha256")
+    parser.add_argument("--stage-file", type=Path)
+    parser.add_argument("--child-effect-id")
+    parser.add_argument("--recover-workspace", type=Path)
     args = parser.parse_args()
     try:
+        if args.recover_workspace:
+            result = recover_delivery(args.request, args.directory, args.recover_workspace)
+            print(json.dumps(result, indent=2))
+            raise SystemExit(0)
+        if not (args.catalogue and args.request_sha256):
+            parser.error("--catalogue and --request-sha256 are required for delivery")
+        stage = read(args.stage_file) if args.stage_file else None
+        if args.stage_file and not isinstance(stage, dict):
+            raise StageError("Stage file must contain a JSON object")
         result = deliver(
             args.request,
             args.catalogue,
             args.directory,
             request_sha256=args.request_sha256,
+            stage=stage,
+            child_effect_id=args.child_effect_id,
         )
-    except (KeyError, ValueError, TypeError, OSError) as error:
+    except (KeyError, ValueError, TypeError, OSError, StageError) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(result, indent=2))
     raise SystemExit(2 if "blocker" in result or result["remaining"] else 0)

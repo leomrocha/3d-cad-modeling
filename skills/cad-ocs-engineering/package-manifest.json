@@ -360,7 +360,7 @@
     },
     "scripts/batch_delivery.py": {
       "source": "scripts/batch_delivery.py",
-      "sha256": "221888dbf407567ec1f310f449d0495bf0e4bfc7953da254a3b5f1649f776df6"
+      "sha256": "5ce264dda967595c05416ffe029bf2a38d32665f8720e95a090f757a9b5a1ab2"
     },
     "scripts/batch_dxf_frames.py": {
       "source": "scripts/batch_dxf_frames.py",
@@ -636,7 +636,7 @@
     },
     "scripts/ocs_control.py": {
       "source": "scripts/ocs_control.py",
-      "sha256": "ceae138056ec8d0522181706fd686bf19936814fe13337cb89dd0dd197949f8e"
+      "sha256": "726818e5e828d4401f663169e227b686fd4ed49aca55dcfadd012f45f5cb951a"
     },
     "scripts/ocs_document_cleanup.py": {
       "source": "scripts/ocs_document_cleanup.py",

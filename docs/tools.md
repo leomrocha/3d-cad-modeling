@@ -38,7 +38,7 @@
 21. [batch_xcaf_bars.py](../scripts/batch_xcaf_bars.py) isolates selected XCAF occurrence paths, resizes plain rectangular bars about a fixed anchor and edits occurrence names.
 22. [batch_replacement.py](../scripts/batch_replacement.py) replaces selected XCAF leaf definitions with a catalogue-selected STEP solid and aligns measured rectangular keyed seats. [Batch replacement procedure](../skills/cad-ocs-engineering/references/batch-replacement.md).
 
-23. [batch_delivery.py](../scripts/batch_delivery.py) runs qualified batch writers and reports measured results and remaining targets. [Batch delivery procedure](../skills/cad-ocs-engineering/references/batch-delivery.md).
+23. [batch_delivery.py](../scripts/batch_delivery.py) runs qualified batch writers and reports measured results and remaining targets. The governed path reserves parent and child handoffs and retains private staged readback. Recovery verifies the expected regular artifacts and required footprint clearances and requests current receipts bound to the original handoffs before publishing. [Batch delivery procedure](../skills/cad-ocs-engineering/references/batch-delivery.md).
 
 24. [batch_sample_readback.py](../scripts/batch_sample_readback.py) reopens the source and saved CAD sample to verify the registered method changed the requested geometry or property.
 
@@ -133,7 +133,7 @@ Some of these are specialized tools for particular geometries. I still have work
 
 1. [build_skill_packages.py](../scripts/build_skill_packages.py) — generates per-skill copies and source/hash manifests; `--finalize` regenerates and requires registration and isolated-installation checks, `--verify` performs final validation, and `--check` checks package synchronisation. [Completion procedure](../skills/cad-ocs-engineering/references/package-completion.md).
 2. [package_check.py](../scripts/package_check.py) — verifies installed package hashes, imports and pinned dependency versions; component CAD also accepts a selected OCS session for a read-only state check.
-3. [ocs_control.py](../scripts/ocs_control.py) — reads an existing authenticated native session and guards explicitly authorized mutation requests.
+3. [ocs_control.py](../scripts/ocs_control.py) reads an existing native session, checks the document revision before each write and validates governed handoffs and result receipts through the Engineering Skills launcher. Reconciliation uses the original native write payload, effect ID and editor session to recompute the receipt binding.
 4. [check_contract.py](../scripts/check_contract.py) — checks caller-supplied point, axis and plane measurements against an explicit coordinate contract.
 5. [cadtools runtime](../scripts/cadtools/runtime.py), [geometry](../scripts/cadtools/geometry.py) and [save/reopen verification](../scripts/cadtools/verification.py) — shared OCS adapters included in the component package. [Package contents and maintenance](skill-packaging.md).
 
