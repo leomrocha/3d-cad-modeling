@@ -52,7 +52,7 @@
     },
     "scripts/local_model_runtime.py": {
       "source": "scripts/local_model_runtime.py",
-      "sha256": "17196eb8ff273a7859b495ae4714fba0ad164e724d7b69f770c5569c8af1151d"
+      "sha256": "01df336fa743e082d30d4d8ca718ae192673cc117409635b5224d627a3f0e178"
     },
     "scripts/opencv_probe.py": {
       "source": "scripts/opencv_probe.py",
@@ -88,7 +88,7 @@
     },
     "scripts/vision_provider.py": {
       "source": "scripts/vision_provider.py",
-      "sha256": "bb62b18aa229ff3a430213ee0c49eeb64dc68ecf4ea954b1bc70ba61e39e9e10"
+      "sha256": "050b30b9b1a21e60759148af2af7ab17cbc77f4d358464a537c7531d3d376139"
     },
     "scripts/vision_provider_sam2.py": {
       "source": "scripts/vision_provider_sam2.py",

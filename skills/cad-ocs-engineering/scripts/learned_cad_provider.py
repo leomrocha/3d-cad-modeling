@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from local_model_runtime import dispatch_model
+from local_model_runtime import dispatch_context, dispatch_model, require_standalone_model
 
 SYSTEM = """Translate the user's engineering description into geometry. Return a JSON array of extrusion operations in order. Begin by adding the body, then cut holes. Units are millimetres. Use exactly these keys and formats:
 rectangle: {"op":"add","shape":"rectangle","center":[x,y,z],"width":number,"height":number,"depth":number}
@@ -77,6 +77,10 @@ def expand(content, model, sources):
 
 
 def run(args):
+    if dispatch_context(vars(args)) is not None:
+        raise ValueError("Learned CAD generation is unavailable under stage control")
+    source_paths = (args.prompt, *args.image, args.output)
+    require_standalone_model(*source_paths)
     prompt = args.prompt.read_bytes()
     sources = {"prompt": {"sha256": sha(prompt)}}
     text = prompt.decode().strip()
@@ -119,7 +123,7 @@ def run(args):
     attempt = dispatch_model("cad", args.deployment, args.endpoint, args.model,
                              payload, "image" if args.image else "text",
                              "Generate an editable sequence from the selected prompt and views",
-                             "JSON array of extrusion operations")
+                             "JSON array of extrusion operations", source_paths=source_paths)
     (args.output / "attempt.json").write_text(json.dumps(
         {k: v for k, v in attempt.items() if k != "result"}) + "\n")
     raw = json.dumps(attempt["result"], allow_nan=False).encode()

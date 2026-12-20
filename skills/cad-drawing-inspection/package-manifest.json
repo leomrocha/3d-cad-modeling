@@ -60,7 +60,7 @@
     },
     "scripts/local_model_runtime.py": {
       "source": "scripts/local_model_runtime.py",
-      "sha256": "17196eb8ff273a7859b495ae4714fba0ad164e724d7b69f770c5569c8af1151d"
+      "sha256": "01df336fa743e082d30d4d8ca718ae192673cc117409635b5224d627a3f0e178"
     },
     "scripts/opencv_probe.py": {
       "source": "scripts/opencv_probe.py",

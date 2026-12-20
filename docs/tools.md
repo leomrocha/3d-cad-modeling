@@ -255,7 +255,7 @@ For a fixed-axis rotation sampled at increasing angles, `sampled_rotation_cleara
 - [Call and interpret deployed image providers](../scripts/vision_provider.py)
 - [Run local SAM 2 with point or box corrections](../scripts/vision_provider_sam2.py)
 - [Request an editable feature sequence from a selected model](../scripts/learned_cad_provider.py)
-- [local_model_runtime.py](../scripts/local_model_runtime.py) applies offline model-library settings, validates inference addresses and sends language requests to the configured operation launcher.
+- [local_model_runtime.py](../scripts/local_model_runtime.py) applies offline model-library settings, validates inference addresses and sends requests to the configured operation launcher. Governed vision preserves the prepared request ID, stage reference, evidence digest, CAD request ID and image-region exception. The adapter checks those fields and the input digest on the returned attempt.
 - [Build and verify source-bound feature sequences](../scripts/learned_cad_sequence.py)
 - [Read native constraint conflicts and solve a corrected sketch](../scripts/learned_cad_solver.py)
 - [Invoke a supplied Text2CAD runtime and decode its operations](../scripts/learned_cad_text2cad.py)

@@ -99,6 +99,8 @@ Choose a modeling operation using the [operation selection procedure](../docs/mo
 
 ## Source intake
 
+For an image region that deterministic inspection leaves open in a project with stage control, use `vision_provider.py` with the selected crop and registered deployment. Put the prepared `request_id`, `stage_ref`, `evidence_digest`, `cad_request_id` and `exception` in the vision configuration. Use the exception kind `image-region` and retain its authorized `trigger`, `deterministic_failure` and `scope`. The dispatcher checks the prepared input and records the attempt. Use the original launcher request ID to reconcile an uncertain send. Use the saved-response input for local replay.
+
 1. [Record source files, revisions and job scope](cad-source-intake/SKILL.md) implements source capture, corrections and protected revisions for the shared intake action.
 
 ## DXF inspection

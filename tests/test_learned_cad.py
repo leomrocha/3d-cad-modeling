@@ -2,13 +2,17 @@
 
 import importlib.util
 import json
+import os
+from argparse import Namespace
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+SCRIPTS = Path(os.environ.get("CAD_MODEL_ADAPTER_TEST_SCRIPTS", ROOT / "scripts"))
+sys.path.insert(0, str(SCRIPTS))
 import learned_cad_provider as provider
 import learned_cad_sequence as sequence
 import learned_cad_solver as solver
@@ -17,6 +21,62 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures/learned-cad"
 
 
 class LearnedCadTest(unittest.TestCase):
+    def test_governed_generation_refuses_omitted_stage_fields_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            directory = root / ".engineering-skills"
+            directory.mkdir()
+            (directory / "policy.json").write_text(json.dumps(dict(stage_control=dict(
+                operator_uid=os.getuid(), project="fixture", journal=str(root / "journal"),
+                governed_operations={"vision": "model"},
+            ))))
+            (directory / "policy.json").chmod(0o600)
+            args = Namespace(endpoint="https://fixture.invalid/cad", model="fixture",
+                             deployment="fixture", image=[], prompt=root / "unavailable.txt",
+                             output=root / "output")
+            with patch.object(provider, "dispatch_model") as dispatch:
+                with self.assertRaisesRegex(ValueError, "Direct inference"):
+                    provider.run(args)
+                args.stage_ref = {}
+                with self.assertRaisesRegex(ValueError, "Learned CAD generation"):
+                    provider.run(args)
+                dispatch.assert_not_called()
+            self.assertFalse(args.output.exists())
+
+    def test_destination_policy_refuses_external_learned_cad(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            outside = root / "outside"
+            outside.mkdir()
+            prompt = outside / "prompt.txt"
+            prompt.write_text("fixture plate")
+            project = root / "project"
+            directory = project / ".engineering-skills"
+            directory.mkdir(parents=True)
+            policy = directory / "policy.json"
+            policy.write_text(json.dumps(dict(stage_control=dict(
+                operator_uid=os.getuid(), project="fixture", journal=str(project / "journal"),
+                governed_operations={"vision": "model"},
+            ))))
+            policy.chmod(0o600)
+            args = Namespace(endpoint="https://fixture.invalid/cad", model="fixture",
+                             deployment="fixture", image=[], prompt=prompt,
+                             output=project / "output")
+            with (
+                patch.dict(os.environ, ENGINEERING_SKILLS_BINDING=""),
+                patch("local_model_runtime.Path.cwd", return_value=outside),
+                patch("local_model_runtime.SYSTEM_POLICY", root / "site-policy.json"),
+                patch("local_model_runtime.subprocess.run") as transport,
+            ):
+                with self.assertRaisesRegex(ValueError, "Direct inference"):
+                    provider.run(args)
+                self.assertFalse(args.output.exists())
+                with patch.object(provider, "require_standalone_model"):
+                    with self.assertRaisesRegex(ValueError, "Only prepared image-region inference"):
+                        provider.run(args)
+                transport.assert_not_called()
+            self.assertFalse((args.output / "sequence.json").exists())
+
     def test_generated_geometry_is_data_only(self):
         good = {
             "op": "cut",

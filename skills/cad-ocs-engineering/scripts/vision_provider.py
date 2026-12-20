@@ -15,7 +15,11 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from local_model_runtime import dispatch_model, inference_endpoint, offline_model_libraries
+from local_model_runtime import (
+    DISPATCH_CONTEXT, ModelDispatchError, dispatch_context, dispatch_model,
+    inference_endpoint, model_scope, offline_model_libraries, require_image_region,
+    require_standalone_model,
+)
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
@@ -82,6 +86,7 @@ def evaluate_lisa(
     max_new_tokens=512,
 ):
     """Bridge an already loaded LISA runtime with upstream preprocessing and tokenizer."""
+    require_standalone_model()
     import torch
 
     with torch.inference_mode():
@@ -226,6 +231,54 @@ def fill_payload(value, variables):
     return variables.get(value, value) if isinstance(value, str) else value
 
 
+def matches_payload_image(payload, image_values):
+    """Verify image attachments in the supported JSON request fields."""
+    if not isinstance(payload, dict):
+        return False
+    fields = {"image", "image_url", "images"}
+    attachments = []
+    for field in fields & payload.keys():
+        value = payload[field]
+        if isinstance(value, list):
+            if not value:
+                return False
+            attachments.extend(value)
+        else:
+            attachments.append(value)
+    for field in ("messages", "input"):
+        entries = payload.get(field)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            content = entry.get("content")
+            if isinstance(content, list) and fields & entry.keys():
+                return False
+            for part in content if isinstance(content, list) else [entry]:
+                if not isinstance(part, dict):
+                    continue
+                kind = part.get("type")
+                if kind in ("image_url", "input_image"):
+                    if fields & part.keys() != {"image_url"}:
+                        return False
+                    attachments.append(part["image_url"])
+                elif fields & part.keys() or (isinstance(kind, str) and "image" in kind):
+                    return False
+    if not attachments:
+        return False
+    for attachment in attachments:
+        if isinstance(attachment, dict):
+            if attachment.keys() - {"url", "detail"} or (
+                "detail" in attachment and not isinstance(attachment["detail"], str)
+            ):
+                return False
+            attachment = attachment.get("url")
+        if not isinstance(attachment, str) or attachment not in image_values:
+            return False
+    return True
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("Use the selected deployment's final endpoint URL")
@@ -233,6 +286,8 @@ class _NoRedirect(HTTPRedirectHandler):
 
 def local_yolo_response(source, checkpoint, device=None):
     """Run an existing Ultralytics checkpoint and use the same rows as a YOLO server."""
+    origin = source if isinstance(source, (str, os.PathLike)) else None
+    require_standalone_model(origin)
     checkpoint = Path(checkpoint).resolve(strict=True)
     if checkpoint.suffix.lower() in (".yaml", ".yml"):
         raise ValueError("Select trained YOLO weights or an exported model")
@@ -258,7 +313,18 @@ def local_yolo_response(source, checkpoint, device=None):
     return json.dumps(result.summary(normalize=False, decimals=4)).encode()
 
 
-def run(source, config, output, saved=None, timeout=120):
+def run(source, config, output, saved=None, timeout=120, *, config_path=None):
+    source_paths = (source, config_path, output)
+    context = None
+    governed = False
+    if not saved:
+        context = dispatch_context(config)
+        governed = model_scope(*source_paths)[1] or context is not None
+        if governed:
+            if "local_checkpoint" in config:
+                raise ValueError("Direct local vision inference is unavailable under stage control")
+            require_image_region(context)
+
     import numpy  # Source-frame normalization uses NumPy.
     from PIL import Image
     from image_observations import normalize
@@ -274,7 +340,7 @@ def run(source, config, output, saved=None, timeout=120):
         source_size = image.size
         mime = Image.MIME[image.format]
     contract = {k: v for k, v in config.items()
-                if k not in ('auth', 'query_from_env', 'source_sha256')}
+                if k not in DISPATCH_CONTEXT | {'auth', 'query_from_env', 'source_sha256'}}
     contract.update(runtime_versions={"numpy": numpy.__version__, "pillow": Image.__version__})
     fingerprint = hashlib.sha256(json.dumps(contract, sort_keys=True, allow_nan=False).encode())
     for module in (Path(__file__), Path(__file__).with_name('image_observations.py')):
@@ -307,6 +373,7 @@ def run(source, config, output, saved=None, timeout=120):
             raise ValueError("Local YOLO requires format yolo and pixel coordinates")
         if config.get("source_sha256", source_hash) != source_hash:
             raise ValueError("The configured image revision has changed")
+        require_standalone_model(*source_paths)
         start = time.monotonic()
         original = local_yolo_response(
             io.BytesIO(raw), config["local_checkpoint"], config.get("device")
@@ -317,18 +384,21 @@ def run(source, config, output, saved=None, timeout=120):
         if config.get("source_sha256", source_hash) != source_hash:
             raise ValueError("The configured image revision has changed")
         b64 = base64.b64encode(raw).decode("ascii")
+        image_data = f"data:{mime};base64,{b64}"
         payload = fill_payload(
             config["payload"],
             {
-                "$image_data_url": f"data:{mime};base64,{b64}",
+                "$image_data_url": image_data,
                 "$image_base64": b64,
                 "$model": config["model"],
                 "$prompt": config.get("prompt", ""),
             },
         )
+        if governed and not matches_payload_image(payload, {b64, image_data}):
+            raise ValueError("Every governed image attachment must match the selected source image")
         # YOLO and image-only instance detection have no language prompt.
         conventional = (
-            config["format"] in ("yolo", "instances") and "deployment" not in config
+            not governed and config["format"] in ("yolo", "instances") and "deployment" not in config
             and "prompt" not in config and isinstance(payload, dict)
             and set(payload) <= {"model", "image", "image_url", "images", "threshold", "confidence", "iou"}
             and payload.get("model", config["model"]) == config["model"]
@@ -342,14 +412,21 @@ def run(source, config, output, saved=None, timeout=120):
                 raise ValueError("Configure authentication on the registered service")
             output.mkdir(parents=True, exist_ok=False)
             start = time.monotonic()
-            attempt = dispatch_model("vision", config.get("deployment"), config["url"],
-                                     config["model"], payload, "image",
-                                     "Interpret the selected image and localization request",
-                                     "JSON observations in the declared image frame")
+            try:
+                attempt = dispatch_model(
+                    "vision", config.get("deployment"), config["url"], config["model"],
+                    payload, "image", "Interpret the selected image and localization request",
+                    "JSON observations in the declared image frame", context=context,
+                    source_paths=source_paths, timeout=timeout if governed else None,
+                )
+            except ModelDispatchError as error:
+                (output / "attempt.json").write_text(json.dumps(error.attempt, allow_nan=False) + "\n")
+                raise
             (output / "attempt.json").write_text(json.dumps(
                 {k: v for k, v in attempt.items() if k != "result"}) + "\n")
             original = json.dumps(attempt["result"], allow_nan=False).encode()
         else:
+            require_standalone_model(*source_paths)
             parsed = inference_endpoint(config["url"])
             url = urlunsplit(parsed)
             headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -428,4 +505,5 @@ if __name__ == "__main__":
         args.new_output,
         args.response,
         args.timeout,
+        config_path=args.config,
     )
