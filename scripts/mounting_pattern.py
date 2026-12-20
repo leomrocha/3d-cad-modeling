@@ -73,3 +73,25 @@ def finite_pin_witness(board, bores, assignment, *, angle_degrees, translation,
     smallest = min(min(pair['board_gap'], pair['bore_gap']) for pair in pairs)
     return dict(state='STRICT_PLANAR_CLEARANCE' if smallest > minimum_gap else 'POSE_FAILS_CLEARANCE',
                 minimum_radial_gap=smallest, pairs=pairs)
+
+
+def measure_pattern(*, reference, observed, center_tolerance, radius_tolerance):
+    """Compare corresponding measured circles in a shared plane and length unit."""
+    if min(finite(center_tolerance), finite(radius_tolerance)) < 0:
+        raise ValueError('Pattern tolerances must be nonnegative')
+    if not reference:
+        raise ValueError('Supply measured reference circles by feature ID')
+    matched = sorted(reference.keys() & observed.keys())
+    measurements = {}
+    for name in matched:
+        (a, ar), (b, br) = _circles([reference[name], observed[name]])
+        displacement = math.dist(a, b)
+        radius_error = abs(ar - br)
+        measurements[name] = dict(center_error=displacement, radius_error=radius_error,
+                                  result='PASS' if displacement <= center_tolerance
+                                  and radius_error <= radius_tolerance else 'FAIL')
+    missing = sorted(reference.keys() - observed.keys())
+    extra = sorted(observed.keys() - reference.keys())
+    return dict(measurements=measurements, missing=missing, extra=extra,
+                result='FAIL' if missing or extra or any(
+                    row['result'] == 'FAIL' for row in measurements.values()) else 'PASS')

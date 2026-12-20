@@ -282,3 +282,7 @@ The [CAD reader descriptors](../scripts/cad_review_contracts.json) name each rea
 [IFC material operations](../format_translation/ifc_materials.py) preserve property evidence. [IFC zone operations](../format_translation/ifc_zones.py) implement group and room membership. Existing callers can import both through the architecture module.
 
 [Material validation](../skills/material-catalogue/scripts/material_validation.py) checks candidate evidence and conversions. [Catalogue recovery](../skills/material-catalogue/scripts/material_recovery.py) checks revision histories before restoring a database.
+
+[Drawing review](../scripts/drawing_review.py) checks withheld registration landmarks and calibrated scale, ranks candidate views or sections by visible required boundaries and measured effort, and compares section boundaries in both directions. [Assembly planning](../scripts/assembly_plan.py) uses these observations and suppresses repeated assessment with the same feature inputs, operation revision and observation evidence.
+
+[Local feature recovery](../scripts/shape_recover.py) accepts `--feature-request REQUEST.json` for round-ended slots, Z-axis bore patterns, revolutions about Y and planar hollow sweeps. It reports editable parameters, original measurements and checks against two section planes and the reopened exchange geometry. [Joint review](../scripts/joint_review.py) reads pinned STEP sections in the stated frame. [Mounting pattern measurement](../scripts/mounting_pattern.py) compares corresponding measured centres and radii at supplied limits.

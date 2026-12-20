@@ -187,3 +187,51 @@ def step_comparison(*, baseline, candidate, property_name, window_xy_mm=None):
                 'gap_mm', 'overlap_mm3', 'common_face_area_mm2')
             results['change'] = {key: second[key] - first[key] for key in keys}
     return results
+
+
+def solid_section(shape, *, origin, normal, x_direction, chord_error_mm, include_circles=False):
+    """Read material and void loops from a cross-section of a CAD solid in mm."""
+    import cadquery as cq
+    from OCP.BRepTools import BRepTools_WireExplorer
+    from OCP.Precision import Precision
+    from OCP.TopoDS import TopoDS
+
+    chord_error = float(positive(chord_error_mm))
+    plane = cq.Plane(tuple(vector(origin, 3)), tuple(vector(x_direction, 3)),
+                     tuple(vector(normal, 3)))
+    faces = cq.Workplane(plane).newObject([shape]).section().val().Faces()
+    rows = []
+    for face in faces:
+        for role, wire in [('material', face.outerWire()),
+                           *(('void', inner) for inner in face.innerWires())]:
+            edges = BRepTools_WireExplorer(wire.wrapped)
+            points = []
+            while edges.More():
+                edge = cq.Edge(edges.Current())
+                start = cq.Vertex(TopoDS.Vertex_s(edges.CurrentVertex())).Center()
+                samples, _ = edge.sample(chord_error)
+                if edge.IsClosed():
+                    points.extend(plane.toLocalCoords(point).toTuple()[:2] for point in samples)
+                else:
+                    if (start - samples[-1]).Length < (start - samples[0]).Length:
+                        samples.reverse()
+                    points.extend(plane.toLocalCoords(point).toTuple()[:2] for point in samples[:-1])
+                edges.Next()
+            row = dict(role=role, points=points)
+            if include_circles and role == 'void':
+                circle_edges = wire.Edges()
+                if circle_edges and all(edge.geomType() == 'CIRCLE' for edge in circle_edges):
+                    center = circle_edges[0].arcCenter()
+                    radius = circle_edges[0].radius()
+                    precision = Precision.Confusion_s()
+                    if all((edge.arcCenter() - center).Length <= precision
+                           and abs(edge.radius() - radius) <= precision
+                           for edge in circle_edges[1:]):
+                        row['circle'] = (center.toTuple()[:2], radius)
+            rows.append(row)
+    return rows
+
+
+def step_section(*, pin, **plane):
+    """Reopen a pinned STEP solid and measure its section directly."""
+    return solid_section(_read_step(pin), **plane)

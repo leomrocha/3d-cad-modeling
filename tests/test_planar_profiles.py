@@ -254,3 +254,125 @@ class RevolveProfileCheckpointTests(unittest.TestCase):
         self.assertIn('ring-section-profile', drawing.entities)
         self.assertIn('body', drawing.entities)
         self.assertNotIn('entities_delete', [operation for _, operation in drawing.events])
+
+
+def _circle(x, y, radius, count=256):
+    return [[x + radius * math.cos(math.tau * i / count),
+             y + radius * math.sin(math.tau * i / count)] for i in range(count)]
+
+
+class LocalFeatureRecovery(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        import tempfile
+        import cadquery as cq
+        from shape_recover import assess_local_feature
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.digest = hashlib.sha256
+        self.cq = cq
+        self.assess = assess_local_feature
+        self.limits = dict(parallel_tolerance=1e-8, plane_precision_mm=0.001,
+                           boundary_mm=0.02, chord_error_mm=0.002, radius_mm=0.01,
+                           center_mm=0.01)
+
+    def pin(self, path):
+        return dict(path=str(path), sha256=self.digest(path.read_bytes()).hexdigest())
+
+    def step(self, solid):
+        output = self.directory / 'feature.step'
+        self.cq.exporters.export(solid, str(output))
+        return self.pin(output)
+
+    def source(self, name, station, boundaries, measurements, *, axis='z'):
+        points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        origin = [0, station, 0] if axis == 'y' else [0, 0, station]
+        normal = [0, 1, 0] if axis == 'y' else [0, 0, 1]
+        return dict(view=name, acquisition='measurement-' + name, source_revision='source-1',
+                    reference_axes='world XYZ',
+                    plane=dict(origin=origin, normal=normal, x_direction=[1, 0, 0]),
+                    boundaries=boundaries, measurements=measurements,
+                    registration=dict(scale=[1, 1], position_tolerance=0.01, scale_tolerance=0.01,
+                                      landmarks={str(i): dict(source=p, reference=p)
+                                                 for i, p in enumerate(points)}))
+
+    def test_round_ended_slot_in_two_sections_and_step_readback(self):
+        ends = [(2, math.pi), (8, 0)]
+        points = [
+            [2 * math.cos(theta), cy + 2 * math.sin(theta)]
+            for cy, start in ends for theta in [start + math.pi * i / 128 for i in range(129)]
+        ]
+        loops = {'slot': dict(role='material', points=points)}
+        shape = self.cq.Workplane('XY').center(0, 5).slot2D(10, 4, 90).extrude(6)
+        measurements = dict(width=4, first=0, last=10, thickness=6, base_z=0)
+        first = self.source('lower', 2, loops, measurements)
+        second = self.source('upper', 4, loops, {})
+        result = self.assess(family='slot', primary=first, independent=second,
+                             exchange=self.step(shape), limits=self.limits)
+        self.assertEqual(result['result'], 'PASS', result['sections'])
+        self.assertEqual(result['parameters']['width'], 4)
+        self.assertEqual(result['source_measurements']['measurements'], measurements)
+        wrong = self.cq.Workplane('XY').center(0, 5).slot2D(10, 4.5, 90).extrude(6)
+        result = self.assess(family='slot', primary=first, independent=second,
+                             exchange=self.step(wrong), limits=self.limits)
+        self.assertEqual(result['result'], 'FAIL')
+        self.assertTrue(result['sections'][0]['readback']['extra'])
+
+    def test_revolution_ring_and_hollow_sweep_preserve_inner_boundary(self):
+        radius, outer = 2, 4
+        analytical = {'wall': dict(role='material', points=_circle(0, 0, outer)),
+                      'bore': dict(role='void', points=_circle(0, 0, radius))}
+        profile = dict(radial_section=[[radius, 0], [outer, 0], [outer, 6], [radius, 6]])
+        first = self.source('revolution-lower', 2, analytical, profile, axis='y')
+        second = self.source('revolution-upper', 4, analytical, {}, axis='y')
+        axis = (0, 1, 0)
+        ring = self.cq.Solid.makeCylinder(outer, 6, (0, 0, 0), axis).cut(
+            self.cq.Solid.makeCylinder(radius, 6, (0, 0, 0), axis))
+        result = self.assess(family='revolution', primary=first, independent=second,
+                             exchange=self.step(ring), limits=self.limits)
+        self.assertEqual(result['result'], 'PASS', result['sections'])
+        self.assertEqual(result['parameters']['axis'], 'y')
+
+        from hollow_sweeps import mesh_obj, planar_hollow_sweep
+        stations = [dict(center=[0, 0, z], tangent=[0, 0, 1], inner_radius=radius,
+                         outer_radius=outer) for z in (0, 6)]
+        parameters = dict(stations=stations, plane_normal=[0, 1, 0], sides=16)
+        geometry = planar_hollow_sweep(**parameters)
+        path = self.directory / 'tube.obj'
+        path.write_text(mesh_obj(geometry['vertices'], geometry['faces']))
+        section = {'wall': dict(role='material', points=_circle(0, 0, outer, 16)),
+                   'bore': dict(role='void', points=_circle(0, 0, radius, 16))}
+        first = self.source('sweep-lower', 2, section, parameters)
+        second = self.source('sweep-upper', 4, section, {})
+        result = self.assess(family='hollow_sweep', primary=first, independent=second,
+                             exchange=self.pin(path), limits=self.limits)
+        self.assertEqual(result['result'], 'PASS', result['issues'] or result['sections'])
+
+    def test_pattern_uses_two_sections_and_actual_bore_positions(self):
+        circles = {'A': ([3, 5], 1), 'B': ([7, 5], 1)}
+        loops = {name: dict(role='void', points=_circle(*p, r)) for name, (p, r) in circles.items()}
+        first = self.source('pattern-lower', 2, loops, dict(circles=circles))
+        second = self.source('pattern-upper', 4, loops, dict(circles=circles))
+        host = self.cq.Solid.makeBox(10, 10, 6)
+        holes = [self.cq.Solid.makeCylinder(r, 6, (*p, 0)) for p, r in circles.values()]
+        result = self.assess(family='pattern', primary=first, independent=second,
+                             exchange=self.step(host.cut(*holes)), limits=self.limits)
+        self.assertEqual(result['result'], 'PASS', result['sections'])
+        for offset, radius, field in [(0.015, 1, 'center_error'), (0, 1.015, 'radius_error')]:
+            with self.subTest(field=field):
+                bore = self.cq.Solid.makeCylinder(radius, 6, (7 + offset, 5, 0))
+                result = self.assess(family='pattern', primary=first, independent=second,
+                                     exchange=self.step(host.cut(holes[0], bore)), limits=self.limits)
+                self.assertEqual(result['result'], 'FAIL')
+                for section in result['sections']:
+                    self.assertEqual(section['readback']['result'], 'PASS')
+                    measurement = section['readback_pattern']['measurements']['B']
+                    self.assertAlmostEqual(measurement[field], 0.015)
+                    self.assertEqual(measurement['result'], 'FAIL')
+        moved = self.cq.Solid.makeCylinder(1, 6, (7.2, 5, 0))
+        result = self.assess(family='pattern', primary=first, independent=second,
+                             exchange=self.step(host.cut(holes[0], moved)), limits=self.limits)
+        self.assertEqual(result['result'], 'FAIL')
+        self.assertIn('B', result['sections'][0]['readback']['missing'])

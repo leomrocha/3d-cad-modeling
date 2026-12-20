@@ -11,6 +11,7 @@ from model_plan import plan as component_plan
 from model_inventory import InventoryBatch
 from component_records import feature_state, scoped_features
 from part_index import read_json
+from drawing_review import select_observation
 
 
 PRIORITIES = {"contradiction": 0, "shared_datum": 1, "local": 2}
@@ -90,7 +91,8 @@ def next_operation(node, component, attempt):
         return {"operation": "recover original operation", "request_id": attempt["request_id"]}
     if row["state"] != "OPEN":
         return None
-    if (attempt and attempt.get("input_sha256") == row["input_sha256"]
+    if ("observation_request" not in node and attempt
+            and attempt.get("input_sha256") == row["input_sha256"]
             and attempt.get("prerequisite_pins", []) == node["prerequisite_pins"]):
         node["stop_reason"] = "previous attempt requires new evidence"
         return None
@@ -117,6 +119,13 @@ def next_operation(node, component, attempt):
     } or (row.get("reason") or "").startswith("tolerance "):
         node["stop_reason"] = row["reason"]
         return None
+    if "observation_request" in node:
+        try:
+            return next_observation(node)
+        except (ValueError, KeyError, TypeError) as error:
+            node["stop_reason"] = "invalid observation evidence"
+            node["observation_issue"] = str(error)
+            return None
     if row.get("reason") == "requires a discipline assessment of the stack or geometric zone":
         if not operation:
             node["stop_reason"] = row["reason"]
@@ -130,6 +139,50 @@ def next_operation(node, component, attempt):
         node["stop_reason"] = row.get("reason", "missing observation procedure")
         return None
     return dict(operation=operation)
+
+
+def next_observation(node):
+    """Select an applicable observation whose evidence has not been assessed."""
+    request = node["observation_request"]
+    revision = request["operation_revision"]
+    if not isinstance(revision, str) or not revision.strip():
+        raise ValueError("Supply the observation operation revision")
+    current = [attempt for attempt in node["observation_attempts"]
+               if attempt.get("input_sha256") == node["assessment"]["input_sha256"]
+               and attempt.get("operation_revision") == revision
+               and attempt.get("prerequisite_pins", []) == node["prerequisite_pins"]]
+    previously_obscured = {
+        (attempt["observation"]["view"], attempt["observation"]["source_revision"])
+        for attempt in current if attempt.get("observation_result") == "OBSCURED"
+    }
+    current_digests = {attempt.get("observation_sha256") for attempt in current}
+    observations = []
+    for candidate in request["candidates"]:
+        evidence = {key: candidate[key] for key in (
+            "view", "kind", "source_revision", "unit", "reference_axes", "visibility_evidence",
+            "independent_reference", "registration",
+        )}
+        visibility = candidate["visibility"]
+        if not isinstance(visibility, dict):
+            raise ValueError(f"Observation {candidate['view']} requires visibility by boundary")
+        evidence["visibility"] = {
+            boundary: visibility.get(boundary, "unobserved")
+            for boundary in sorted(set(request["boundaries"]))
+        }
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        observations.append(dict(
+            candidate, observation_sha256=digest, previously_assessed=digest in current_digests,
+            observed_occluded=candidate.get("observed_occluded", False)
+            or (candidate["view"], candidate["source_revision"]) in previously_obscured,
+        ))
+    review = select_observation(boundaries=request["boundaries"], candidates=observations, unit=node["unit"])
+    node["observation_review"] = review
+    selected = review["selected"]
+    if selected is None:
+        node["stop_reason"] = "supply a view or section that exposes the unresolved boundaries"
+        return None
+    return dict(operation="assess observation", observation=selected,
+                operation_revision=revision, observation_sha256=selected["observation_sha256"])
 
 
 def check_prerequisites(nodes):
@@ -226,9 +279,13 @@ def plan(request):
         ))
         prior = {}
         for attempt in entry.get("attempts", []):
-            if attempt["feature"] in prior:
+            history = prior.setdefault(attempt["feature"], [])
+            if (history and attempt["feature"] not in entry.get("observations", {})
+                    and not history[-1].get("observation_sha256")):
                 raise ValueError("Supply the latest attempt for each feature")
-            prior[attempt["feature"]] = attempt
+            if history and history[-1].get("state") in ("RUNNING", "UNCERTAIN"):
+                raise ValueError("Resolve the original observation request before recording another attempt")
+            history.append(attempt)
         review = component.get("purpose_review", {})
         occurrences[path] = dict(
             occurrence_path=list(path), placement=placement, component=component,
@@ -241,12 +298,20 @@ def plan(request):
             if priority not in PRIORITIES:
                 raise ValueError("Feature priority must be contradiction, shared_datum or local")
             key = path, feature
-            attempts[key] = prior.get(feature)
+            history = prior.get(feature, [])
+            attempts[key] = history[-1] if history else None
             nodes[key] = dict(
                 occurrence_path=list(path), feature=feature, assessment=assessment,
                 source_feature=spec, priority=priority,
                 prerequisite_keys=[feature_key(ref) for ref in spec.get("prerequisites", [])],
             )
+            if feature in entry.get("observations", {}):
+                nodes[key].update(observation_request=entry["observations"][feature], unit=placement["unit"],
+                                  observation_attempts=history)
+            for previous in reversed(history):
+                if previous.get("last_valid_result") is not None:
+                    nodes[key]["last_valid_result"] = previous["last_valid_result"]
+                    break
     dependents = blockers(nodes)
     check_prerequisites(nodes)
     eligible = []
@@ -276,6 +341,7 @@ def plan(request):
                 if "inventory_pin" in occurrence["component"]:
                     next_check["inventory_pin"] = occurrence["component"]["inventory_pin"]
                 eligible.append((rank, next_check))
+        node.pop("observation_attempts", None)
         occurrence["checks"][feature] = node
     ordered = [operation for _, operation in sorted(eligible)]
     for operation in ordered:

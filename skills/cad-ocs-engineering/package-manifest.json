@@ -336,7 +336,7 @@
     },
     "scripts/assembly_plan.py": {
       "source": "scripts/assembly_plan.py",
-      "sha256": "3d71ee3c7b6e1b55a9a1c8a036433f48ba390cca004e52a72265b758ad2a3c32"
+      "sha256": "d63a46bfdcea1715e0f459fe02ef3e077bf4ea187e666b6a5c8be0ec383d861a"
     },
     "scripts/assembly_repair.py": {
       "source": "scripts/assembly_repair.py",
@@ -492,7 +492,7 @@
     },
     "scripts/drawing_review.py": {
       "source": "scripts/drawing_review.py",
-      "sha256": "29789831734cb7c5e20e7bcbea85e30758700ed0532c3e4c2a5fc3db27585f9e"
+      "sha256": "c925d19749146e484f69795a9c33b162e04b0fc56b3228010e296b0c905258fa"
     },
     "scripts/driver_checks.py": {
       "source": "scripts/driver_checks.py",
@@ -564,7 +564,7 @@
     },
     "scripts/joint_review.py": {
       "source": "scripts/joint_review.py",
-      "sha256": "c76624355b46025010b226130bdf5cc98a5a9455a87ce4025aa39194899c1698"
+      "sha256": "3b4182847a9dcb5810b03672a6eec3c8d6f8446b86fe60b4b13c534f9fe0baa6"
     },
     "scripts/layer_isolation.py": {
       "source": "scripts/layer_isolation.py",
@@ -620,7 +620,7 @@
     },
     "scripts/mounting_pattern.py": {
       "source": "scripts/mounting_pattern.py",
-      "sha256": "64f360cc2a39f3dd8f0b0b37f66f04cbe58ca03163ea4589b69d2e70edb37b3c"
+      "sha256": "1c8ef75dca700f13e3e553886f4c464a46233068cb9980cb95aa5f2be6a8fbdf"
     },
     "scripts/multiview_part.py": {
       "source": "scripts/multiview_part.py",
@@ -772,7 +772,7 @@
     },
     "scripts/shape_recover.py": {
       "source": "scripts/shape_recover.py",
-      "sha256": "f8af6d60ac7488905944c0993c97e0d9e0f91e4e8a5d5ca734282a967db1e89e"
+      "sha256": "f0d448b2487357efd9b136198a6e3e3cb83efad9f6daa6c3e0d83e234803a5b7"
     },
     "scripts/shape_sketch.py": {
       "source": "scripts/shape_sketch.py",

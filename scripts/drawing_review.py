@@ -220,3 +220,133 @@ def ifc_section(*, ifc, sha256, global_ids, **plane):
         sections={}, issues={}, unit='mm')
     out['issues'].update(issues)
     return dict(out, ifc_sha256=sha256)
+
+
+def registration(*, landmarks, scale, unit, position_tolerance, scale_tolerance):
+    """Check withheld noncoplanar landmarks in a shared pose, without fitting."""
+    import numpy as np
+
+    source_scale, reference_scale = [positive(value) for value in scale]
+    if number(position_tolerance) < 0 or number(scale_tolerance) < 0:
+        raise ValueError('Supply nonnegative landmark and scale tolerances')
+    if len(landmarks) != 4:
+        raise ValueError('Supply four named independent landmarks')
+    source, reference = (np.array([vector(row[k], 3) for row in landmarks.values()])
+                         for k in ('source', 'reference'))
+    deltas = [points[1:] - points[0] for points in (source, reference)]
+    if any(np.linalg.matrix_rank(delta) != 3 for delta in deltas):
+        raise ValueError('Independent landmarks must establish three axes')
+    handedness = bool(np.linalg.slogdet(deltas[0])[0] == np.linalg.slogdet(deltas[1])[0])
+    distances = {name: math.dist(a, b) for name, a, b in zip(landmarks, source, reference)}
+    scale_error = abs(source_scale - reference_scale)
+    return dict(unit=label(unit), handedness_matches=handedness, pose_errors=distances,
+                scale_error=scale_error,
+                result='PASS' if handedness and max(distances.values()) <= position_tolerance
+                and scale_error <= scale_tolerance else 'FAIL')
+
+
+def select_observation(*, boundaries, candidates, unit):
+    """Rank the views that can expose required boundaries in a verified frame."""
+    required = {label(boundary) for boundary in boundaries}
+    if not required or not candidates:
+        raise ValueError('Supply unresolved boundaries and candidate observations')
+    ids, efforts, options, report = set(), set(), [], []
+    for candidate in candidates:
+        view = label(candidate['view'])
+        if view in ids or candidate['kind'] not in ('view', 'section'):
+            raise ValueError('Require unique view IDs and a view or section kind')
+        ids.add(view)
+        label(candidate['source_revision'])
+        effort = number(candidate['effort']['value'])
+        efforts.add(label(candidate['effort']['unit']))
+        if effort < 0 or label(candidate['unit']) != unit:
+            raise ValueError('Require nonnegative measured effort and common length units')
+        visibility = candidate['visibility']
+        if any(state not in ('visible', 'obscured', 'unobserved') for state in visibility.values()):
+            raise ValueError('Unknown observation visibility')
+        states = {boundary: visibility.get(boundary, 'unobserved') for boundary in sorted(required)}
+        visible = sorted(boundary for boundary, state in states.items() if state == 'visible')
+        for field in ('visibility_evidence', 'reference_axes', 'independent_reference'):
+            label(candidate[field])
+        alignment = registration(unit=unit, **candidate['registration'])
+        row = dict(candidate, visibility=states, resolves=visible, registration_check=alignment)
+        report.append(row)
+        if (visible and alignment['result'] == 'PASS'
+                and not (candidate.get('observed_occluded') or candidate.get('previously_assessed'))):
+            options.append((-len(visible), effort, view, row))
+    if len(efforts) != 1:
+        raise ValueError('Compare measured effort in common units')
+    return dict(boundaries=sorted(required), candidates=sorted(report, key=lambda row: row['view']),
+                selected=min(options)[-1] if options else None)
+
+
+def compare_section_boundaries(*, source, model, tolerance, obscured=(), unobserved=()):
+    """Compare visible closed loops by ID and role in both directions in one frame.
+
+    Explicit visibility omissions yield OPEN unless a visible mismatch yields FAIL.
+    A loop record has a material/void role and ordered points in the section plane.
+    """
+    from shapely.geometry import LinearRing
+
+    if number(tolerance) < 0 or not source:
+        raise ValueError('Supply a source section and nonnegative boundary tolerance')
+    hidden, unknown = set(obscured), set(unobserved)
+    if hidden & unknown:
+        raise ValueError('A boundary requires one visibility classification')
+    unavailable = hidden | unknown
+    observed = (source.keys() | model.keys()) - unavailable
+    missing, extra = [], []
+
+    def boundary(row):
+        if row['role'] not in ('material', 'void'):
+            raise ValueError('Require material or void boundary role')
+        line = LinearRing([vector(list(point), 2) for point in row['points']])
+        if line.is_empty or not line.is_valid or not line.is_simple:
+            raise ValueError('Require a simple closed boundary')
+        return line
+
+    for name in sorted(observed):
+        first = boundary(source[name]) if name in source else None
+        second = boundary(model[name]) if name in model else None
+        if first is None:
+            extra.append(name)
+        elif second is None:
+            missing.append(name)
+        elif source[name]['role'] != model[name]['role']:
+            missing.append(name)
+            extra.append(name)
+        else:
+            if not (second.buffer(tolerance) if tolerance else second).covers(first):
+                missing.append(name)
+            if not (first.buffer(tolerance) if tolerance else first).covers(second):
+                extra.append(name)
+    return dict(missing=missing, extra=extra, obscured=sorted(hidden), unobserved=sorted(unknown),
+                result='FAIL' if missing or extra else 'OPEN' if unavailable else 'PASS')
+
+
+def match_section_boundaries(source, observed):
+    """Associate unnamed measured loops to named source loops without a pose fit."""
+    from scipy.optimize import linear_sum_assignment
+    from shapely.geometry import LinearRing
+
+    associated = {}
+    for role in ('material', 'void'):
+        expected = {name: LinearRing(row['points']) for name, row in sorted(source.items())
+                    if row['role'] == role}
+        actual = [row for row in observed if row['role'] == role]
+        curves = [LinearRing(row['points']) for row in actual]
+        matched = set()
+        if expected and actual:
+            names = list(expected)
+            costs = [[edge.hausdorff_distance(curve) for curve in curves] for edge in expected.values()]
+            left, right = linear_sum_assignment(costs)
+            for i, j in zip(left, right):
+                associated[names[i]] = actual[j]
+                matched.add(j)
+        for i, row in enumerate(actual):
+            if i not in matched:
+                name = f'extra-{role}-{i}'
+                while name in source:
+                    name = '_' + name
+                associated[name] = row
+    return associated

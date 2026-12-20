@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from mounting_pattern import finite_pin_witness, screen_assignments
+from mounting_pattern import finite_pin_witness, measure_pattern, screen_assignments
 
 
 class Mounting(unittest.TestCase):
@@ -28,6 +28,15 @@ class Mounting(unittest.TestCase):
         far = [((0, 0), 0.2), ((10, 0), 0.2)]
         self.assertEqual(screen_assignments(self.board, far, tolerance=0)['state'], 'ALL_ASSIGNMENTS_EXCLUDED')
         self.assertEqual(screen_assignments(self.board, far[:1], tolerance=0)['tested'], 0)
+
+    def test_nominal_radius_match_does_not_clear_shifted_pattern(self):
+        measured = {'A': ((0, 0), 0.6), 'B': ((2, 0), 0.6)}
+        nominal = {'A': ((0, 0), 0.6), 'B': ((2.2, 0), 0.6)}
+        result = measure_pattern(reference=measured, observed=nominal,
+                                 center_tolerance=0.01, radius_tolerance=0.01)
+        self.assertEqual(result['result'], 'FAIL')
+        self.assertEqual(result['measurements']['B']['radius_error'], 0)
+        self.assertAlmostEqual(result['measurements']['B']['center_error'], 0.2)
 
     def test_invalid_reuse_and_search_limit(self):
         with self.assertRaises(ValueError):

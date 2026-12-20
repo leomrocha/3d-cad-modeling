@@ -44,6 +44,31 @@ class DomainCases(unittest.TestCase):
         bore = self.cq.Solid.makeCylinder(diameter / 2, depth, (15, 15, 0))
         return host.cut(bore)
 
+    def test_damaged_exchange_section_and_missing_bore(self):
+        from drawing_review import compare_section_boundaries, match_section_boundaries
+        from joint_review import step_section
+
+        plane = dict(origin=[0, 0, 9], normal=[0, 0, 1], x_direction=[1, 0, 0],
+                     chord_error_mm=0.001)
+        complete = self.save('through-section', self.housing(8, 12))
+        blind = self.save('blind-section', self.housing(8, 6))
+        loops = step_section(pin=complete, **plane)
+        source = {row['role']: row for row in loops}
+        measured = match_section_boundaries(source, step_section(pin=blind, **plane))
+        result = compare_section_boundaries(source=source, model=measured, tolerance=0.01)
+        self.assertEqual(result['missing'], ['void'])
+        self.assertEqual(result['extra'], [])
+        obscured = compare_section_boundaries(source=source, model=measured, tolerance=0.01,
+                                               obscured=['void'])
+        self.assertEqual(obscured['result'], 'OPEN')
+        self.assertEqual(obscured['obscured'], ['void'])
+        added = compare_section_boundaries(source=measured, model=source, tolerance=0.01)
+        self.assertEqual(added['extra'], ['void'])
+        content = b'ISO-10303-21; truncated exchange'
+        Path(complete['path']).write_bytes(content)
+        with self.assertRaisesRegex(ValueError, 'STEP file could not be loaded'):
+            step_section(pin=dict(complete, sha256=hashlib.sha256(content).hexdigest()), **plane)
+
     def test_blind_bore_vs_through_hole(self):
         # Both routes inspect the same Z-axis entry datum and external envelope.
         a = self.save('blind', self.housing(8, 6))
