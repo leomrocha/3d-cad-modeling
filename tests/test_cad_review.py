@@ -2,20 +2,302 @@
 
 from copy import deepcopy
 import hashlib
+import inspect
 import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts'))
+SCRIPTS = Path(os.environ.get('CAD_REVIEW_TEST_SCRIPTS', ROOT / 'scripts'))
+sys.path.insert(0, str(SCRIPTS))
 import cad_review as cad
+import operation_catalogue as catalogue
+from assembly_plan import plan as assembly_plan
 
 FIXTURE = ROOT / 'tests/fixtures/cad_review_projection.json'
+
+
+class ReaderContracts(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.path = self.directory / 'request.json'
+        config = json.loads((SCRIPTS / 'cad_review_contracts.json').read_text())
+        self.assertEqual(config['schema_version'], 1)
+        self.readers = config['readers']
+
+    def field(self, value, path):
+        for key in path.split('.'):
+            value = value[key]
+        return value
+
+    def write(self, name, value):
+        path = self.directory / name
+        path.write_text(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                   allow_nan=False, separators=(',', ':')))
+        return path
+
+    def copy_worker(self, operation):
+        reader = self.readers[operation]
+        target = self.directory / 'worker' / 'scripts'
+        target.mkdir(parents=True, exist_ok=True)
+        for relative in [reader['entry'], *reader['dependencies']]:
+            leaf = Path(relative).name
+            shutil.copyfile(SCRIPTS / leaf, target / leaf)
+        return target
+
+    def cli(self, entry, operation, request):
+        return subprocess.run(
+            [sys.executable, '-B', str(entry), str(request), '--isolated-operation', operation],
+            cwd=self.directory, capture_output=True, text=True,
+        )
+
+    def test_exact_agreement_with_dispatch_and_catalogue(self):
+        self.assertEqual(self.readers.keys(), cad.OPERATIONS.keys())
+        self.assertEqual(self.readers.keys(), catalogue.CAD_REVIEWS.keys())
+        self.assertEqual({name for name, row in self.readers.items() if row['runner'] == 'isolated'},
+                         cad.ISOLATED_OPERATIONS)
+        for name, row in self.readers.items():
+            with self.subTest(operation=name):
+                self.assertEqual(row['operation'], name)
+                self.assertEqual(row['registry_operation'], 'cad-' + name)
+                self.assertIs(type(row['revision']), int)
+                self.assertGreater(row['revision'], 0)
+                self.assertEqual(row['entry'], 'scripts/cad_review.py')
+                self.assertEqual(row['input']['envelope'], ['operation', 'inputs'])
+                self.assertEqual(row['output']['envelope'], ['operation', 'result', 'request_sha256'])
+                kinds = inspect.signature(cad.OPERATIONS[name]).parameters
+                declared = set(row['input']['required']) | set(row['input']['optional'])
+                actual = {field for field, p in kinds.items() if p.kind != p.VAR_KEYWORD}
+                if name == 'ifc-section':
+                    actual.update('origin normal x_direction plane_precision pixels'.split())
+                self.assertEqual(declared, actual)
+                source, target, _ = catalogue.CAD_REVIEWS[name]
+                self.assertEqual((row['input']['label'], row['output']['label']), (source, target))
+                self.assertTrue(row['checks'])
+                self.assertEqual(len(row['dependencies']), len(set(row['dependencies'])))
+                for _, path in catalogue.cad_reader_paths({'scripts': SCRIPTS}, row):
+                    self.assertTrue(path.is_file(), path)
+                if row['runner'] == 'isolated':
+                    self.assertEqual(row['callable'], 'run_isolated')
+                    self.assertTrue(row['cases'])
+
+    def test_isolated_cases_match_direct_results_with_only_declared_dependencies(self):
+        for op in ('projection', 'purpose'):
+            worker = self.copy_worker(op)
+            for case in self.readers[op]['cases']:
+                with self.subTest(operation=op, case=case['expected']):
+                    path = self.write('request.json', case['input'])
+                    process = self.cli(worker / 'cad_review.py', op, path)
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    actual = json.loads(process.stdout)
+                    expected = dict(cad.review(case['input']),
+                                    request_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+                    self.assertEqual(actual, expected)
+                    for field in self.readers[op]['checks']:
+                        self.assertIsNotNone(self.field(actual, field))
+                    for field, expected_value in case['expected'].items():
+                        value = self.field(actual, field)
+                        if isinstance(expected_value, dict) and 'minimum' in expected_value:
+                            self.assertLessEqual(expected_value['minimum'], value)
+                            self.assertLessEqual(value, expected_value['maximum'])
+                        else:
+                            self.assertEqual(value, expected_value)
+
+    def test_isolated_reader_refuses_operation_swap_and_missing_dependency(self):
+        worker = self.copy_worker('purpose')
+        data = dict(operation='step-comparison', inputs=dict(baseline='/private/model.step'))
+        request = self.write('request.json', data)
+        swapped = self.cli(worker / 'cad_review.py', 'purpose', request)
+        self.assertNotEqual(swapped.returncode, 0)
+        self.assertIn('differs from the staged CAD reader', swapped.stderr)
+        with self.assertRaisesRegex(ValueError, 'project runner'):
+            cad.run_isolated('step-comparison', request)
+        (worker / 'drawing_review.py').unlink()
+        missing = self.cli(worker / 'cad_review.py', 'purpose', request)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('drawing_review', missing.stderr)
+
+    def test_scalar_receipt_retains_open_state_without_project_io(self):
+        data = deepcopy(self.readers['purpose']['cases'][1]['input'])
+        inputs = data['inputs']
+        record = dict(feature='mounting_face', characteristic='seat height', unit='mm',
+                      requirement=dict(state='SPECIFIED', source='fixture drawing',
+                                       range=dict(upper=dict(value='1', inclusive=True))),
+                      observation=dict(value='0', unit='mm', source='fixture measurement'))
+        inputs['inventory']['mounting_face'].update(
+            characteristic='seat height', unit='mm', tolerance_record=record,
+        )
+        inputs['checks'] = {}
+        pin = cad.review(data)['result']['purposes']['interface']['features']['mounting_face']
+        inputs['checks']['interface'] = {'mounting_face': dict(
+            input_sha256=pin['input_sha256'], evidence='fixture evidence',
+            assessor=dict(record=record, comparison='WITHIN'),
+        )}
+        request = self.write('request.json', data)
+        with patch('component_records.subprocess.run') as process:
+            row = cad.run_isolated('purpose', request)['result']['purposes']['interface']['features']['mounting_face']
+        process.assert_not_called()
+        self.assertEqual(row['state'], 'OPEN')
+        self.assertIn('project Feature Tolerances assessor', row['reason'])
+
+    def assembly_component(self):
+        model = self.directory / 'housing.step'
+        model.write_text('fixture model')
+        self.write('index.json', [dict(id='fixture-housing', name='Housing',
+                                      file='sheet.md', existing_cad=model.name)])
+        self.write('work.json', dict(jobs=[]))
+        self.write('operations.json', dict(version=2, resources=[], operations=[]))
+        self.write('component.json', dict(id='fixture-housing', project='.', cad='.', output='STEP',
+                                          catalogue='operations.json', index='index.json', work_index='work.json'))
+
+    def test_assembly_layout_and_mounting_against_the_isolated_reader(self):
+        self.assembly_component()
+        for case in self.readers['purpose']['cases']:
+            data = deepcopy(case['input'])
+            inputs = data['inputs']
+            purpose = inputs['purpose']
+            feature, = inputs['checks'][purpose]
+            placement = dict(inputs['placement'])
+            geometry_state = placement.pop('geometry_state')
+            entry = dict(
+                path=inputs['occurrence'].split('/'), component_request='component.json',
+                placement=placement, geometry_state=geometry_state, domain=inputs['domain'],
+                representation=inputs['representation'], inventory=inputs['inventory'],
+                revisions=inputs['revisions'],
+            )
+            if 'feature_ids' in inputs:
+                entry['feature_ids'] = inputs['feature_ids']
+            stage = dict(status='ELIGIBLE', purpose=purpose, stage_ref=dict(
+                project='fixture', route_id='assembly', route_revision=1, stage_id=purpose,
+                artifact_revision='B1', authorization_event_id='fixture',
+            ))
+            plan = dict(stage=stage, occurrences=[entry])
+            result = assembly_plan(self.write('assembly.json', plan))['occurrences'][0]
+            planned = result['checks'][feature]['assessment']
+            inputs['checks'][purpose][feature]['input_sha256'] = planned['input_sha256']
+            entry['checks'] = inputs['checks']
+            planned = assembly_plan(self.write('assembly.json', plan))
+            result = planned['occurrences'][0]
+            request = cad.export_assembly_purpose(planned, entry['path'])
+            readback = cad.run_isolated('purpose', self.write('request.json', request))['result']
+            self.assertEqual(readback, result['component']['purpose_review'])
+            self.assertEqual(readback['purposes'][purpose]['state'], 'PASS')
+
+    def test_export_uses_only_current_cross_occurrence_checks(self):
+        self.assembly_component()
+        template = deepcopy(self.readers['purpose']['cases'][0]['input']['inputs'])
+        placement = dict(template['placement'])
+        geometry_state = placement.pop('geometry_state')
+        entry = dict(
+            component_request='component.json', placement=placement,
+            geometry_state=geometry_state, domain=template['domain'],
+            representation=template['representation'], revisions={'geometry': 'A'},
+        )
+        feature = dict(purposes=['spatial'], dependencies=['geometry'], source='fixture drawing')
+        flange = dict(entry, path=['support', 'bracket'], inventory={'flange': feature})
+        body = dict(entry, path=['housing'], inventory={'body': dict(
+            feature, prerequisites=[dict(occurrence_path=flange['path'], feature='flange')],
+        )})
+        stage = dict(status='ELIGIBLE', purpose='spatial', stage_ref=dict(
+            project='fixture', route_id='assembly', route_revision=1, stage_id='layout',
+            artifact_revision='B1', authorization_event_id='fixture',
+        ))
+        plan = dict(stage=stage, occurrences=[body, flange])
+
+        def replan():
+            return assembly_plan(self.write('assembly.json', plan))
+
+        def receipt(occurrence, name):
+            node = next(row for row in replan()['occurrences']
+                        if row['occurrence_path'] == occurrence['path'])['checks'][name]
+            return dict(
+                input_sha256=node['assessment']['input_sha256'], evidence='fixture report',
+                result='PASS', prerequisite_pins=node['prerequisite_pins'],
+            )
+
+        flange['checks'] = {'spatial': {'flange': receipt(flange, 'flange')}}
+        body['checks'] = {'spatial': {'body': receipt(body, 'body')}}
+        original = replan()
+        valid = cad.export_assembly_purpose(original, body['path'])
+        self.assertIn('body', valid['inputs']['checks']['spatial'])
+        valid_reply = cad.run_isolated('purpose', self.write('request.json', valid))
+        self.assertEqual(valid_reply['result']['purposes']['spatial']['state'], 'PASS')
+
+        flange['checks']['spatial']['flange']['evidence'] = 'updated inspection report'
+        updated = replan()
+        self.assertEqual(updated['occurrences'][0]['checks']['body']['assessment']['state'], 'OPEN')
+        result_path = self.write('assembly-result.json', updated)
+        export = subprocess.run(
+            [sys.executable, '-B', str(SCRIPTS / 'cad_review.py'), str(result_path),
+             '--assembly-occurrence', 'housing'],
+            cwd=self.directory, capture_output=True, text=True,
+        )
+        self.assertEqual(export.returncode, 0, export.stderr)
+        withheld = json.loads(export.stdout)
+        self.assertEqual(withheld['inputs']['checks']['spatial'], {})
+        reply = cad.run_isolated('purpose', self.write('request.json', withheld))
+        self.assertEqual(reply['result']['purposes']['spatial']['state'], 'OPEN')
+        current_flange = cad.export_assembly_purpose(updated, flange['path'])
+        reply = cad.run_isolated('purpose', self.write('request.json', current_flange))
+        self.assertEqual(reply['result']['purposes']['spatial']['state'], 'PASS')
+
+    def test_custom_catalogue_reports_distinct_reader_outcomes(self):
+        path = self.directory / 'catalogue' / 'operations.json'
+        self.assertEqual(catalogue.cad_reader_status(path, 'purpose')['status'], 'MISSING_CATALOGUE')
+        self.assertEqual(catalogue.cad_reader_status(path, 'unknown')['status'], 'MISSING_ALGORITHM')
+        worker = self.copy_worker('purpose')
+        shutil.copyfile(SCRIPTS / 'cad_review_contracts.json', worker / 'cad_review_contracts.json')
+        resource = dict(id='selected', kind='cad-review', scripts=str(worker), python=sys.executable)
+        resource['methods'] = [method for method in catalogue.methods(resource) if method['name'] == 'purpose']
+        catalogue.refresh(path, [resource])
+        correct = catalogue.cad_reader_status(path, 'purpose')
+        self.assertEqual(correct['status'], 'AVAILABLE')
+        self.assertEqual(correct['registrations'][0]['reader'],
+                         dict(operation='purpose', revision=1, runner='isolated'))
+        entry = worker / 'cad_review.py'
+        original = entry.read_text()
+        for changed in (
+            original.replace('def run_isolated(', 'def renamed_isolated('),
+            original + "\nISOLATED_OPERATIONS = frozenset({'projection'})\n",
+        ):
+            with self.subTest(entry=changed[-80:]):
+                entry.write_text(changed)
+                catalogue.refresh(path, [resource])
+                self.assertEqual(catalogue.cad_reader_status(path, 'purpose')['status'], 'MISSING_ALGORITHM')
+        entry.write_text(original)
+        contract = worker / 'cad_review_contracts.json'
+        original_contract = contract.read_text()
+        redirected = json.loads(original_contract)
+        redirected['readers']['purpose']['callable'] = 'review'
+        contract.write_text(json.dumps(redirected))
+        catalogue.refresh(path, [resource])
+        self.assertEqual(catalogue.cad_reader_status(path, 'purpose')['status'], 'MISSING_ALGORITHM')
+        contract.write_text(original_contract)
+        catalogue.refresh(path, [resource])
+        self.assertEqual(catalogue.cad_reader_status(path, 'purpose')['status'], 'AVAILABLE')
+        self.assertEqual(catalogue.cad_reader_status(path, 'projection')['status'], 'UNREGISTERED')
+        (self.directory / 'guide.md').write_text('Generic fixture guide')
+        resource['location'] = str(self.directory / 'guide.md')
+        resource['methods'].append(dict(name='projection', input='guide', output='notes', probe='guided'))
+        catalogue.refresh(path, [resource])
+        self.assertEqual(catalogue.cad_reader_status(path, 'projection')['status'], 'UNREGISTERED')
+        dependency = worker / 'drawing_review.py'
+        dependency.unlink()
+        catalogue.refresh(path, [resource])
+        self.assertEqual(catalogue.cad_reader_status(path, 'purpose')['status'], 'MISSING_DEPENDENCY')
+        shutil.copyfile(SCRIPTS / dependency.name, dependency)
+        (worker / 'cad_review.py').write_text('OPERATIONS = {}\n')
+        catalogue.refresh(path, [resource])
+        self.assertEqual(catalogue.cad_reader_status(path, 'purpose')['status'], 'MISSING_ALGORITHM')
 
 
 class Drawing(unittest.TestCase):

@@ -280,6 +280,9 @@ def expected(name, committed=False):
     else:docs=[package/'SKILL.md']+list((package/'references').rglob('*.md'))+list((package/'agents').rglob('*.yaml'))
     if name == 'cad-ocs-engineering':
         result['scripts/conversion_routes.py'] = source_bytes('format_translation/routes.py', committed)
+        if 'cad_review.py' in files:
+            contract = 'scripts/cad_review_contracts.json'
+            result[contract] = source_bytes(contract, committed)
         for relative in CAD_EXAMPLE_ASSETS:
             source = (package / relative).relative_to(ROOT).as_posix()
             if not committed or source in names:

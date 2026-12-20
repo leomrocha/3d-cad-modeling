@@ -94,6 +94,51 @@ def require_path(value, *, file=False):
     return path
 
 
+class CADReaderUnavailable(ValueError):
+    def __init__(self, status, message):
+        self.status = status
+        super().__init__(message)
+
+
+def cad_reader_descriptor(resource, operation):
+    if operation not in CAD_REVIEWS:
+        raise CADReaderUnavailable("MISSING_ALGORITHM", f"Unknown CAD review method: {operation}")
+    directory = Path(resource.get("scripts", HERE))
+    if not directory.is_absolute():
+        raise ValueError("Specify the absolute CAD reader scripts directory")
+    path = directory.resolve() / "cad_review_contracts.json"
+    if not path.is_file():
+        raise CADReaderUnavailable("MISSING_DEPENDENCY", f"Missing CAD reader descriptor file: {path}")
+    if path.resolve() != path:
+        raise ValueError("Redirected CAD reader descriptor file")
+    data = read(path)
+    if data["schema_version"] != 1:
+        raise ValueError("Unsupported CAD reader descriptor version")
+    try:
+        descriptor = data["readers"][operation]
+    except KeyError as error:
+        raise CADReaderUnavailable("MISSING_ALGORITHM", f"No descriptor for CAD reader {operation}") from error
+    if (descriptor["operation"] != operation or descriptor["entry"] != "scripts/cad_review.py"
+            or descriptor["runner"] not in ("isolated", "project")):
+        raise ValueError(f"Incorrect CAD reader descriptor for {operation}")
+    if descriptor["runner"] == "isolated" and descriptor.get("callable") != "run_isolated":
+        raise CADReaderUnavailable("MISSING_ALGORITHM", f"No permitted isolated entry for CAD reader {operation}")
+    return descriptor
+
+
+def cad_reader_paths(resource, descriptor):
+    directory = Path(resource.get("scripts", HERE)).resolve()
+    for locator in [descriptor["entry"], *descriptor["dependencies"]]:
+        path = Path(locator)
+        if (len(path.parts) < 2 or path.parts[0] != "scripts" or ".." in path.parts
+                or path.suffix != ".py" or path.as_posix() != locator):
+            raise ValueError("Invalid CAD reader dependency path")
+        artifact = directory.joinpath(*path.parts[1:])
+        if artifact.resolve() != artifact:
+            raise ValueError(f"Redirected CAD reader dependency: {locator}")
+        yield locator, artifact
+
+
 def qualify(resource, method):
     kind = method["probe"]
     helpers = {
@@ -119,12 +164,14 @@ def qualify(resource, method):
         raise ValueError(f"{kind} produces {outputs[kind]}")
     modules = list(method.get("modules", []))
     if kind == 'cad-review':
-        if method['name'] not in CAD_REVIEWS:
-            raise ValueError('Unknown CAD review method')
-        source, target, required = CAD_REVIEWS[method['name']]
+        descriptor = cad_reader_descriptor(resource, method["name"])
+        source, target = descriptor["input"]["label"], descriptor["output"]["label"]
         if (method['input'], method['output']) != (source, target):
             raise ValueError('Incorrect CAD review input or output')
-        modules.extend(required)
+        for locator, path in cad_reader_paths(resource, descriptor):
+            if not path.is_file():
+                raise CADReaderUnavailable("MISSING_DEPENDENCY", f"Missing CAD reader dependency: {locator}")
+        modules.extend(descriptor["python_modules"])
     for dependency in method.get("paths", []):
         require_path(dependency)
     if kind == "guided":
@@ -135,7 +182,13 @@ def qualify(resource, method):
         helper = selected_script(resource, helpers[kind])
     elif kind not in OPENCV:
         raise ValueError(f"Unknown operation: {kind}")
-    python = require_path(resource["python"], file=True)
+    if kind == "cad-review":
+        try:
+            python = require_path(resource["python"], file=True)
+        except (KeyError, ValueError) as error:
+            raise CADReaderUnavailable("MISSING_DEPENDENCY", f"CAD reader interpreter unavailable: {error}") from error
+    else:
+        python = require_path(resource["python"], file=True)
     if not python.is_absolute():
         raise ValueError("Specify the absolute path of the selected interpreter")
     if kind in OPENCV:
@@ -194,7 +247,18 @@ def qualify(resource, method):
             code += f"; from transformers import {prefix}Model, {prefix}Processor"
         command = [python, "-B", "-c", code, directory, *modules]
         if kind == 'cad-review':
-            command[3] += f"; sys.modules['cad_review'].OPERATIONS[{method['name']!r}]"
+            operation = descriptor["operation"]
+            command[3] += f"; reader = sys.modules['cad_review']; operation = {operation!r}"
+            available = "callable(getattr(reader, 'OPERATIONS', {}).get(operation))"
+            if descriptor["runner"] == "isolated":
+                entry = descriptor["callable"]
+                available += (
+                    f" and callable(getattr(reader, {entry!r}, None))"
+                    " and operation in getattr(reader, 'ISOLATED_OPERATIONS', ())"
+                )
+            else:
+                available += " and callable(getattr(reader, 'review', None))"
+            command[3] += f"; sys.exit(0 if {available} else 42)"
     env = dict(
         os.environ,
         YOLO_OFFLINE="true",
@@ -205,6 +269,11 @@ def qualify(resource, method):
     )
     result = subprocess.run(command, capture_output=True, text=True, env=env)
     if result.returncode:
+        if kind == 'cad-review':
+            if result.returncode == 42:
+                raise CADReaderUnavailable("MISSING_ALGORITHM", f"CAD reader algorithm is absent: {method['name']}")
+            reason = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else str(result.returncode)
+            raise CADReaderUnavailable("MISSING_DEPENDENCY", f"CAD reader import failed: {reason}")
         if kind in OPENCV and result.stdout:
             outcome = json.loads(result.stdout)
             raise ValueError(outcome.get("error") or outcome["status"])
@@ -213,6 +282,8 @@ def qualify(resource, method):
             if result.stderr.strip()
             else f"Dependency check exited with status {result.returncode}"
         )
+    if kind == 'cad-review':
+        return descriptor
 
 
 def methods(resource):
@@ -384,12 +455,16 @@ def qualification_inputs(resource, method):
               'probe': file_digest(__file__)}
     if method.get('probe') == 'cad-review':
         scripts = Path(resource.get('scripts', HERE))
-        for module in ('cad_review', 'assembly_review', 'component_records', 'drawing_review',
-                       'batch_creation', 'batch_modification',
-                       'joint_review', 'service_clearance', 'mesh_sections', 'sculta_ifc_recipe',
-                       'part_index', 'job_paths', 'feature_checks'):
-            path = scripts / (module + '.py')
-            inputs[module] = file_digest(path) if path.is_file() else 'missing'
+        contract = scripts / 'cad_review_contracts.json'
+        inputs['cad_review_contracts'] = file_digest(contract) if contract.is_file() else 'missing'
+        try:
+            descriptor = cad_reader_descriptor(resource, method['name'])
+        except CADReaderUnavailable:
+            # Keep the fingerprint. The qualification probe records the reason.
+            pass
+        else:
+            for locator, path in cad_reader_paths(resource, descriptor):
+                inputs[Path(locator).stem] = file_digest(path) if path.is_file() else 'missing'
     for index, value in enumerate([resource.get('location'), resource.get('python'),
                                     method.get('config'), method.get('readback_file'),
                                     method.get('sample_request'), *method.get('paths', [])]):
@@ -462,7 +537,12 @@ def refresh(path, resources, *, resource_base=None, selective=False, explain=Fal
                 if selective and reusable:
                     operations.append(old)
                     continue
-                qualify(resource, method)
+                descriptor = qualify(resource, method)
+                if method["probe"] == "cad-review":
+                    row.update(reader=dict(
+                        operation=descriptor["operation"], revision=descriptor["revision"],
+                        runner=descriptor["runner"],
+                    ))
                 if "action" in method:
                     if method["action"] not in ACTIONS:
                         raise ValueError("Unknown batch action")
@@ -474,6 +554,8 @@ def refresh(path, resources, *, resource_base=None, selective=False, explain=Fal
                     digest = verify_method(row, resource, evidence_path, replay=True)
                     row.update(readback_verified=True, readback_file=str(evidence_path), evidence_sha256=digest, backend=resource["backend"])
                 row["usable"] = True
+            except CADReaderUnavailable as exc:
+                row.update(reason=str(exc), reader_status=exc.status)
             except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError) as exc:
                 row["reason"] = str(exc)
             operations.append(row)
@@ -482,6 +564,32 @@ def refresh(path, resources, *, resource_base=None, selective=False, explain=Fal
     catalogue = dict(version=VERSION, resources=resources, operations=operations)
     write(path, catalogue)
     return {**catalogue, **changes(previous["operations"], operations)}
+
+
+def cad_reader_status(path, operation):
+    """Report the selected catalogue state independently of the installed reader."""
+    path = Path(path)
+    result = dict(operation=operation, catalogue=str(path), registrations=[])
+    if operation not in CAD_REVIEWS:
+        return dict(result, status="MISSING_ALGORITHM")
+    if not path.is_file():
+        return dict(result, status="MISSING_CATALOGUE")
+    catalogue = load(path)
+    selected = {
+        resource["id"] for resource in catalogue["resources"]
+        if any(method.get("probe") == "cad-review" and method["name"] == operation
+               for method in methods(resource))
+    }
+    registrations = [row for row in catalogue["operations"]
+                     if row["resource"] in selected and row["name"] == operation]
+    if not registrations:
+        status = "UNREGISTERED"
+    elif any(row["usable"] for row in registrations):
+        status = "AVAILABLE"
+    else:
+        statuses = {row.get("reader_status", "UNAVAILABLE") for row in registrations}
+        status = statuses.pop() if len(statuses) == 1 else "UNAVAILABLE"
+    return dict(result, status=status, registrations=registrations)
 
 
 def record_result(path, args):
@@ -515,12 +623,17 @@ def main():
     )
     routes = sub.add_parser("routes")
     routes.add_argument("output", help="Required operation output")
+    cad = sub.add_parser("cad-reader", help="Report CAD reader registration in this catalogue")
+    cad.add_argument("operation")
     failed = sub.add_parser("failed")
     failed.add_argument("resource")
     failed.add_argument("method")
     failed.add_argument("reason")
     args = parser.parse_args()
     try:
+        if args.action == "cad-reader":
+            print(json.dumps(cad_reader_status(args.catalogue, args.operation), indent=2))
+            return
         catalogue = load(args.catalogue)
         if catalogue["version"] == 1 and args.action != "refresh":
             with update_lock(args.catalogue):

@@ -44,7 +44,7 @@
     },
     "scripts/operation_catalogue.py": {
       "source": "scripts/operation_catalogue.py",
-      "sha256": "b34ab3fc5d59018b63ca8a2dc3850742d3c8b281790fdf60ae15cacf41e9e948"
+      "sha256": "1e09309e5188c52ecfdcb19453b14b363b3d5ff124ec56ddcdd68d34174a5e78"
     },
     "scripts/step_placements.py": {
       "source": "scripts/step_placements.py",

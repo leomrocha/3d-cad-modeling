@@ -420,7 +420,11 @@
     },
     "scripts/cad_review.py": {
       "source": "scripts/cad_review.py",
-      "sha256": "aedf72293eb7b4e856923bb9fd34852c4231b3f7e77ec53a104a4a0e23b77df3"
+      "sha256": "a418ad539716caffb402b43dfbdd503b54ea42336fae692331af3630cb153344"
+    },
+    "scripts/cad_review_contracts.json": {
+      "source": "scripts/cad_review_contracts.json",
+      "sha256": "97554e0c268c780d598a60b166705586755ec642fb3ec4cbfeb9555be874bd01"
     },
     "scripts/cadtools/__init__.py": {
       "source": "scripts/cadtools/__init__.py",
@@ -656,7 +660,7 @@
     },
     "scripts/operation_catalogue.py": {
       "source": "scripts/operation_catalogue.py",
-      "sha256": "b34ab3fc5d59018b63ca8a2dc3850742d3c8b281790fdf60ae15cacf41e9e948"
+      "sha256": "1e09309e5188c52ecfdcb19453b14b363b3d5ff124ec56ddcdd68d34174a5e78"
     },
     "scripts/orthographic_checks.py": {
       "source": "scripts/orthographic_checks.py",

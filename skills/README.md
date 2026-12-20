@@ -45,6 +45,10 @@ The [tools page](../docs/tools.md) lists the packaged helper implementations and
 
 ## OCS engineering procedures
 
+The [CAD reader descriptors](cad-ocs-engineering/scripts/cad_review_contracts.json) describe the installed CAD operations and their dependency files. A staged isolated entry calls `run_isolated(expected_operation, request_path)` with its fixed operation. Supply the `operation` and `inputs` envelope and check the returned `request_sha256` against the request bytes. The isolated `projection` and `purpose` readers accept data records. File-dependent readers and scalar receipt verification use the authorized project runner. Use `operation_catalogue.py --catalogue CATALOGUE cad-reader OPERATION` to check a local registration.
+
+For an assembly purpose request, first save the project reader's result from `assembly_plan.py`. Run `cad_review.py ASSEMBLY_RESULT.json --assembly-occurrence HOUSING/BRACKET` and supply the exported JSON to the isolated reader. The export includes checks that passed prerequisite validation, including prerequisites on other occurrences.
+
 Run `assembly_plan.py REQUEST.json` for a read-only assembly decision. Provide `stage` with the project `stage_ref`, its eligibility `status` and the decision `purpose`. Use `spatial` for layout, `interface` for a named mounting or connection question and `exact` for comparison against the complete source inventory. The planner includes transitive prerequisites across occurrences and retains open checks when the current representation supplies only part of the evidence.
 
 Each entry in `occurrences` supplies its `path` as a list of occurrence IDs, a relative `component_request`, `domain`, `representation`, `geometry_state` as nominal or actual, and `placement` with `unit`, `origin`, `axes` and `pose`. Supply the source `inventory` keyed by feature ID, the current `revisions` and existing `checks`. Each source feature names its `source`, revision `dependencies`, applicable `purposes` and available `operation`. Use `feature_ids` to select the interface under review. Spatial and interface omissions carry their reason and the condition that reopens them.

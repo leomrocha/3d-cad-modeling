@@ -1,0 +1,1159 @@
+{
+  "schema_version": 1,
+  "readers": {
+    "projection": {
+      "revision": 1,
+      "operation": "projection",
+      "registry_operation": "cad-projection",
+      "runner": "isolated",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [
+        "numpy"
+      ],
+      "input": {
+        "label": "registered view",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "source",
+          "model",
+          "unit",
+          "pixel_origin",
+          "direction",
+          "distance",
+          "controls",
+          "withheld",
+          "features",
+          "occluders"
+        ],
+        "optional": [
+          "local_shift_px",
+          "oblique"
+        ]
+      },
+      "output": {
+        "label": "feature pixel residuals",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.source",
+        "result.model",
+        "result.unit",
+        "result.controls",
+        "result.withheld",
+        "result.features",
+        "result.affine"
+      ],
+      "project_requirements": [],
+      "callable": "run_isolated",
+      "cases": [
+        {
+          "input": {
+            "operation": "projection",
+            "inputs": {
+              "source": "synthetic sheet A, view 1",
+              "model": "fixture revision 1",
+              "unit": "mm",
+              "pixel_origin": [
+                100,
+                50
+              ],
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "distance": null,
+              "controls": {
+                "base": [
+                  [
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    100,
+                    50
+                  ]
+                ],
+                "right": [
+                  [
+                    10,
+                    0,
+                    0
+                  ],
+                  [
+                    120,
+                    50
+                  ]
+                ],
+                "upper": [
+                  [
+                    0,
+                    10,
+                    0
+                  ],
+                  [
+                    100,
+                    30
+                  ]
+                ]
+              },
+              "withheld": {
+                "corner": [
+                  [
+                    10,
+                    10,
+                    0
+                  ],
+                  [
+                    120,
+                    30
+                  ]
+                ]
+              },
+              "features": {
+                "rim": [
+                  [
+                    2,
+                    2,
+                    6
+                  ],
+                  [
+                    104,
+                    49
+                  ]
+                ],
+                "edge": [
+                  [
+                    9,
+                    9,
+                    6
+                  ],
+                  [
+                    118,
+                    32
+                  ]
+                ]
+              },
+              "occluders": {
+                "post": {
+                  "points": [
+                    [
+                      0,
+                      0,
+                      1
+                    ],
+                    [
+                      6,
+                      0,
+                      1
+                    ],
+                    [
+                      0,
+                      6,
+                      1
+                    ]
+                  ],
+                  "faces": [
+                    [
+                      0,
+                      1,
+                      2
+                    ]
+                  ]
+                }
+              }
+            }
+          },
+          "expected": {
+            "result.source": "synthetic sheet A, view 1",
+            "result.model": "fixture revision 1",
+            "result.unit": "mm",
+            "result.features.rim.occluded_by": [
+              "post"
+            ],
+            "result.features.edge.occluded_by": [],
+            "result.features.rim.distance_px": {
+              "minimum": 2.9999999999,
+              "maximum": 3.0000000001,
+              "source": "Synthetic registration controls imply the rim pixel y=46"
+            }
+          }
+        },
+        {
+          "input": {
+            "operation": "projection",
+            "inputs": {
+              "source": "synthetic sheet A, view 1",
+              "model": "fixture revision 1",
+              "unit": "mm",
+              "pixel_origin": [
+                100,
+                50
+              ],
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "distance": null,
+              "controls": {
+                "base": [
+                  [
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    100,
+                    50
+                  ]
+                ],
+                "right": [
+                  [
+                    10,
+                    0,
+                    0
+                  ],
+                  [
+                    120,
+                    50
+                  ]
+                ],
+                "upper": [
+                  [
+                    0,
+                    10,
+                    0
+                  ],
+                  [
+                    100,
+                    30
+                  ]
+                ]
+              },
+              "withheld": {
+                "corner": [
+                  [
+                    10,
+                    10,
+                    0
+                  ],
+                  [
+                    120,
+                    30
+                  ]
+                ]
+              },
+              "features": {
+                "rim": [
+                  [
+                    2,
+                    2,
+                    6
+                  ],
+                  [
+                    104,
+                    51
+                  ]
+                ],
+                "edge": [
+                  [
+                    9,
+                    9,
+                    6
+                  ],
+                  [
+                    118,
+                    32
+                  ]
+                ]
+              },
+              "occluders": {
+                "post": {
+                  "points": [
+                    [
+                      0,
+                      0,
+                      1
+                    ],
+                    [
+                      6,
+                      0,
+                      1
+                    ],
+                    [
+                      0,
+                      6,
+                      1
+                    ]
+                  ],
+                  "faces": [
+                    [
+                      0,
+                      1,
+                      2
+                    ]
+                  ]
+                }
+              }
+            }
+          },
+          "expected": {
+            "result.source": "synthetic sheet A, view 1",
+            "result.model": "fixture revision 1",
+            "result.unit": "mm",
+            "result.features.rim.occluded_by": [
+              "post"
+            ],
+            "result.features.edge.occluded_by": [],
+            "result.features.rim.distance_px": {
+              "minimum": 4.9999999999,
+              "maximum": 5.0000000001,
+              "source": "Synthetic registration controls imply the rim pixel y=46"
+            }
+          }
+        }
+      ]
+    },
+    "section": {
+      "revision": 1,
+      "operation": "section",
+      "registry_operation": "cad-section",
+      "runner": "project",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [
+        "numpy"
+      ],
+      "input": {
+        "label": "occurrence meshes",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "meshes",
+          "origin",
+          "normal",
+          "x_direction",
+          "unit",
+          "plane_precision"
+        ],
+        "optional": [
+          "pixels"
+        ]
+      },
+      "output": {
+        "label": "inclined section loops",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.unit",
+        "result.basis",
+        "result.sections",
+        "result.issues"
+      ],
+      "project_requirements": []
+    },
+    "dimensions": {
+      "revision": 1,
+      "operation": "dimensions",
+      "registry_operation": "cad-dimensions",
+      "runner": "project",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [],
+      "input": {
+        "label": "drawing spans",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "view",
+          "axis",
+          "picks",
+          "baseline",
+          "candidate",
+          "spans",
+          "pick_uncertainty_px"
+        ],
+        "optional": []
+      },
+      "output": {
+        "label": "dependent dimension changes",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.view",
+        "result.axis",
+        "result.spans"
+      ],
+      "project_requirements": []
+    },
+    "ifc-section": {
+      "revision": 1,
+      "operation": "ifc-section",
+      "registry_operation": "cad-ifc-section",
+      "runner": "project",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [
+        "numpy",
+        "ifcopenshell.geom"
+      ],
+      "input": {
+        "label": "IFC occurrence IDs",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "ifc",
+          "sha256",
+          "global_ids",
+          "origin",
+          "normal",
+          "x_direction",
+          "plane_precision"
+        ],
+        "optional": [
+          "pixels"
+        ]
+      },
+      "output": {
+        "label": "inclined section loops",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.unit",
+        "result.sections",
+        "result.issues",
+        "result.ifc_sha256"
+      ],
+      "project_requirements": [
+        "Read the IFC file identified by the supplied digest"
+      ]
+    },
+    "pairs": {
+      "revision": 1,
+      "operation": "pairs",
+      "registry_operation": "cad-pairs",
+      "runner": "project",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [],
+      "input": {
+        "label": "static IFC reports",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "baseline",
+          "candidate",
+          "area_resolution_mm2"
+        ],
+        "optional": [
+          "occurrence_map"
+        ]
+      },
+      "output": {
+        "label": "pair changes",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.occurrence_map",
+        "result.changed",
+        "result.lost_contact",
+        "result.overlaps",
+        "result.missing_pairs",
+        "result.new_pairs"
+      ],
+      "project_requirements": [
+        "Read the two static reports and their recorded model revisions"
+      ]
+    },
+    "sequence": {
+      "revision": 1,
+      "operation": "sequence",
+      "registry_operation": "cad-sequence",
+      "runner": "project",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [],
+      "input": {
+        "label": "task graph and envelopes",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "unit",
+          "occurrences",
+          "initial",
+          "tasks",
+          "joints"
+        ],
+        "optional": [
+          "checkpoint",
+          "stop_after"
+        ]
+      },
+      "output": {
+        "label": "assembly access evidence",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ],
+        "variants": {
+          "checkpoint": [
+            "result.checkpoint"
+          ],
+          "complete": [
+            "result.issues",
+            "result.unresolved_locks",
+            "result.remaining_transients"
+          ]
+        }
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.unit"
+      ],
+      "project_requirements": []
+    },
+    "purpose": {
+      "revision": 1,
+      "operation": "purpose",
+      "registry_operation": "cad-purpose",
+      "runner": "isolated",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [],
+      "input": {
+        "label": "feature inventory",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "occurrence",
+          "domain",
+          "placement",
+          "representation",
+          "revisions",
+          "checks"
+        ],
+        "optional": [
+          "requirements",
+          "inventory",
+          "purpose",
+          "feature_ids",
+          "prerequisite_ids",
+          "component_identity",
+          "allow_empty"
+        ],
+        "modes": {
+          "scoped": [
+            "inventory",
+            "purpose"
+          ],
+          "legacy": [
+            "requirements"
+          ]
+        }
+      },
+      "output": {
+        "label": "model purpose coverage",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.occurrence",
+        "result.placement",
+        "result.representation",
+        "result.purposes"
+      ],
+      "project_requirements": [
+        "Check scalar receipts with the project Feature Tolerances assessor"
+      ],
+      "callable": "run_isolated",
+      "cases": [
+        {
+          "input": {
+            "operation": "purpose",
+            "inputs": {
+              "occurrence": "frame/housing",
+              "domain": "mechanical",
+              "placement": {
+                "unit": "mm",
+                "origin": [
+                  0,
+                  0,
+                  0
+                ],
+                "axes": [
+                  [
+                    1,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    1
+                  ]
+                ],
+                "pose": "fixture installed pose",
+                "geometry_state": "actual"
+              },
+              "representation": "partial",
+              "revisions": {
+                "body": "B1",
+                "datum": "D1",
+                "interior": "I1"
+              },
+              "checks": {
+                "spatial": {
+                  "layout": {
+                    "input_sha256": "358119d778f97efa0d99848d9c6f871a4bef0e7e0c813faa3b13f1db027d9d6d",
+                    "evidence": "fixture outline measurement",
+                    "result": "PASS"
+                  }
+                }
+              },
+              "inventory": {
+                "layout": {
+                  "source": "fixture drawing A, outline",
+                  "dependencies": [
+                    "body"
+                  ],
+                  "purposes": [
+                    "spatial"
+                  ]
+                },
+                "mounting_face": {
+                  "source": "fixture drawing A, base plane",
+                  "dependencies": [
+                    "datum"
+                  ],
+                  "purposes": [
+                    "interface"
+                  ]
+                },
+                "concealed_bore": {
+                  "source": "fixture drawing A, internal bore",
+                  "dependencies": [
+                    "interior"
+                  ],
+                  "purposes": [
+                    "exact"
+                  ]
+                }
+              },
+              "purpose": "spatial",
+              "component_identity": {
+                "part_id": "fixture-housing",
+                "configuration": "fixture",
+                "models": []
+              }
+            }
+          },
+          "expected": {
+            "result.occurrence": "frame/housing",
+            "result.placement": {
+              "unit": "mm",
+              "origin": [
+                0,
+                0,
+                0
+              ],
+              "axes": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  1
+                ]
+              ],
+              "pose": "fixture installed pose",
+              "geometry_state": "actual"
+            },
+            "result.representation": "partial",
+            "result.purposes.spatial.state": "PASS",
+            "result.purposes.spatial.features.layout.check.evidence": "fixture outline measurement"
+          }
+        },
+        {
+          "input": {
+            "operation": "purpose",
+            "inputs": {
+              "occurrence": "frame/housing",
+              "domain": "mechanical",
+              "placement": {
+                "unit": "mm",
+                "origin": [
+                  0,
+                  0,
+                  0
+                ],
+                "axes": [
+                  [
+                    1,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    1
+                  ]
+                ],
+                "pose": "fixture installed pose",
+                "geometry_state": "actual"
+              },
+              "representation": "partial",
+              "revisions": {
+                "body": "B1",
+                "datum": "D1",
+                "interior": "I1"
+              },
+              "checks": {
+                "interface": {
+                  "mounting_face": {
+                    "input_sha256": "ab93e50a3e0e997b22554f6611171ea1eab36e30a238595124cc333297c35ba2",
+                    "evidence": "fixture mounting face measurement",
+                    "result": "PASS",
+                    "measurement": {
+                      "unit": "mm",
+                      "datum": "base plane",
+                      "point": [
+                        0,
+                        0,
+                        0
+                      ]
+                    }
+                  }
+                }
+              },
+              "inventory": {
+                "layout": {
+                  "source": "fixture drawing A, outline",
+                  "dependencies": [
+                    "body"
+                  ],
+                  "purposes": [
+                    "spatial"
+                  ]
+                },
+                "mounting_face": {
+                  "source": "fixture drawing A, base plane",
+                  "dependencies": [
+                    "datum"
+                  ],
+                  "purposes": [
+                    "interface"
+                  ]
+                },
+                "concealed_bore": {
+                  "source": "fixture drawing A, internal bore",
+                  "dependencies": [
+                    "interior"
+                  ],
+                  "purposes": [
+                    "exact"
+                  ]
+                }
+              },
+              "purpose": "interface",
+              "component_identity": {
+                "part_id": "fixture-housing",
+                "configuration": "fixture",
+                "models": []
+              },
+              "feature_ids": [
+                "mounting_face"
+              ]
+            }
+          },
+          "expected": {
+            "result.occurrence": "frame/housing",
+            "result.placement": {
+              "unit": "mm",
+              "origin": [
+                0,
+                0,
+                0
+              ],
+              "axes": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  1
+                ]
+              ],
+              "pose": "fixture installed pose",
+              "geometry_state": "actual"
+            },
+            "result.representation": "partial",
+            "result.purposes.interface.state": "PASS",
+            "result.purposes.interface.features.mounting_face.check.evidence": "fixture mounting face measurement"
+          }
+        }
+      ]
+    },
+    "cuts": {
+      "revision": 1,
+      "operation": "cuts",
+      "registry_operation": "cad-cuts",
+      "runner": "project",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [
+        "cadquery"
+      ],
+      "input": {
+        "label": "prismatic cutters",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "receiver",
+          "cutters",
+          "stations_mm"
+        ],
+        "optional": []
+      },
+      "output": {
+        "label": "residual sections",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.cuts",
+        "result.remaining_volume_mm3",
+        "result.connected_solids",
+        "result.exterior",
+        "result.sections"
+      ],
+      "project_requirements": []
+    },
+    "fit": {
+      "revision": 1,
+      "operation": "fit",
+      "registry_operation": "cad-fit",
+      "runner": "project",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_review.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py"
+      ],
+      "python_modules": [
+        "cadquery",
+        "OCP.BRepPrimAPI",
+        "OCP.gp"
+      ],
+      "input": {
+        "label": "prismatic members",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "receiver",
+          "members"
+        ],
+        "optional": []
+      },
+      "output": {
+        "label": "fitted end measurements",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.members",
+        "result.pairs"
+      ],
+      "project_requirements": []
+    },
+    "step-comparison": {
+      "revision": 1,
+      "operation": "step-comparison",
+      "registry_operation": "cad-step-comparison",
+      "runner": "project",
+      "entry": "scripts/cad_review.py",
+      "dependencies": [
+        "scripts/assembly_occurrences.py",
+        "scripts/assembly_review.py",
+        "scripts/batch_creation.py",
+        "scripts/batch_dxf_frames.py",
+        "scripts/batch_dxf_inventory.py",
+        "scripts/batch_dxf_lines.py",
+        "scripts/batch_dxf_placement.py",
+        "scripts/batch_insert_recovery.py",
+        "scripts/batch_modification.py",
+        "scripts/batch_replacement.py",
+        "scripts/batch_request.py",
+        "scripts/batch_sample_readback.py",
+        "scripts/batch_selection.py",
+        "scripts/batch_xcaf_bars.py",
+        "scripts/cadtools/__init__.py",
+        "scripts/cadtools/checkpoints.py",
+        "scripts/cadtools/geometry.py",
+        "scripts/cadtools/records.py",
+        "scripts/cadtools/runtime.py",
+        "scripts/cadtools/verification.py",
+        "scripts/catalogue_candidates.py",
+        "scripts/component_records.py",
+        "scripts/drawing_review.py",
+        "scripts/envelope_job_runner.py",
+        "scripts/envelope_reference.py",
+        "scripts/feature_checks.py",
+        "scripts/job_paths.py",
+        "scripts/joint_review.py",
+        "scripts/mesh_sections.py",
+        "scripts/native_acis.py",
+        "scripts/native_job.py",
+        "scripts/ocs_document_cleanup.py",
+        "scripts/operation_catalogue.py",
+        "scripts/part_index.py",
+        "scripts/planar_positions.py",
+        "scripts/planar_profiles.py",
+        "scripts/plate_reference.py",
+        "scripts/profile_reference.py",
+        "scripts/retained_artifacts.py",
+        "scripts/rounded_tube.py",
+        "scripts/sculta_ifc_recipe.py",
+        "scripts/service_clearance.py",
+        "scripts/source_metadata.py",
+        "scripts/spatial_positions.py",
+        "scripts/step_placements.py"
+      ],
+      "python_modules": [
+        "cadquery"
+      ],
+      "input": {
+        "label": "two STEP revisions",
+        "envelope": [
+          "operation",
+          "inputs"
+        ],
+        "required": [
+          "baseline",
+          "candidate",
+          "property_name"
+        ],
+        "optional": [
+          "window_xy_mm"
+        ]
+      },
+      "output": {
+        "label": "reopened feature measurements",
+        "envelope": [
+          "operation",
+          "result",
+          "request_sha256"
+        ]
+      },
+      "checks": [
+        "operation",
+        "request_sha256",
+        "result.unit",
+        "result.stage",
+        "result.property_name",
+        "result.issues"
+      ],
+      "project_requirements": [
+        "Read the named STEP files and verify their digests"
+      ]
+    }
+  }
+}

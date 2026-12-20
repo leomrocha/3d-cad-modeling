@@ -267,6 +267,8 @@ For a fixed-axis rotation sampled at increasing angles, `sampled_rotation_cleara
 
 [Operation planning](../scripts/model_plan.py) combines project inventory, feature readiness, provider availability and template previews. [Assembly planning](../scripts/assembly_plan.py) calls the component planner for each occurrence after deriving the requested feature and prerequisite scope, then selects the next check for the requested stage. [Table compilation](../scripts/table_recipe.py) maps reviewed variant cells to recipe parameters and source records. See the [request format](../skills/cad-ocs-engineering/references/job-planning.md).
 
+The [CAD reader descriptors](../scripts/cad_review_contracts.json) name each reader, its runner, input and output contracts, dependency files, Python modules and verification fields. Catalogue qualification verifies the callable and permitted operation for the declared runner. The command `cad-reader OPERATION` reports the status in the selected catalogue. To create a data-only purpose request from validated assembly evidence, run `cad_review.py ASSEMBLY_RESULT.json --assembly-occurrence PATH`.
+
 [Native job support](../scripts/native_job.py) shares path, audit, session and save checks across the envelope and annular runners.
 
 [IFC material operations](../format_translation/ifc_materials.py) preserve property evidence. [IFC zone operations](../format_translation/ifc_zones.py) implement group and room membership. Existing callers can import both through the architecture module.
