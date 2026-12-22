@@ -65,6 +65,38 @@ class ExistingPlacementTests(unittest.TestCase):
         self.assertEqual(result["remaining"], [])
         self.assertEqual([row["resource"] for row in result["attempts"]], ["local-dxf"])
 
+    def test_delivery_report_request_uses_completed_modelspace_line_readback(self):
+        from batch_delivery import deliver
+
+        doc = placement.drawing(self.source, "mm")
+        reference = doc.modelspace().add_line((0, 0), (100, 0))
+        doc.saveas(self.source)
+        self.request["revision"] = file_digest(self.source)
+        self.request["row_check"] = {"line": reference.dxf.handle}
+        sample = self.directory / "sample-report"
+        placement.start(self.prepare(), sample, "local-dxf", sample=True)
+        placement.resume(sample)
+        self.method["readback_file"] = "sample-report/evidence.json"
+        preview = self.prepare()
+        job = self.directory / "delivery-report"
+        placement.start(preview, job, "local-dxf", self.catalogue)
+        request = self.directory / "review-report.json"
+        request.write_text(preview.document)
+
+        result = deliver(request, self.catalogue, job)
+
+        self.assertEqual(result["remaining"], [])
+        self.assertEqual(result["row_measurements"], result["readback"]["row_measurements"])
+        rendered_input = result["report_request"]
+        self.assertEqual(rendered_input["view"], "result")
+        self.assertTrue(rendered_input["sections"])
+        self.assertTrue(all(section["kind"] == "measurement" for section in rendered_input["sections"]))
+        first = rendered_input["sections"][0]["data"]
+        self.assertEqual(first["unit"], "mm")
+        self.assertEqual(first["conditions"]["reference_line"], reference.dxf.handle)
+        self.assertEqual(first["source"]["revision"], file_digest(job / "readback.json"))
+        self.assertIn("row_measurements", first["source"]["locator"])
+
     def test_thick_line_rejected_for_projected_edges(self):
         from batch_delivery import measure_row
         doc = ezdxf.readfile(self.source)

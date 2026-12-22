@@ -83,6 +83,44 @@ def blockers(nodes):
     return dependents
 
 
+def previous_observations(previous, stage_ref, purpose):
+    """Index prior passing checks by their stable occurrence identity."""
+    prior_stage = previous.get("stage") if isinstance(previous, dict) else None
+    if not isinstance(prior_stage, dict) or prior_stage.get("stage_ref") != stage_ref:
+        return {}
+    if prior_stage.get("purpose") != purpose:
+        return {}
+    indexed = {}
+    for occurrence in previous.get("occurrences", []):
+        if not isinstance(occurrence, dict) or not isinstance(occurrence.get("occurrence_path"), list):
+            continue
+        key = tuple(occurrence["occurrence_path"]), occurrence.get("identity_sha256")
+        if key in indexed:
+            raise ValueError("Previous assembly plan contains duplicate occurrence identities")
+        result = {}
+        checks = occurrence.get("checks", {})
+        if not isinstance(checks, dict):
+            continue
+        for feature, node in checks.items():
+            assessment = node.get("assessment", {}) if isinstance(node, dict) else {}
+            check = assessment.get("check")
+            if (assessment.get("state") == "PASS" and isinstance(check, dict)
+                    and check.get("input_sha256") == assessment.get("input_sha256")
+                    and check.get("prerequisite_pins", []) == node.get("prerequisite_pins", [])):
+                result[feature] = check
+        indexed[key] = result
+    return indexed
+
+
+def _occurrence_identity(stage_ref, purpose, entry, path):
+    identity = dict(stage_ref=stage_ref, purpose=purpose, path=list(path),
+                    component_request=entry["component_request"], domain=entry["domain"],
+                    placement=placement_record(entry), representation=entry["representation"],
+                    revisions=entry["revisions"], feature_ids=entry.get("feature_ids"))
+    encoded = json.dumps(identity, sort_keys=True, allow_nan=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def next_operation(node, component, attempt):
     row = node["assessment"]
     if attempt and attempt.get("state") in ("UNCERTAIN", "RUNNING"):
@@ -296,6 +334,10 @@ def plan(request):
         raise ValueError("Specify spatial, interface or exact purpose")
     if not isinstance(data["occurrences"], list) or not data["occurrences"]:
         raise ValueError("Supply the affected component occurrences")
+    previous = data.get("previous_plan")
+    if previous is not None and not isinstance(previous, dict):
+        raise ValueError("Previous assembly plan must be a JSON object")
+    previous_checks = previous_observations(previous, stage["stage_ref"], purpose)
 
     entries = {}
     for entry in data["occurrences"]:
@@ -307,11 +349,19 @@ def plan(request):
     occurrences, nodes, attempts = {}, {}, {}
     for path, entry in entries.items():
         placement = placement_record(entry)
+        checks = dict(entry.get("checks", {}))
+        supplied = dict(checks.get(purpose, {}))
+        checks[purpose] = supplied
+        explicit = entry.get("checks", {}).get(purpose, {})
+        identity = _occurrence_identity(stage["stage_ref"], purpose, entry, path)
+        for feature, check in previous_checks.get((path, identity), {}).items():
+            if feature not in explicit:
+                supplied[feature] = check
         component = component_plan(request.parent / entry["component_request"],
                                    inventory_batch=inventory_batch, reviewed_sources=(locator,), review=dict(
             occurrence="/".join(path), domain=entry["domain"], placement=placement,
             representation=entry["representation"], inventory=entry["inventory"],
-            revisions=entry["revisions"], checks=entry.get("checks", {}), purpose=purpose,
+            revisions=entry["revisions"], checks=checks, purpose=purpose,
             feature_ids=entry.get("feature_ids"), prerequisite_ids=sorted(required[path]),
             allow_empty=True,
         ))
@@ -327,6 +377,7 @@ def plan(request):
         review = component.get("purpose_review", {})
         occurrences[path] = dict(
             occurrence_path=list(path), placement=placement, component=component,
+            identity_sha256=identity,
             omitted_features=review.get("omitted_features", {}),
             reusable_evidence={}, checks={}, next_operation=None,
         )

@@ -159,6 +159,64 @@ def measure_row(spec, doc, *, planned):
     return measured
 
 
+def delivery_report_request(spec, record, directory):
+    """Build a report request from a completed readback and its measured row input."""
+    if "row_check" not in spec or not isinstance(record, dict):
+        return None
+    measurements = record.get("row_measurements")
+    receipt_path = Path(directory) / "readback.json"
+    plan_path = Path(directory) / "plan.json"
+    if not isinstance(measurements, dict) or not measurements or not receipt_path.is_file():
+        return None
+    unit = record.get("unit")
+    if not isinstance(unit, str) or not unit.strip():
+        if not plan_path.is_file():
+            return None
+        unit = read(plan_path).get("unit")
+    if not isinstance(unit, str) or not unit.strip() or unit != spec.get("model_unit"):
+        return None
+    operation_id = record.get("operation_id")
+    reference_line = spec.get("row_check", {}).get("line")
+    source_revision = spec.get("revision")
+    if not all(isinstance(value, str) and value.strip()
+               for value in (operation_id, reference_line, source_revision)):
+        return None
+    receipt_sha256 = file_digest(receipt_path)
+    relationships = {
+        "first_offset": "has measured first offset of",
+        "last_offset": "has measured last offset of",
+        "pitches": "has measured pitch of",
+        "clear_gaps": "has measured clear gap of",
+    }
+    sections = []
+    for name in ("first_offset", "last_offset", "pitches", "clear_gaps"):
+        if name not in measurements:
+            continue
+        values = measurements[name]
+        values = values if isinstance(values, list) else [values]
+        for index, value in enumerate(values):
+            if type(value) not in (int, float) or not math.isfinite(value):
+                return None
+            suffix = f"[{index}]" if isinstance(measurements[name], list) else ""
+            feature = name + suffix
+            sections.append(dict(kind="measurement", data=dict(
+                object="Placed DXF occurrence row", feature=feature, quantity=value, unit=unit,
+                relationship=relationships[name],
+                conditions=dict(reference_line=reference_line,
+                                source_model_revision=source_revision,
+                                readback_sha256=receipt_sha256),
+                source=dict(kind="project", id=operation_id,
+                            revision=receipt_sha256,
+                            locator=f"readback.json#row_measurements.{feature}"),
+            )))
+    if not sections:
+        return None
+    return dict(view="result", request_id=operation_id,
+                original_request="Report the measured offsets and spacing from this completed DXF placement.",
+                requested_fields=["object", "feature", "quantity", "unit", "relationship", "conditions"],
+                sections=sections)
+
+
 def place_existing(
     preview, spec, targets, row, resource, directory, catalogue, report, entry,
     *, reserve=None,
@@ -214,6 +272,7 @@ def place_existing(
     )
     if "row_check" in spec and report["readback"]:
         report["row_measurements"] = report["readback"]["row_measurements"]
+        report["report_request"] = delivery_report_request(spec, report["readback"], directory)
     report["completed"] = [k for k, v in results.items() if v["status"] == "completed"]
     report["remaining"] = [k for k in targets if k not in report["completed"]]
     if report["remaining"]:
@@ -904,6 +963,7 @@ def _deliver(
                 occurrence_definitions(spec, report, row, runner)
                 if "row_check" in spec:
                     report["row_measurements"] = record["row_measurements"]
+                    report["report_request"] = delivery_report_request(spec, record, directory)
                 entry["outcome"] = "completed"
                 return report
             if targets is None:

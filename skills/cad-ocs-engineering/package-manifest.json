@@ -336,7 +336,7 @@
     },
     "scripts/assembly_plan.py": {
       "source": "scripts/assembly_plan.py",
-      "sha256": "e191721a17f99452d8e674556fe44ef9a03026100b273c83d02578c4d6ae3058"
+      "sha256": "d1011e8576d48cfe9a969dcd012b3b919a3bac25543ccb635678f4dceeedc15f"
     },
     "scripts/assembly_repair.py": {
       "source": "scripts/assembly_repair.py",
@@ -364,7 +364,7 @@
     },
     "scripts/batch_delivery.py": {
       "source": "scripts/batch_delivery.py",
-      "sha256": "34491eab2d80b1c05258137e9155e6d4e8d33e2aa94edf6889b48e275b2726ca"
+      "sha256": "1fa29ca489b818eaad80563736dc95a00d0fa320a740de00391376b29e372e70"
     },
     "scripts/batch_dxf_frames.py": {
       "source": "scripts/batch_dxf_frames.py",

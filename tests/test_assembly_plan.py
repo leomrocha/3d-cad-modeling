@@ -117,6 +117,31 @@ class AssemblyPlanning(unittest.TestCase):
         self.assertEqual(rebound["input_sha256"], moved["next_operation"]["input_sha256"])
         self.assertEqual(rebound["measurement"], first["measurement"])
 
+    def test_previous_plan_reuses_only_matching_unshadowed_observation(self):
+        self.data["stage"]["purpose"] = "interface"
+        self.entry["feature_ids"] = ["face"]
+        self.receipt("face", measurement={"datum": "fixture seat", "unit": "mm"})
+        previous = self.plan()
+        prior_check = previous["occurrences"][0]["checks"]["face"]["assessment"]["check"]
+
+        self.entry["checks"] = {}
+        self.data["previous_plan"] = previous
+        reused = self.plan()["occurrences"][0]
+        self.assertEqual(reused["reusable_evidence"]["face"], prior_check)
+
+        self.entry["checks"] = {"interface": {"face": dict(prior_check, input_sha256="stale-current-check")}}
+        shadowed = self.plan()["occurrences"][0]
+        self.assertEqual(shadowed["checks"]["face"]["assessment"]["state"], "OPEN")
+        self.assertEqual(shadowed["checks"]["face"]["assessment"]["reason"], "missing or stale check")
+
+        self.entry["checks"] = {}
+        self.entry["placement"].update(origin=[7, 0, 0], pose="changed fixture seat")
+        self.data["occurrences"].append(dict(self.entry, path=["independent", "housing"], checks={}))
+        changed = self.plan()
+        by_path = {tuple(row["occurrence_path"]): row for row in changed["occurrences"]}
+        self.assertEqual(by_path[("housing",)]["reusable_evidence"], {})
+        self.assertEqual(by_path[("independent", "housing")]["reusable_evidence"], {})
+
     def test_shared_variant_keeps_other_components_unscoped_model_owners(self):
         (self.root / "sheet.md").write_text("[Supporting housing](example.step)")
         self.write("parts.json", [
