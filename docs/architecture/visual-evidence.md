@@ -7,9 +7,9 @@ title: How a drawing becomes engineering evidence
 
 Suppose you need to fit a pump inside a machine. You have a drawing, a photograph and a space constraint. For a first layout, you need the pump’s envelope and the clearance around its connections. To drill the mounting plate you also need the hole pattern, its reference surfaces and the applicable tolerances. The same picture can help with the first decision and leave the second unresolved.
 
-**What works today.** The 3dmodeling scripts can register sources, extract contours, process local detections and masks, rank suitable views and calculate measurements from supplied references. The caller must provide the relevant inputs and connect the operations. Availability depends on the local catalogue, installed dependencies and permissions.
+**What works today.** The 3dmodeling scripts can register sources, extract contours, process local detections and masks, rank suitable views and calculate measurements from supplied references. Source intake dispatches a scoped raster request using a named source, page label, feature ID, pixel region, threshold and foreground polarity. It verifies the published source revision, saves or reuses the pixel contours and overlay, and reports missing calibration separately. Its result includes an evidence receipt with the artifact digest, units, permitted use and dependencies. A component job can list the receipt ID in `required_observations`; `model_plan.py` verifies the receipt and artifact before returning it to the caller. Availability depends on installed dependencies and permissions.
 
-**Proposed integration.** A project using Engineering Skills would automatically retrieve or produce the observations for each authorized question, save them in the project and index references for later use. The diagrams show that target. Installing the modeling skills alone does not activate this complete workflow.
+**Integration boundary.** Source intake and component-job retrieval now support one retained local raster observation path. The project caller still supplies the authorized region and request, and stage route evidence still binds the returned observation ID to its path and digest. Installing the modeling skills alone does not activate automatic discovery or route updates.
 
 ## What to ask for
 
@@ -32,11 +32,11 @@ The useful result is a marked overview, a close-up of the limiting feature and a
 | Engineering Skills integration | Selects the research procedure, finds earlier results, identifies missing evidence and connects the answer to the operation that uses it. |
 | 3dmodeling | Supplies local image, drawing and geometry operations. Each operation has specific input requirements. |
 
-## How the proposed integration moves evidence
+## How evidence moves through the current integration
 
-![Container diagram. The project caller asks Engineering Skills for evidence. The runtime checks task records and the knowledge reader. The caller runs local tools only for missing observations and registers saved results.](c4-containers.svg)
+![Container diagram. The project caller asks Engineering Skills for evidence. The runtime checks task records and the knowledge reader. The caller runs local tools only for missing observations and registers saved results. Source intake returns a digest-bound observation receipt, and the component job consumer verifies it before use.](c4-containers.svg)
 
-**Figure 2.** A matching result lets the caller skip image processing. When something changes, the caller repeats only the operations that depend on the changed input. The boxes describe programs and storage that can share one workstation.
+**Figure 2.** The source-intake to component-job path is implemented. A matching result lets the caller skip extraction and estimation. When something changes, the caller repeats only the operations that depend on the changed input. The boxes describe programs and storage that can share one workstation.
 
 **Working memory** holds the active question, current revision, observation references, unfinished work and next eligible action. The **Associative Memory and Retrieval Module** follows links among earlier tasks, sources, procedures, results and corrections. The project keeps the actual images and measurement files. A reference lets another operation use a result without loading the complete source collection into a conversation.
 
@@ -61,9 +61,9 @@ The table names the existing entry points in the repository's `scripts/` directo
 
 | Operation | Existing tool | Necessary input or limitation |
 |---|---|---|
-| Record a source and its revision | `source_intake.py` | Job scope and original files. The source index identifies the input revision. |
+| Record a source and its revision; dispatch scoped pixel extraction | `source_intake.py` | Job scope and original files. A separate visual request identifies a source, page, feature, region in stored pixels, threshold, polarity, permitted use and pixel units. The output path must be authorized by the source scope. |
 | Select drawing geometry | `dxf_inspect.py`, `source_vector_paths.py` | Drawing entities or supported vector paths and their coordinate system. Use them directly when they identify the feature. |
-| Find a region or outline | `raster_features.py`, `vision_provider.py` | A foreground threshold or an available local detector. A box locates a candidate. |
+| Extract contours from a selected region | `source_intake.py`, `raster_features.py` | An authorized stored-pixel region and foreground threshold. Boundary-touching contours are marked as clipped and need a wider region before boundary closure is supported. |
 | Separate pixels belonging to a feature | `sam_mask.py`, `vision_provider_sam2.py` | A point or box and compatible local model files. SAM 2 can use an existing detection from the same image. |
 | Connect a mark with a feature | `image_observations.py`, `raster_text.py` | Original image coordinates, transforms and a text region. Check the dimension symbol and which leader touches which feature. |
 | Choose a useful view | `drawing_review.py`, `assembly_plan.py` | Candidate views, evidence of visibility, alignment references and effort. The selector prioritizes visible boundaries and skips matching previous attempts. |
@@ -82,7 +82,9 @@ python3 scripts/raster_features.py "$SOURCE_IMAGE" "$NEW_RESULT" --threshold "$T
 
 The script writes `features.json` and `overlay.png`. The JSON identifies the original image by hash and gives the contour coordinates in pixels. The top-left pixel centre is the origin. The horizontal axis points right and the vertical axis points down. The overlay shows which lines the script followed. If the drawing contains lettering inside a part, a contour around a letter can look like a hole. Keep the distinction between an extracted loop and a physical opening.
 
-The command above ends at the two files. The proposed project integration would link them to the feature, record which boundaries they resolve and retrieve them on the next request. A physical measurement also needs scale and geometry evidence.
+The command above ends at the two files. Source intake can instead publish the evidence receipt and a component job can retrieve it by ID after checking the artifact digest and permitted use. A physical measurement also needs scale and geometry evidence.
+
+For a completed source index, `source_intake.py --revision SOURCE_INDEX --visual-request REQUEST --visual-output DIRECTORY` uses the same operation without creating a new intake. The saved pixel identity excludes calibration controls. A matching request reuses the contour evidence; controls with source hash, independent held-out points and a residual limit produce a separate millimetre estimate. A missing or invalid control leaves the pixel evidence and reports the exact calibration issue.
 
 ## Read a result and correct it
 

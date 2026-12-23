@@ -5,7 +5,9 @@ import json
 import sys
 from pathlib import Path
 
-from component_records import purpose_review, readiness
+from component_records import (
+    load_component_job, purpose_review, readiness, required_visual_observations,
+)
 from catalogue_candidates import lookup
 from job_paths import selected_roots
 from model_inventory import InventoryBatch, audit, inventory_roots
@@ -88,11 +90,11 @@ def _plan(request, *, review=None, inventory_batch=None, reviewed_sources=()):
     active = None
     if inventory_batch is not None and "job" in data:
         inventory_batch.file_digest(path("job"))
-    job = (
-        read_json(path("job"))
-        if "job" in data and (action == "NEW_MODEL_REQUIRED" or review is not None)
-        else None
-    )
+    job_record_path = path("job") if "job" in data else None
+    job_base_path = job_record_path
+    job = None
+    if "job" in data and (action == "NEW_MODEL_REQUIRED" or review is not None):
+        job, job_base_path = load_component_job(job_record_path)
     if job is not None and (job["part_id"] != part or job.get("configuration") != config):
         raise ValueError("Job component or configuration differs from the request")
     if review is not None:
@@ -218,13 +220,15 @@ def _plan(request, *, review=None, inventory_batch=None, reviewed_sources=()):
             action="NEEDS_SOURCE_INPUT",
             questions=["Supply the component feature job"],
         )
-    ready = readiness(job, roots, job_path=path("job"), active_features=active)
+    ready = readiness(job, roots, job_path=job_base_path, active_features=active)
+    visual_observations = required_visual_observations(job, job_path=job_record_path)
     if inventory_batch is not None:
         reviewed_files.extend(Path(item["path"]) for item in ready["source_observations"])
         result["inventory_pin"] = inventory_batch.freshness(
             inventory_roots(path("project"), path("cad")), reviewed_files,
         )
-    result.update(readiness=ready, questions=ready["questions"])
+    result.update(readiness=ready, questions=ready["questions"],
+                  required_observations=visual_observations)
     if ready["state"] != "SOURCE_READY":
         return dict(
             result,

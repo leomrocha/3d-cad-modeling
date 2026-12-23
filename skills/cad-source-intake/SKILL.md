@@ -39,6 +39,35 @@ python3 ${SKILL_ROOT}/scripts/source_intake.py \
 4. A source conflict or I/O/publication failure after reservation leaves `failure.json` and an `incomplete` directory under that attempt. Inspect the named failure. Corrected input uses a new output path; an existing attempt is preserved.
 5. Exit codes: `0` completed; `1` source observation/hash conflict; `2` invalid input or other I/O/publication failure. A supplied URL is registered locally with `network_requests: 0`.
 
+## Automatic raster observation
+
+For a scoped image request, pass a separate JSON request to `source_intake.py`. The request names one registered file source, a page label, feature ID, `[x,y,width,height]` region in stored pixels, integer threshold, foreground polarity, permitted use and pixel units. The region and method inputs must come from the authorized request or its existing procedure. Plain intake does not run image processing.
+
+```sh
+python3 ${SKILL_ROOT}/scripts/source_intake.py \
+  --input ${SOURCE_ROOT}/job-input.json --output ${SOURCE_ROOT}/intake \
+  --visual-request ${SOURCE_ROOT}/visual-request.json \
+  --visual-output ${SOURCE_ROOT}/observations \
+  --component-job ${SOURCE_ROOT}/component-job.json
+```
+
+The intake revision publishes first. Visual failure is reported separately and does not change its `COMPLETE` receipt. The visual output directory must be under a path in `scope.authorized_paths`. Pixel extraction is identified by the source index and receipt hashes, source hash, page, frame, feature, region, threshold, polarity and operation revision. Repeating the same request reuses the saved `features.json` and overlay after checking their hashes.
+
+For a completed revision, skip intake and run the visual operation against the verified index:
+
+```sh
+python3 ${SKILL_ROOT}/scripts/source_intake.py \
+  --revision ${SOURCE_ROOT}/intake/revision/source-index.json \
+  --visual-request ${SOURCE_ROOT}/visual-request.json \
+  --visual-output ${SOURCE_ROOT}/observations
+```
+
+The result reports the observation ID, artifact paths and hashes, source revision, permitted use, units and dependencies. A missing calibration leaves pixel evidence available and reports `calibration_controls missing`. Supply controls only when they match the source frame, include independent held-out points and satisfy the stated error bound. Controls create a separate estimate keyed to their contents; changing controls reuses the pixel evidence. The first automatic operation is binary contour tracing in the named region. It does not assign physical meaning to contour nesting.
+
+The visual result also returns `required_observation`, a reusable stage evidence pointer with `id`, artifact `path` and `sha256`, receipt path and digest, `units`, `permitted_use` and dependencies. Include its ID in a consuming stage's `required_observations`, and use its artifact path and digest in that stage's route evidence. A component job may retain the pointer in `visual_observations` and list the ID in its own `required_observations`; `model_plan.py` verifies the receipt, artifact digest and exact permitted use before returning it. Do not copy pixels into the job record or change the permitted use to fit another task. Set `require_complete_boundary: true` on the visual request when its use needs a complete contour; the linked job then carries that condition and a clipped observation fails consumer verification. A partial outline can still support an explicitly partial pixel use.
+
+When `--component-job` is supplied with a visual request, intake writes a compact `component-job-<observation-id>.json` sidecar in the visual output directory. It links the named original job by relative path and SHA-256, adds the observation ID to `required_observations` and binds its receipt. The original component job is read only. Put the sidecar path in the component plan request's `job` field. `model_plan.py` verifies the linked job revision and the visual receipt. Repeating the same observation reuses the sidecar when its contents match; a changed job revision or conflicting sidecar fails closed.
+
 ## Check and hand off
 
 1. Call `source_intake.verify_revision(path_to_source_index)` to verify the completed index/scope hashes against the receipt.

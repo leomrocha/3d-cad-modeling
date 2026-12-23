@@ -101,8 +101,33 @@ class ObservationCases(unittest.TestCase):
         self.assertEqual(result['next_operation']['feature'], 'body')
         node = result['occurrences'][0]['checks']['handedness']
         self.assertEqual(node['assessment']['state'], 'OPEN')
-        self.assertEqual(node['stop_reason'], 'invalid observation evidence')
-        self.assertIn('section-A', node['observation_issue'])
+        self.assertIn('no eligible observation', node['stop_reason'])
+        row = next(row for row in node['observation_review']['candidates'] if row['view'] == 'section-A')
+        self.assertIn('Visibility must be an object', row['rejection_reason'])
+
+    def test_malformed_digest_or_registration_does_not_hide_valid_sibling(self):
+        malformed = candidate('broken', {'hidden-bore': 'visible'})
+        del malformed['source_revision']  # Cannot form the observation digest.
+        registration_bad = candidate('bad-registration', {'hidden-bore': 'visible'})
+        del registration_bad['registration']['landmarks']['0']
+        good = candidate('section-valid', {'hidden-bore': 'visible'}, kind='section')
+        self.request['candidates'] = [malformed, registration_bad, good]
+        result = self.fixture.plan()
+        node = result['occurrences'][0]['checks']['handedness']
+        review = node['observation_review']
+        rows = {row['view']: row for row in review['candidates']}
+        self.assertEqual(review['selected']['view'], 'section-valid')
+        self.assertIn('source_revision', rows['broken']['rejection_reason'])
+        self.assertIn('four named independent landmarks', rows['bad-registration']['rejection_reason'])
+
+    def test_incompatible_length_unit_is_rejected_without_blocking_compatible_candidate(self):
+        inches = candidate('inches', {'hidden-bore': 'visible'})
+        inches['unit'] = 'in'
+        self.request['candidates'] = [inches, candidate('millimetres', {'hidden-bore': 'visible'})]
+        review = self.fixture.plan()['occurrences'][0]['checks']['handedness']['observation_review']
+        rows = {row['view']: row for row in review['candidates']}
+        self.assertEqual(review['selected']['view'], 'millimetres')
+        self.assertIn('incompatible', rows['inches']['rejection_reason'])
 
 
 if __name__ == '__main__':

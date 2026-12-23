@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="758" viewBox="0 0 840 758" role="img" aria-labelledby="title description">
-  <title id="title">02   /   PROGRAMS AND STORAGE     •     PROPOSED CONNECTIONS</title>
-  <desc id="description">The caller uses the runtime to find an existing observation. If necessary it runs local tools on project files, registers saved evidence and reuses it on later requests.</desc>
+  <title id="title">02   /   PROGRAMS AND STORAGE     •     EVIDENCE CONNECTIONS</title>
+  <desc id="description">The caller uses the runtime to find an existing observation. Source intake can save a digest-bound local raster result, and a component job consumer verifies its receipt before reuse.</desc>
   <defs>
     <marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5 0 10Z" fill="#435973"/></marker>
     <style>
@@ -14,7 +14,7 @@
     </style>
   </defs>
   <rect width="840" height="758" rx="16" fill="#f6f9fc"/>
-  <text class="tag" x="420" y="32">02   /   PROGRAMS AND STORAGE     •     PROPOSED CONNECTIONS</text>
+  <text class="tag" x="420" y="32">02   /   PROGRAMS AND STORAGE     •     EVIDENCE CONNECTIONS</text>
   <g transform="translate(24 57)" class="dark">
     <rect width="330" height="124" rx="12" fill="#154367" stroke="#154367" stroke-width="1.5"/>
     <text class="tag" x="165" y="25">PROJECT WORKFLOW</text>

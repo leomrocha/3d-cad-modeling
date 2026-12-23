@@ -231,28 +231,33 @@ def next_observation(node):
     current_digests = {observation_digest(attempt) for attempt in current}
     observations = []
     for candidate in request["candidates"]:
-        evidence = {key: candidate[key] for key in (
-            "view", "kind", "source_revision", "unit", "reference_axes", "visibility_evidence",
-            "independent_reference", "registration",
-        )}
-        visibility = candidate["visibility"]
-        if not isinstance(visibility, dict):
-            raise ValueError(f"Observation {candidate['view']} requires visibility by boundary")
-        evidence["visibility"] = {
-            boundary: visibility.get(boundary, "unobserved")
-            for boundary in sorted(set(request["boundaries"]))
-        }
-        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, allow_nan=False).encode()).hexdigest()
-        observations.append(dict(
-            candidate, observation_sha256=digest, previously_assessed=digest in current_digests,
-            observed_occluded=candidate.get("observed_occluded", False)
-            or digest in previously_obscured,
-        ))
+        candidate = candidate if isinstance(candidate, dict) else {}
+        try:
+            evidence = {key: candidate[key] for key in (
+                "view", "kind", "source_revision", "unit", "reference_axes", "visibility_evidence",
+                "independent_reference", "registration",
+            )}
+            visibility = candidate["visibility"]
+            if not isinstance(visibility, dict):
+                raise ValueError("Visibility must be an object")
+            evidence["visibility"] = {
+                boundary: visibility.get(boundary, "unobserved")
+                for boundary in sorted(set(request["boundaries"]))
+            }
+            digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, allow_nan=False).encode()).hexdigest()
+            observations.append(dict(
+                candidate, observation_sha256=digest, previously_assessed=digest in current_digests,
+                observed_occluded=candidate.get("observed_occluded", False)
+                or digest in previously_obscured,
+            ))
+        except (ValueError, KeyError, TypeError, OverflowError) as error:
+            observations.append(dict(candidate, _selection_error=str(error)))
     review = select_observation(boundaries=request["boundaries"], candidates=observations, unit=node["unit"])
     node["observation_review"] = review
     selected = review["selected"]
     if selected is None:
-        source_revisions = sorted({candidate["source_revision"] for candidate in review["candidates"]})
+        source_revisions = sorted({candidate["source_revision"] for candidate in review["candidates"]
+                                   if isinstance(candidate.get("source_revision"), str)})
         node["stop_reason"] = (
             "no eligible observation for feature " + node["feature"]
             + "; source revisions " + ", ".join(source_revisions)

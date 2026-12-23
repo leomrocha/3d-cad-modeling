@@ -107,6 +107,238 @@ def verify_revision(path):
     return read_json(path)
 
 
+def _visual_identity(index_path, index, request, source):
+    receipt_path = Path(index_path).resolve().parent / 'receipt.json'
+    return {
+        'source_index_sha256': digest(Path(index_path).read_bytes()),
+        'receipt_sha256': digest(receipt_path.read_bytes()),
+        'revision_id': index['revision_id'], 'source_id': request['source_id'],
+        'source_sha256': source['observation']['sha256'], 'page': request['page'],
+        'frame': 'stored pixels, top-left pixel center (0,0), x right, y down',
+        'feature_id': request['feature_id'], 'region_px': request['region_px'],
+        'threshold': request['threshold'], 'dark': request['dark'],
+        'operation': 'raster_features.trace', 'operation_revision': 1,
+    }
+
+
+def _check_artifacts(folder, names):
+    manifest = read_json(folder / 'manifest.json')
+    for name in names:
+        path = folder / name
+        if digest(path.read_bytes()) != manifest['artifacts'][name]:
+            raise ValueError('Saved visual artifact changed: ' + name)
+    return manifest
+
+
+def _evidence_record(folder, manifest, observation_id, request):
+    """Publish the stable stage-evidence pointer for this saved observation."""
+    path = folder / 'features.json'
+    features = read_json(path)
+    clipped = [row['id'] for row in features['loops']
+               if row.get('boundary_visibility') == 'clipped_at_region_edge']
+    record = {'id': observation_id, 'path': 'features.json',
+              'sha256': manifest['artifacts']['features.json'],
+              'feature_id': request['feature_id'],
+              'boundary_complete': not clipped, 'clipped_features': clipped,
+              'units': request['units'], 'permitted_use': request['permitted_use'],
+              'dependencies': manifest['dependencies'],
+              'source_revision': manifest['identity']['revision_id'],
+              'source_index_sha256': manifest['identity']['source_index_sha256']}
+    record_path = folder / 'evidence.json'
+    if record_path.exists():
+        prior = read_json(record_path)
+        if prior != record:
+            raise ValueError('Saved stage evidence differs from this observation')
+    else:
+        dump(record_path, record)
+    return {'id': observation_id, 'path': folder.name + '/features.json',
+            'sha256': manifest['artifacts']['features.json'],
+            'feature_id': request['feature_id'],
+            'record_path': folder.name + '/evidence.json',
+            'record_sha256': digest(record_path.read_bytes()),
+            'boundary_complete': not clipped,
+            'units': request['units'], 'permitted_use': request['permitted_use'],
+            'dependencies': manifest['dependencies']}
+
+
+def publish_component_job(job_path, observation, output_dir):
+    """Publish a compact, digest-bound sidecar for one component job observation."""
+    job_path = Path(job_path).resolve()
+    before = observe_file(job_path)
+    job = parse_json(job_path.read_text(encoding='utf-8'))
+    if observe_file(job_path)['sha256'] != before['sha256']:
+        raise ValueError('Component job changed during visual handoff')
+    feature_id = observation.get('feature_id')
+    features = job.get('features')
+    if not isinstance(features, list) or not any(
+        isinstance(feature, dict) and feature.get('id', feature.get('name')) == feature_id
+        for feature in features
+    ):
+        raise ValueError('Visual feature_id does not identify a component job feature')
+    target_root = Path(output_dir).resolve()
+    target = target_root / ('component-job-' + observation['id'] + '.json')
+    encoded = json.dumps({
+        'record_type': 'component_visual_observation_link',
+        'component_job_path': os.path.relpath(job_path, target_root),
+        'component_job_sha256': before['sha256'],
+        'required_observations': [observation['id']],
+        'visual_observations': [observation],
+    }, indent=2, ensure_ascii=False, allow_nan=False) + '\n'
+    if target.exists():
+        if target.read_text(encoding='utf-8') != encoded:
+            raise ValueError('Linked component job output already exists with different contents')
+    else:
+        target.write_text(encoded, encoding='utf-8')
+    return {'path': str(target), 'sha256': digest(target.read_bytes()),
+            'parent_job_sha256': before['sha256'], 'required_observation_id': observation['id']}
+
+
+def process_visual(source_index_path, output_dir, request):
+    """Extract or reuse authorized pixel evidence from a completed revision."""
+    index_path = Path(source_index_path).resolve()
+    index = verify_revision(index_path)
+    required = ('source_id', 'page', 'feature_id', 'region_px', 'threshold',
+                'dark', 'permitted_use', 'units')
+    if not isinstance(request, dict) or any(key not in request for key in required):
+        missing = [key for key in required if not isinstance(request, dict) or key not in request]
+        return {'state': 'FAILED', 'diagnostic': 'Missing visual request field: ' + ', '.join(missing)}
+    if (not isinstance(request['region_px'], list) or len(request['region_px']) != 4
+            or any(type(v) is not int for v in request['region_px'])):
+        return {'state': 'FAILED', 'diagnostic': 'region_px must be [x,y,width,height] in stored pixels'}
+    if type(request['threshold']) is not int or not 0 <= request['threshold'] <= 255:
+        return {'state': 'FAILED', 'diagnostic': 'threshold must be an integer in [0,255]'}
+    if type(request['dark']) is not bool:
+        return {'state': 'FAILED', 'diagnostic': 'dark must be boolean foreground polarity'}
+    if 'require_complete_boundary' in request and type(request['require_complete_boundary']) is not bool:
+        return {'state': 'FAILED', 'diagnostic': 'require_complete_boundary must be boolean'}
+    if any(not isinstance(request[key], str) or not request[key].strip()
+           for key in ('page', 'feature_id', 'permitted_use', 'units')):
+        return {'state': 'FAILED', 'diagnostic': 'page, feature_id, permitted_use and units must be nonempty text'}
+    if request['units'] != 'px':
+        return {'state': 'FAILED', 'diagnostic': 'Pixel extraction units must be px; calibrated estimates report mm separately'}
+    rows = [s for s in index['sources'] if s['id'] == request['source_id']]
+    if len(rows) != 1:
+        return {'state': 'FAILED', 'diagnostic': 'source_id does not identify one registered source'}
+    source = rows[0]
+    if source.get('kind') != 'file' or source.get('observation', {}).get('state') != 'local_file_observed':
+        return {'state': 'FAILED', 'diagnostic': 'Selected source has no local file pixels'}
+    if 'page' in source and source['page'] != request['page']:
+        return {'state': 'FAILED', 'diagnostic': 'Requested page differs from registered source page'}
+    output_root = Path(output_dir).resolve()
+    allowed = [Path(p).resolve() for p in index['scope'].get('authorized_paths', [])]
+    if not any(output_root == root or output_root.is_relative_to(root) for root in allowed):
+        return {'state': 'FAILED', 'diagnostic': 'visual output directory is outside scope.authorized_paths'}
+    try:
+        raw = Path(source['locator']).read_bytes()
+    except OSError as error:
+        return {'state': 'FAILED', 'diagnostic': 'Source pixels unavailable: ' + str(error)}
+    source_hash = digest(raw)
+    if source_hash != source['observation']['sha256']:
+        return {'state': 'FAILED', 'diagnostic': 'Source bytes differ from registered source revision'}
+    identity = _visual_identity(index_path, index, request, source)
+    observation_id = digest(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode())[:24]
+    folder = Path(output_dir).resolve() / observation_id
+    names = ('features.json', 'overlay.png')
+    if folder.exists():
+        try:
+            manifest = _check_artifacts(folder, names)
+            if manifest['identity'] != identity:
+                raise ValueError('Saved visual identity differs')
+            return _visual_result(folder, manifest, observation_id, request, index, index_path)
+        except (OSError, KeyError, ValueError, TypeError) as error:
+            return {'state': 'FAILED', 'observation_id': observation_id,
+                    'diagnostic': 'Existing visual result cannot be reused: ' + str(error)}
+    try:
+        from raster_features import trace
+        features, overlay = trace(raw, request['threshold'], request['dark'],
+                                  region_px=request['region_px'])
+        if not features['loops']:
+            return {'state': 'FAILED', 'observation_id': observation_id,
+                    'diagnostic': 'No visible contour detected in requested region_px'}
+        folder.mkdir(parents=True, exist_ok=False)
+        dump(folder / 'features.json', features)
+        (folder / 'overlay.png').write_bytes(overlay)
+        manifest = {'identity': identity, 'permitted_use': request['permitted_use'],
+                    'units': request['units'], 'dependencies': ['source-index.json', source['id']],
+                    'artifacts': {name: digest((folder / name).read_bytes()) for name in names}}
+        dump(folder / 'manifest.json', manifest)
+        return _visual_result(folder, manifest, observation_id, request, index, index_path)
+    except Exception as error:
+        return {'state': 'FAILED', 'observation_id': observation_id,
+                'diagnostic': 'Pixel extraction failed: ' + str(error)}
+
+
+def _visual_result(folder, manifest, observation_id, request, index, index_path):
+    features = read_json(folder / 'features.json')
+    clipped = [row['id'] for row in features['loops']
+               if row.get('boundary_visibility') == 'clipped_at_region_edge']
+    evidence_ref = _evidence_record(folder, manifest, observation_id, request)
+    if request.get('require_complete_boundary') is True:
+        evidence_ref['require_complete_boundary'] = True
+    result = {'state': 'COMPLETE', 'observation_id': observation_id,
+              'artifact': str(folder / 'features.json'),
+              'sha256': manifest['artifacts']['features.json'],
+              'overlay': str(folder / 'overlay.png'),
+              'overlay_sha256': manifest['artifacts']['overlay.png'],
+              'source_revision': index['revision_id'],
+              'source_index_sha256': digest(Path(index_path).read_bytes()),
+              'source_id': request['source_id'], 'source_sha256': manifest['identity']['source_sha256'],
+              'page': request['page'], 'feature_id': request['feature_id'],
+              'region_px': request['region_px'], 'permitted_use': request['permitted_use'],
+              'units': request['units'], 'dependencies': manifest['dependencies'],
+              'required_observation': evidence_ref,
+              'diagnostic': 'Pixel evidence saved and reusable.'}
+    if clipped:
+        result['state'] = 'PARTIAL'
+        result['diagnostic'] = ('Pixel evidence saved; contour boundary touches region_px edge '
+                                + '(feature IDs: ' + ', '.join(map(str, clipped))
+                                + '); expand region_px to check boundary visibility.')
+    controls = request.get('calibration_controls')
+    if controls is None:
+        result['estimate'] = None
+        if not clipped:
+            result['diagnostic'] = 'Pixel evidence saved; physical estimate unavailable: calibration_controls missing.'
+        return result
+    try:
+        import numpy as np
+        from raster_features import calibration, projection
+        if controls.get('source_sha256') != features.get('source_sha256'):
+            raise ValueError('calibration_controls.source_sha256 must match saved source pixels')
+        estimate_key = digest(json.dumps(controls, sort_keys=True, separators=(',', ':')).encode())[:24]
+        estimate_folder = folder / 'estimates' / estimate_key
+        if estimate_folder.exists():
+            estimate_path = estimate_folder / 'estimates.json'
+            receipt_path = estimate_folder / 'receipt.json'
+            receipt = read_json(receipt_path)
+            if (receipt.get('controls_sha256') != estimate_key
+                    or receipt.get('source_features_sha256') != manifest['artifacts']['features.json']
+                    or digest(estimate_path.read_bytes()) != receipt.get('estimates_sha256')):
+                raise ValueError('Saved calibrated estimate failed its integrity check')
+        else:
+            _, calibrated = calibration(controls)
+            estimate_folder.mkdir(parents=True)
+            h = np.asarray(calibrated['forward'], dtype=float)
+            estimates = [{'id': row['id'], 'loop_mm': projection(row['samples_px'], h).tolist()}
+                         for row in features['loops']]
+            dump(estimate_folder / 'estimates.json', {'source_features_sha256': manifest['artifacts']['features.json'],
+                                                       'controls_sha256': estimate_key,
+                                                       'units': 'mm', 'features': estimates,
+                                                       'calibration': calibrated})
+            estimate_path = estimate_folder / 'estimates.json'
+            dump(estimate_folder / 'receipt.json', {'source_features_sha256': manifest['artifacts']['features.json'],
+                                                      'controls_sha256': estimate_key,
+                                                      'estimates_sha256': digest(estimate_path.read_bytes())})
+        estimate_path = estimate_folder / 'estimates.json'
+        result['estimate'] = {'artifact': str(estimate_path), 'sha256': digest(estimate_path.read_bytes()),
+                              'units': 'mm', 'controls_sha256': estimate_key}
+        if not clipped:
+            result['diagnostic'] = 'Pixel evidence reused; calibrated estimate available.'
+    except Exception as error:
+        result['estimate'] = None
+        result['diagnostic'] = 'Pixel evidence saved; physical estimate unavailable: ' + str(error)
+    return result
+
+
 def capture(spec):
     prior=None
     if spec.get('prior_revision'):
@@ -158,7 +390,7 @@ def scope_markdown(index):
             'Source observations, corrections and conflicts: source-index.json\n')
 
 
-def run(input_path, output):
+def run(input_path, output, visual_request=None, visual_output=None, component_job=None):
     started=time.perf_counter();input_path=Path(input_path).resolve();output=Path(output).absolute()
     before=observe_file(input_path);raw=input_path.read_bytes();spec=validate(parse_json(raw.decode('utf-8')))
     if digest(raw)!=before['sha256'] or observe_file(input_path)['sha256']!=before['sha256']:
@@ -181,8 +413,22 @@ def run(input_path, output):
         # Validate the staged output set before its atomic publication.
         verify_revision(stage/'source-index.json')
         os.rename(stage,output/'revision')
-        return {'state':'COMPLETE','revision':str(output/'revision'),
-                'source_count':len(index['sources']),'elapsed_seconds':receipt['elapsed_seconds']}
+        result = {'state':'COMPLETE','revision':str(output/'revision'),
+                  'source_count':len(index['sources']),'elapsed_seconds':receipt['elapsed_seconds']}
+        if visual_request is not None:
+            try:
+                result['visual'] = process_visual(output/'revision'/'source-index.json',
+                                                  visual_output, visual_request)
+                if component_job is not None and result['visual']['state'] in ('COMPLETE', 'PARTIAL'):
+                    try:
+                        result['component_job'] = publish_component_job(
+                            component_job, result['visual']['required_observation'], visual_output)
+                    except (OSError, ValueError, KeyError, TypeError) as error:
+                        result['component_job'] = {'state': 'FAILED', 'diagnostic': str(error)}
+            except Exception as error:
+                result['visual'] = {'state': 'FAILED',
+                                    'diagnostic': 'Pixel processing failed after source publication: ' + str(error)}
+        return result
     except Exception as error:
         dump(output/'failure.json',{'state':'FAILED','exception':type(error).__name__,
                                    'error':str(error),'input':before,
@@ -192,10 +438,36 @@ def run(input_path, output):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--input',required=True,type=Path);p.add_argument('--output',required=True,type=Path)
+    p.add_argument('--input',type=Path);p.add_argument('--output',type=Path)
+    p.add_argument('--revision',type=Path,help='Existing completed source-index.json')
+    p.add_argument('--visual-request',type=Path)
+    p.add_argument('--visual-output',type=Path)
+    p.add_argument('--component-job',type=Path,
+                   help='Publish a compact linked job sidecar for this visual observation')
     args=p.parse_args(argv)
     try:
-        print(json.dumps(run(args.input,args.output),ensure_ascii=False));return 0
+        if bool(args.visual_request) != bool(args.visual_output):
+            raise ValueError('--visual-request and --visual-output must be supplied together')
+        if args.component_job and not args.visual_request:
+            raise ValueError('--component-job requires a visual request')
+        if args.revision:
+            if args.input or args.output or not args.visual_request:
+                raise ValueError('--revision requires visual request/output and excludes --input/--output')
+            result = process_visual(args.revision, args.visual_output,
+                                    parse_json(args.visual_request.read_text(encoding='utf-8')))
+            if args.component_job and result['state'] in ('COMPLETE', 'PARTIAL'):
+                try:
+                    result['component_job'] = publish_component_job(
+                        args.component_job, result['required_observation'], args.visual_output)
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    result['component_job'] = {'state': 'FAILED', 'diagnostic': str(error)}
+            print(json.dumps(result,ensure_ascii=False));return 0 if result['state']=='COMPLETE' else 2
+        if not args.input or not args.output:
+            raise ValueError('--input and --output are required for new intake')
+        request = parse_json(args.visual_request.read_text(encoding='utf-8')) if args.visual_request else None
+        result = run(args.input,args.output,request,args.visual_output if request is not None else None,
+                     args.component_job)
+        print(json.dumps(result,ensure_ascii=False));return 0
     except (SourceConflict,RecordError) as error:
         print(json.dumps({'state':'FAILED','error':str(error)}));return 1
     except (OSError,ValueError,KeyError,TypeError) as error:

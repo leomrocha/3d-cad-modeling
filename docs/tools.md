@@ -63,8 +63,8 @@ The [skill catalogue](../skills/README.md) separates these installed skills from
 
 1. [part_index.py](../scripts/part_index.py) — reads and searches a supplied parts index.
 2. [model_inventory.py](../scripts/model_inventory.py) — finds attributed models and filename candidates before a new build, retains exact path/hash-bound different-component reviews, supports exact configuration selection, and preserves known 2D drawing roles through retained-copy hashes. [Start-check procedure](../skills/cad-ocs-engineering/references/existing-model-start-check.md).
-3. [source_intake.py](../scripts/source_intake.py) — saves source indexes, request scope and revision receipts.
-4. [component_records.py](../scripts/component_records.py) — checks required source values and records individual modeling actions.
+3. [source_intake.py](../scripts/source_intake.py) — saves source indexes, request scope and revision receipts; for an explicit visual request, extracts or reuses region-scoped raster pixel evidence and publishes a stage-ready observation ID, artifact digest, units, permitted use and dependencies.
+4. [component_records.py](../scripts/component_records.py) — checks required source values, verifies required visual observation receipts and records individual modeling actions.
 5. [source_metadata.py](../scripts/source_metadata.py) — compares expected source labels with the strings stored on a CAD entity.
 6. [source_variant_table.py](../scripts/source_variant_table.py) — selects a value from a reviewed table for the specified product variant. The [source procedure](../skills/cad-ocs-engineering/references/source-variant-tables.md) also binds fastener dimensions to the exact standard edition, grade, row and drawing symbol.
 

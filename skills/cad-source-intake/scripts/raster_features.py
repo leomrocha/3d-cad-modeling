@@ -99,7 +99,7 @@ def fit_samples(samples):
     return result
 
 
-def trace(raw, threshold, dark=False, controls=None):
+def trace(raw, threshold, dark=False, controls=None, region_px=None):
     import cv2
     import numpy as np
 
@@ -112,6 +112,15 @@ def trace(raw, threshold, dark=False, controls=None):
     mask = cv2.threshold(
         gray, threshold, 255, cv2.THRESH_BINARY_INV if dark else cv2.THRESH_BINARY
     )[1]
+    offset = (0, 0)
+    if region_px is not None:
+        x, y, width, height = region_px
+        if (any(type(v) is not int for v in region_px) or x < 0 or y < 0
+                or width < 1 or height < 1 or x + width > gray.shape[1]
+                or y + height > gray.shape[0]):
+            raise ValueError("region_px must be an in-bounds [x,y,width,height]")
+        mask = mask[y:y + height, x:x + width]
+        offset = (x, y)
     loops, tree = cv2.findContours(mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_NONE)
     overlay = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     output = dict(
@@ -128,7 +137,9 @@ def trace(raw, threshold, dark=False, controls=None):
             raise ValueError("Plane controls reference another image revision")
         h, output["plane"] = calibration(controls)
     for i, loop in enumerate(loops):
-        samples = loop[:, 0]
+        # Contour coordinates are int32; keep the offset in that dtype so
+        # persisted pixel samples do not become floating point JSON values.
+        samples = loop[:, 0] + np.asarray(offset, dtype=np.int32)
         parent = int(tree[0, i, 3])
         depth, ancestor = 0, parent
         while ancestor >= 0:
@@ -140,6 +151,14 @@ def trace(raw, threshold, dark=False, controls=None):
             depth=depth,
             role="hole" if depth % 2 else "foreground",
             samples_px=samples.tolist(),
+            boundary_visibility=(
+                "clipped_at_region_edge"
+                if region_px is not None and (
+                    (loop[:, 0, 0] == 0).any() or (loop[:, 0, 1] == 0).any()
+                    or (loop[:, 0, 0] == mask.shape[1] - 1).any()
+                    or (loop[:, 0, 1] == mask.shape[0] - 1).any()
+                ) else "inside_region"
+            ),
         )
         if controls:
             polygon = projection(samples, h)
@@ -149,8 +168,9 @@ def trace(raw, threshold, dark=False, controls=None):
             feature["loop_mm"] = polygon.tolist()
         if len(samples) >= 5:
             feature.update(fit_samples(samples))
+        shifted = loop + np.asarray(offset, dtype=np.int32)
         cv2.drawContours(
-            overlay, loops, i, (0, 0, 255) if depth % 2 else (0, 180, 0), 1
+            overlay, [shifted], -1, (0, 0, 255) if depth % 2 else (0, 180, 0), 1
         )
         cv2.putText(
             overlay,

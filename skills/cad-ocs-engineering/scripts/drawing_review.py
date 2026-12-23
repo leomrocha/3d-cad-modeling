@@ -252,29 +252,46 @@ def select_observation(*, boundaries, candidates, unit):
         raise ValueError('Supply unresolved boundaries and candidate observations')
     ids, efforts, options, report = set(), set(), [], []
     for candidate in candidates:
-        view = label(candidate['view'])
-        if view in ids or candidate['kind'] not in ('view', 'section'):
-            raise ValueError('Require unique view IDs and a view or section kind')
-        ids.add(view)
-        label(candidate['source_revision'])
-        effort = number(candidate['effort']['value'])
-        efforts.add(label(candidate['effort']['unit']))
-        if effort < 0 or label(candidate['unit']) != unit:
-            raise ValueError('Require nonnegative measured effort and common length units')
-        visibility = candidate['visibility']
-        if any(state not in ('visible', 'obscured', 'unobserved') for state in visibility.values()):
-            raise ValueError('Unknown observation visibility')
-        states = {boundary: visibility.get(boundary, 'unobserved') for boundary in sorted(required)}
-        visible = sorted(boundary for boundary, state in states.items() if state == 'visible')
-        for field in ('visibility_evidence', 'reference_axes', 'independent_reference'):
-            label(candidate[field])
-        alignment = registration(unit=unit, **candidate['registration'])
-        row = dict(candidate, visibility=states, resolves=visible, registration_check=alignment)
-        report.append(row)
-        if (visible and alignment['result'] == 'PASS'
-                and not (candidate.get('observed_occluded') or candidate.get('previously_assessed'))):
-            options.append((-len(visible), effort, view, row))
-    if len(efforts) != 1:
+        raw_view = candidate.get('view') if isinstance(candidate, dict) else None
+        view = raw_view if isinstance(raw_view, str) and raw_view.strip() else '<invalid:' + repr(raw_view) + '>'
+        try:
+            if not isinstance(candidate, dict):
+                raise ValueError('Candidate must be an object')
+            if candidate.get('_selection_error'):
+                raise ValueError(candidate['_selection_error'])
+            view = label(candidate['view'])
+            if view in ids:
+                raise ValueError('Duplicate view ID')
+            ids.add(view)
+            if candidate['kind'] not in ('view', 'section'):
+                raise ValueError('Require a view or section kind')
+            label(candidate['source_revision'])
+            effort = number(candidate['effort']['value'])
+            effort_unit = label(candidate['effort']['unit'])
+            if effort < 0:
+                raise ValueError('Require nonnegative measured effort')
+            if label(candidate['unit']) != unit:
+                raise ValueError('Candidate length unit is incompatible with the requested unit')
+            visibility = candidate['visibility']
+            if not isinstance(visibility, dict):
+                raise ValueError('Visibility must be an object')
+            if any(state not in ('visible', 'obscured', 'unobserved') for state in visibility.values()):
+                raise ValueError('Unknown observation visibility')
+            states = {boundary: visibility.get(boundary, 'unobserved') for boundary in sorted(required)}
+            visible = sorted(boundary for boundary, state in states.items() if state == 'visible')
+            for field in ('visibility_evidence', 'reference_axes', 'independent_reference'):
+                label(candidate[field])
+            alignment = registration(unit=unit, **candidate['registration'])
+            row = dict(candidate, visibility=states, resolves=visible, registration_check=alignment)
+            report.append(row)
+            if (visible and alignment['result'] == 'PASS'
+                    and not (candidate.get('observed_occluded') or candidate.get('previously_assessed'))):
+                efforts.add(effort_unit)
+                options.append((-len(visible), effort, view, row))
+        except (ValueError, KeyError, TypeError, OverflowError) as error:
+            report.append(dict(candidate if isinstance(candidate, dict) else {}, view=view,
+                               rejection_reason=str(error)))
+    if len(efforts) > 1:
         raise ValueError('Compare measured effort in common units')
     return dict(boundaries=sorted(required), candidates=sorted(report, key=lambda row: row['view']),
                 selected=min(options)[-1] if options else None)

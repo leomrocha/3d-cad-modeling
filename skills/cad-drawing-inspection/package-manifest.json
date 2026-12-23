@@ -44,7 +44,7 @@
     },
     "scripts/component_records.py": {
       "source": "scripts/component_records.py",
-      "sha256": "713f92ac03c59ff7a6ee20a4a723858c311c621162da55dd0aaf519d1aac1f60"
+      "sha256": "b1f73c2135e2b94263acf114a6f8aa9da95fa8c7d0a1ced49e5f0d29c5788804"
     },
     "scripts/dxf_inspect.py": {
       "source": "scripts/dxf_inspect.py",
@@ -80,7 +80,7 @@
     },
     "scripts/raster_features.py": {
       "source": "scripts/raster_features.py",
-      "sha256": "e5653ac4561b28a7d2ea7963972503d7d1a1cf36fdfe88c761a0dda692161f24"
+      "sha256": "07dbd7c1a9d5ef63628afc64567990cb01854fc95a75ab4617bacbc614b4477d"
     },
     "scripts/raster_text.py": {
       "source": "scripts/raster_text.py",

@@ -167,6 +167,93 @@ def require_ready(job, root_map=None, *, job_path=None):
     return result
 
 
+def required_visual_observations(job, *, job_path=None):
+    """Verify required saved visual evidence named by a component job.
+
+    Job records use `required_observations` IDs and `visual_observations` rows
+    containing the matching evidence receipt path/hash and intended use.
+    """
+    required = job.get('required_observations', [])
+    rows = job.get('visual_observations', [])
+    if not isinstance(required, list) or any(not isinstance(value, str) or not value for value in required):
+        raise RecordError('required_observations must be a list of IDs')
+    if not isinstance(rows, list):
+        raise RecordError('visual_observations must be a list')
+    indexed = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get('id'), str) or row['id'] in indexed:
+            raise RecordError('Visual observation rows need unique IDs')
+        indexed[row['id']] = row
+    if len(set(required)) != len(required):
+        raise RecordError('required_observations contains duplicate IDs')
+    resolved = []
+    for ident in required:
+        row = indexed.get(ident)
+        if row is None:
+            raise RecordError('Required visual observation is missing: ' + ident)
+        for field in ('record_path', 'record_sha256', 'permitted_use', 'units'):
+            if not isinstance(row.get(field), str) or not row[field]:
+                raise RecordError('Required visual observation needs ' + field + ': ' + ident)
+        receipt_path = Path(row['record_path'])
+        if not receipt_path.is_absolute() and job_path is not None:
+            receipt_path = Path(job_path).resolve().parent / receipt_path
+        try:
+            raw = receipt_path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != row['record_sha256']:
+                raise RecordError('Visual observation receipt changed: ' + ident)
+            receipt = json.loads(raw)
+            artifact = Path(receipt['path'])
+            if not artifact.is_absolute():
+                artifact = receipt_path.parent / artifact
+            if (receipt.get('id') != ident or receipt.get('permitted_use') != row['permitted_use']
+                    or receipt.get('units') != row['units']):
+                raise RecordError('Visual observation use or identity differs: ' + ident)
+            if row.get('require_complete_boundary') is True and not receipt.get('boundary_complete'):
+                raise RecordError('Visual observation boundary is partial: ' + ident)
+            artifact_hash = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            if artifact_hash != receipt.get('sha256'):
+                raise RecordError('Visual observation artifact changed: ' + ident)
+            resolved.append(dict(id=ident, path=str(artifact), sha256=artifact_hash,
+                                 units=receipt['units'], permitted_use=receipt['permitted_use'],
+                                 dependencies=receipt.get('dependencies', [])))
+        except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
+            raise RecordError('Visual observation unavailable: ' + ident + ': ' + str(error)) from error
+    return resolved
+
+
+def load_component_job(path):
+    """Load a component job or a digest-bound visual-observation sidecar."""
+    locator = Path(path).resolve()
+    record = read_json(locator)
+    if record.get('record_type') != 'component_visual_observation_link':
+        return record, locator
+    base = Path(record.get('component_job_path', ''))
+    if not base.is_absolute():
+        base = locator.parent / base
+    base = base.resolve()
+    try:
+        raw = base.read_bytes()
+    except OSError as error:
+        raise RecordError('Linked component job unavailable: ' + str(error)) from error
+    if hashlib.sha256(raw).hexdigest() != record.get('component_job_sha256'):
+        raise RecordError('Linked component job revision changed')
+    job = json.loads(raw)
+    required = list(job.get('required_observations', []))
+    refs = list(job.get('visual_observations', []))
+    for ident in record.get('required_observations', []):
+        if ident not in required:
+            required.append(ident)
+    for row in record.get('visual_observations', []):
+        existing = [old for old in refs if isinstance(old, dict) and old.get('id') == row.get('id')]
+        if existing and existing != [row]:
+            raise RecordError('Linked visual observation conflicts with component job')
+        if not existing:
+            refs.append(row)
+    job['required_observations'] = required
+    job['visual_observations'] = refs
+    return job, base
+
+
 REQUIRED_ACTION_FIELDS = ('occurrence_id', 'job_id', 'part_id', 'part_name', 'action_id',
                          'action_name', 'inputs', 'outputs', 'prerequisites', 'software',
                          'agent', 'representation', 'units', 'frame', 'preserved',

@@ -12,7 +12,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "8e473c4ccbc32918218221caeb63fc55a078200aa57b09b967b42f9fc527ddea"
+      "sha256": "b85ff22874e23030c76937bd3bc5db78c43ff77e981bdf6dfd604912b3034e4a"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
@@ -40,7 +40,7 @@
     },
     "scripts/component_records.py": {
       "source": "scripts/component_records.py",
-      "sha256": "713f92ac03c59ff7a6ee20a4a723858c311c621162da55dd0aaf519d1aac1f60"
+      "sha256": "b1f73c2135e2b94263acf114a6f8aa9da95fa8c7d0a1ced49e5f0d29c5788804"
     },
     "scripts/image_observations.py": {
       "source": "scripts/image_observations.py",
@@ -72,7 +72,7 @@
     },
     "scripts/raster_features.py": {
       "source": "scripts/raster_features.py",
-      "sha256": "e5653ac4561b28a7d2ea7963972503d7d1a1cf36fdfe88c761a0dda692161f24"
+      "sha256": "07dbd7c1a9d5ef63628afc64567990cb01854fc95a75ab4617bacbc614b4477d"
     },
     "scripts/sam_mask.py": {
       "source": "scripts/sam_mask.py",
@@ -80,7 +80,7 @@
     },
     "scripts/source_intake.py": {
       "source": "scripts/source_intake.py",
-      "sha256": "cc8bfae3ba3ecd630dffb09b58fc4b2e325a6b8bfefb876c83d4c5ab98a66f92"
+      "sha256": "1a509a7b991aa47eecdfb35bf0db679614789394be8e23d1f549eeab812bdef5"
     },
     "scripts/step_placements.py": {
       "source": "scripts/step_placements.py",
