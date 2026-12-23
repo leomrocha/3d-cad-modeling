@@ -187,6 +187,7 @@ class InventoryBatch:
     def __init__(self):
         self.inventories = {}
         self.audits = {}
+        self.catalogues = {}
         self.files = {}
         self.scans = 0
 

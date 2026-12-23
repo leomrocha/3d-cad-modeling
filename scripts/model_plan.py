@@ -128,8 +128,20 @@ def _plan(request, *, review=None, inventory_batch=None, reviewed_sources=()):
     if inventory_batch is not None:
         for source in reviewed_files:
             inventory_batch.file_digest(source)
+    catalogue_observation = (
+        inventory_batch.file_digest(catalogue_path) if inventory_batch is not None else None
+    )
+    catalogue_cache_key = (
+        str(Path(catalogue_path).absolute()),
+        catalogue_observation.get("sha256") if catalogue_observation else None,
+    )
     try:
-        catalogue = load(catalogue_path)
+        if inventory_batch is not None and catalogue_cache_key in inventory_batch.catalogues:
+            catalogue = inventory_batch.catalogues[catalogue_cache_key]
+        else:
+            catalogue = load(catalogue_path)
+            if inventory_batch is not None:
+                inventory_batch.catalogues[catalogue_cache_key] = catalogue
     except (OSError, ValueError, TypeError) as error:
         if action == "NEW_MODEL_REQUIRED":
             return dict(

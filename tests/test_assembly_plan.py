@@ -16,6 +16,7 @@ SCRIPT_ROOT = Path(os.environ.get("CAD_ASSEMBLY_PLAN_TEST_SCRIPTS", ROOT / "scri
 sys.path.insert(0, str(SCRIPT_ROOT))
 from assembly_plan import plan
 import model_inventory
+import model_plan
 from model_plan import plan as component_plan
 from batch_request import require_fresh_inventory
 
@@ -102,6 +103,20 @@ class AssemblyPlanning(unittest.TestCase):
             self.assertEqual(component["component"], expected["component"])
             self.assertEqual(component["action"], expected["action"])
 
+    def test_repeated_reusable_occurrences_skip_operation_catalogue(self):
+        second = deepcopy(self.entry)
+        second["path"] = ["frame", "housing"]
+        self.data["occurrences"].append(second)
+        with patch.object(model_plan, "load", wraps=model_plan.load) as catalogue_load:
+            result = self.plan()
+        self.assertEqual(catalogue_load.call_count, 1)
+        self.assertEqual(result["inventory_work"], {"scans": 1, "audits": 1})
+        self.assertEqual(
+            [row["component"]["action"] for row in result["occurrences"]],
+            ["REUSE_EXISTING_MODEL", "REUSE_EXISTING_MODEL"],
+        )
+        self.assertTrue(all("inventory_pin" in row["component"] for row in result["occurrences"]))
+
     def test_move_rebinds_local_measurement_to_current_purpose_pose(self):
         self.data["stage"]["purpose"] = "interface"
         self.entry["feature_ids"] = ["face"]
@@ -141,6 +156,58 @@ class AssemblyPlanning(unittest.TestCase):
         by_path = {tuple(row["occurrence_path"]): row for row in changed["occurrences"]}
         self.assertEqual(by_path[("housing",)]["reusable_evidence"], {})
         self.assertEqual(by_path[("independent", "housing")]["reusable_evidence"], {})
+
+    def test_previous_plan_carries_obscured_attempt_to_alternate_view(self):
+        self.data["stage"]["purpose"] = "interface"
+        self.entry["feature_ids"] = ["face"]
+        self.entry["inventory"].pop("face")
+        points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        registration = dict(
+            landmarks={str(i): dict(source=list(p), reference=list(p)) for i, p in enumerate(points)},
+            scale=[1, 1], position_tolerance=0.01, scale_tolerance=0.01,
+        )
+        def candidate(view, visibility):
+            return dict(view=view, kind="view", source_revision="source-1", unit="mm",
+                        effort=dict(value=1, unit="min"), reference_axes="world XYZ",
+                        independent_reference="gauged landmarks", visibility_evidence="view coverage",
+                        visibility=visibility, registration=registration)
+        self.entry["inventory"]["face"] = self.feature(
+            "datum", "interface", operation="measure mounting face",
+        )
+        self.entry["observations"] = {"face": dict(
+            boundaries=["seat"], operation_revision="observation-1",
+            candidates=[candidate("front", {"seat": "visible"}),
+                        candidate("section", {"seat": "visible"})],
+        )}
+        other = deepcopy(self.entry)
+        other["path"] = ["other"]
+        self.data["occurrences"].append(other)
+        first = self.plan()["next_operation"]
+        self.assertEqual(first["observation"]["view"], "front")
+        no_id_attempt = dict(first, feature="face", state="ASSESSED", observation_result="OBSCURED")
+        self.entry["attempts"] = [no_id_attempt]
+        self.data["previous_plan"] = self.plan()
+        repeated = self.plan()
+        housing = next(row for row in repeated["occurrences"] if row["occurrence_path"] == ["housing"])
+        self.assertEqual(len(housing["checks"]["face"]["observation_attempts"]), 1)
+        self.entry["attempts"] = [dict(first, feature="face", state="UNCERTAIN",
+                                       request_id="native-55")]
+        previous = self.plan()
+        carried = previous["occurrences"][0]["checks"]["face"]["observation_attempts"]
+        self.assertEqual(carried[-1], dict(state="UNCERTAIN", request_id="native-55"))
+        self.data["previous_plan"] = previous
+        self.entry["attempts"] = []
+        recovery = self.plan()
+        self.assertEqual(recovery["next_operation"]["operation"], "recover original operation")
+        self.assertEqual(recovery["next_operation"]["request_id"], "native-55")
+        self.entry["attempts"] = [dict(first, feature="face", state="ASSESSED",
+                                       request_id="native-55", observation_result="OBSCURED")]
+        resumed = self.plan()
+        self.assertEqual(resumed["next_operation"]["observation"]["view"], "section")
+        self.assertEqual(resumed["occurrences"][0]["checks"]["face"]["observation_attempts"][0]["observation"]["view"],
+                         "front")
+        other_result = next(row for row in resumed["occurrences"] if row["occurrence_path"] == ["other"])
+        self.assertNotIn("observation_attempts", other_result["checks"]["face"])
 
     def test_shared_variant_keeps_other_components_unscoped_model_owners(self):
         (self.root / "sheet.md").write_text("[Supporting housing](example.step)")
@@ -338,6 +405,14 @@ class AssemblyPlanning(unittest.TestCase):
         row = occurrence["checks"]["blind_bore_depth"]["assessment"]
         self.assertEqual(row["reason"], "required job feature missing from occurrence inventory")
         self.assertIsNone(occurrence["next_operation"])
+        pin = occurrence["component"]["inventory_pin"]
+        job_path = self.root / "feature-job.json"
+        self.assertIn(str(job_path), pin["files"])
+        job_path.write_text(json.dumps(dict(part_id="fixture", features=[
+            dict(id="blind_bore_depth", name="Blind bore depth revised", required=True),
+        ])))
+        with self.assertRaisesRegex(ValueError, "refresh the reviewed model inventory"):
+            require_fresh_inventory(pin)
 
     def test_retry_recovery_and_stopping_conditions(self):
         result = self.plan()

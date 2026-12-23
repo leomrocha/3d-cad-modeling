@@ -12,7 +12,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "b2143269583061c7d0a03816c304e607027a242df9ede4c52e33faf57c081bcd"
+      "sha256": "a60ae9978b8149403e22a9bdcc4bf3f327aefc1ef19dcebbf1557610acb64ccf"
     },
     "agents/openai.yaml": {
       "source": "agents/openai.yaml",
@@ -336,7 +336,7 @@
     },
     "scripts/assembly_plan.py": {
       "source": "scripts/assembly_plan.py",
-      "sha256": "d1011e8576d48cfe9a969dcd012b3b919a3bac25543ccb635678f4dceeedc15f"
+      "sha256": "cc8e42e457297a0ca637f8fccbe625a1f6d96cdceb4859cbae9acf01a30d2638"
     },
     "scripts/assembly_repair.py": {
       "source": "scripts/assembly_repair.py",
@@ -612,11 +612,11 @@
     },
     "scripts/model_inventory.py": {
       "source": "scripts/model_inventory.py",
-      "sha256": "3b58afa0c8f935d0b5ce15f44fd79a9a157f1c837089062eac016e51dfebb734"
+      "sha256": "3dfaa5059e79cc533f05058d5747b163cc1c77528920bba7d16003e9c906b039"
     },
     "scripts/model_plan.py": {
       "source": "scripts/model_plan.py",
-      "sha256": "340930b46135c73d209887b5dde8eaf7960f0dd39a3f99b4271db8ee977ae4d7"
+      "sha256": "8bf05a40bff8d0226c1561b714304e8bd2fe023cf99603448893eee90803dd72"
     },
     "scripts/mounting_pattern.py": {
       "source": "scripts/mounting_pattern.py",

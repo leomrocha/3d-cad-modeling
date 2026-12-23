@@ -22,6 +22,18 @@ STAGE_FIELDS = {
 COMPONENT_OPERATIONS = {
     "SELECT_OPERATION", "GENERATE_FROM_TEMPLATE", "RESUME_INTERRUPTED_JOB", "REVIEW_CONVERSION",
 }
+ATTEMPT_FIELDS = (
+    "state", "request_id", "input_sha256", "prerequisite_pins",
+    "operation_revision", "observation_sha256", "observation",
+    "observation_result",
+)
+
+
+def retained_attempt(attempt):
+    """Keep only recovery identity or the observation needed for retry selection."""
+    if attempt.get("state") in ("RUNNING", "UNCERTAIN"):
+        return {key: attempt[key] for key in ("state", "request_id") if key in attempt}
+    return {key: attempt[key] for key in ATTEMPT_FIELDS if key in attempt}
 
 
 def occurrence_path(value):
@@ -84,7 +96,7 @@ def blockers(nodes):
 
 
 def previous_observations(previous, stage_ref, purpose):
-    """Index prior passing checks by their stable occurrence identity."""
+    """Index matching checks and observation attempts by stable occurrence identity."""
     prior_stage = previous.get("stage") if isinstance(previous, dict) else None
     if not isinstance(prior_stage, dict) or prior_stage.get("stage_ref") != stage_ref:
         return {}
@@ -108,7 +120,18 @@ def previous_observations(previous, stage_ref, purpose):
                     and check.get("input_sha256") == assessment.get("input_sha256")
                     and check.get("prerequisite_pins", []) == node.get("prerequisite_pins", [])):
                 result[feature] = check
-        indexed[key] = result
+        histories = {}
+        for feature, node in checks.items():
+            if not isinstance(node, dict):
+                continue
+            history = node.get("observation_attempts", [])
+            if isinstance(history, list):
+                histories[feature] = [
+                    retained_attempt(attempt)
+                    for attempt in history
+                    if isinstance(attempt, dict)
+                ]
+        indexed[key] = dict(checks=result, attempts=histories)
     return indexed
 
 
@@ -354,7 +377,8 @@ def plan(request):
         checks[purpose] = supplied
         explicit = entry.get("checks", {}).get(purpose, {})
         identity = _occurrence_identity(stage["stage_ref"], purpose, entry, path)
-        for feature, check in previous_checks.get((path, identity), {}).items():
+        prior_for_occurrence = previous_checks.get((path, identity), {})
+        for feature, check in prior_for_occurrence.get("checks", {}).items():
             if feature not in explicit:
                 supplied[feature] = check
         component = component_plan(request.parent / entry["component_request"],
@@ -366,7 +390,35 @@ def plan(request):
             allow_empty=True,
         ))
         prior = {}
-        for attempt in entry.get("attempts", []):
+        previous_for_occurrence = prior_for_occurrence.get("attempts", {})
+        explicit_attempts = entry.get("attempts", [])
+        if not isinstance(explicit_attempts, list):
+            raise ValueError("Observation attempts must be a list")
+        for attempt in explicit_attempts:
+            if (not isinstance(attempt, dict) or not isinstance(attempt.get("feature"), str)
+                    or not attempt["feature"].strip() or not isinstance(attempt.get("state"), str)):
+                raise ValueError("Each observation attempt requires a feature and state")
+        explicit_resolutions = {
+            (row["feature"], row["request_id"])
+            for row in explicit_attempts
+            if row.get("request_id") and row.get("state") not in ("RUNNING", "UNCERTAIN")
+        }
+        combined_attempts = []
+        for feature, history in previous_for_occurrence.items():
+            for attempt in history:
+                if (attempt.get("state") in ("RUNNING", "UNCERTAIN")
+                        and (feature, attempt.get("request_id")) in explicit_resolutions):
+                    continue
+                combined_attempts.append(dict(attempt, feature=feature))
+        combined_attempts.extend(explicit_attempts)
+        deduplicated = []
+        seen_attempts = set()
+        for attempt in combined_attempts:
+            key = attempt["feature"], json.dumps(retained_attempt(attempt), sort_keys=True, allow_nan=False)
+            if key not in seen_attempts:
+                deduplicated.append(attempt)
+                seen_attempts.add(key)
+        for attempt in deduplicated:
             history = prior.setdefault(attempt["feature"], [])
             if (history and attempt["feature"] not in entry.get("observations", {})
                     and not history[-1].get("observation_sha256")):
@@ -393,6 +445,7 @@ def plan(request):
                 occurrence_path=list(path), feature=feature, assessment=assessment,
                 source_feature=spec, priority=priority,
                 prerequisite_keys=[feature_key(ref) for ref in spec.get("prerequisites", [])],
+                observation_attempts=history,
             )
             if feature in entry.get("observations", {}):
                 nodes[key].update(observation_request=entry["observations"][feature], unit=placement["unit"],
@@ -430,7 +483,12 @@ def plan(request):
                 if "inventory_pin" in occurrence["component"]:
                     next_check["inventory_pin"] = occurrence["component"]["inventory_pin"]
                 eligible.append((rank, next_check))
-        node.pop("observation_attempts", None)
+        node["observation_attempts"] = [
+            retained_attempt(attempt)
+            for attempt in node["observation_attempts"]
+        ]
+        if not node["observation_attempts"]:
+            node.pop("observation_attempts")
         occurrence["checks"][feature] = node
     ordered = [operation for _, operation in sorted(eligible)]
     for operation in ordered:

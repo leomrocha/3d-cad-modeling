@@ -48,6 +48,19 @@ Inspect actual matching models and all manifest, work-record, input-sheet and CA
 
 Use the [CAD review procedure](references/cad-review.md) before repeating manual projection, section, access, contact or feature checks. Select the model purpose and domain. Read the applicable feature tolerance record and existing assessor output. Preserve in-range dimensions. Separate drawing uncertainty and numerical precision from physical requirements.
 
+#### Recheck an assembly scene revision
+
+The project caller that owns the current scene and observation procedure passes both to `assembly_verification.revision_checks`. Save the returned result with the scene revision. For a later revision, pass that saved result as `previous`:
+
+```python
+from assembly_verification import revision_checks
+
+current_result = revision_checks(current_scene, observe)
+next_result = revision_checks(next_scene, observe, previous=current_result)
+```
+
+`current_scene` and `next_scene` are scene inputs defined by `revision_checks`; `observe(kind, data)` performs the named local check and returns its observation. Keep the prior result intact. The helper validates units, method revision and input pins, reuses only matching checks, and returns `counts.observed` and `counts.reused` with the checks. A planning result from `assembly_plan.plan` is not a scene verification result and cannot be passed as `previous`.
+
 ### Deliver a batch using local methods
 
 Use the [batch delivery procedure](references/batch-delivery.md) to select qualified placement, creation, modification and replacement methods, recover an interrupted move and measure the reopened row.
