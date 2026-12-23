@@ -147,6 +147,52 @@ class DeliveryTests(unittest.TestCase):
             delivery.recover_delivery(self.request, self.job, workspace)
         self.assertTrue((self.job / "result.xbf").is_file())
 
+    def test_interrupted_publication_rejects_changed_request_then_recovers_once(self):
+        import batch_dxf_lines
+
+        stage = self.prepare_governed_batch()
+        reviewed_bytes = self.request.read_bytes()
+        publish = batch_dxf_lines.publish_directory
+        publish_calls = 0
+
+        def interrupt_once(source, target):
+            nonlocal publish_calls
+            publish_calls += 1
+            if publish_calls == 1:
+                raise InterruptedError("fixture interruption after stage receipt")
+            return publish(source, target)
+
+        with (patch.object(delivery, "verify_job_sample", return_value="digest"),
+              patch.object(delivery, "stage_handoff", return_value="handoff"),
+              patch.object(delivery, "stage_record") as stage_record,
+              patch.object(delivery, "writer", return_value=self.fixture_writer) as writer,
+              patch.object(delivery, "provider_call") as provider_call,
+              patch.object(batch_dxf_lines, "publish_directory", side_effect=interrupt_once)):
+            with self.assertRaisesRegex(delivery.StageError, "Recovery directory"):
+                delivery.deliver(self.request, self.catalogue, self.job, stage=stage)
+            workspace, = self.root.glob(".cad-stage-*")
+            self.spec["value"]["name"] = "changed during recovery"
+            self.request.write_text(json.dumps(self.spec))
+            record_calls = stage_record.call_count
+            with self.assertRaisesRegex(
+                delivery.StageError,
+                "Recovery source, preview or output differs from the original batch",
+            ):
+                delivery.recover_delivery(self.request, self.job, workspace)
+            self.assertEqual(stage_record.call_count, record_calls)
+            self.assertFalse(self.job.exists())
+            self.assertEqual(publish_calls, 1)
+
+            self.request.write_bytes(reviewed_bytes)
+            record_calls = stage_record.call_count
+            delivery.recover_delivery(self.request, self.job, workspace)
+
+            writer.assert_called_once()
+            provider_call.assert_not_called()
+            self.assertEqual(stage_record.call_count, record_calls + 1)
+            self.assertEqual(publish_calls, 2)
+            self.assertTrue((self.job / "result.xbf").is_file())
+
     def test_explicit_empty_route_refuses_to_select_a_writer(self):
         self.spec["selected_route"] = {}
         self.request.write_text(json.dumps(self.spec))
