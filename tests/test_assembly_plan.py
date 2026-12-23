@@ -236,6 +236,28 @@ class AssemblyPlanning(unittest.TestCase):
         repeated = self.plan()
         housing = next(row for row in repeated["occurrences"] if row["occurrence_path"] == ["housing"])
         self.assertEqual(len(housing["checks"]["face"]["observation_attempts"]), 1)
+        # The unchanged front observation stays excluded, while a changed
+        # registration makes it a new observation identity and eligible again.
+        self.entry["observations"]["face"]["candidates"][0]["registration"]["position_tolerance"] = 0.02
+        changed_registration = self.plan()
+        self.assertEqual(changed_registration["next_operation"]["observation"]["view"], "front")
+        self.entry["observations"]["face"]["candidates"][0]["registration"]["position_tolerance"] = 0.01
+        self.entry["attempts"] = [no_id_attempt]
+        self.data["previous_plan"] = repeated
+        unchanged = self.plan()
+        self.assertEqual(unchanged["next_operation"]["observation"]["view"], "section")
+        self.entry["observations"]["face"]["candidates"][1]["visibility"]["seat"] = "obscured"
+        self.entry["attempts"] = [no_id_attempt, dict(unchanged["next_operation"], feature="face",
+                                                       state="ASSESSED", observation_result="OBSCURED")]
+        no_eligible = self.plan()
+        rows = {tuple(row["occurrence_path"]): row for row in no_eligible["occurrences"]}
+        stopped = rows[("housing",)]["checks"]["face"]
+        self.assertIn("feature face", stopped["stop_reason"])
+        self.assertIn("source revisions source-1", stopped["stop_reason"])
+        self.assertIn("unresolved boundaries seat", stopped["stop_reason"])
+        self.assertEqual(rows[("other",)]["next_operation"]["observation"]["view"], "front")
+        self.entry["observations"]["face"]["candidates"][1]["visibility"]["seat"] = "visible"
+        self.entry["attempts"] = []
         self.entry["attempts"] = [dict(first, feature="face", state="UNCERTAIN",
                                        request_id="native-55")]
         previous = self.plan()

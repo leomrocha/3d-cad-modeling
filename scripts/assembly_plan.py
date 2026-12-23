@@ -213,8 +213,9 @@ def next_observation(node):
                and attempt.get("operation_revision") == revision
                and attempt.get("prerequisite_pins", []) == node["prerequisite_pins"]]
     previously_obscured = {
-        (attempt["observation"]["view"], attempt["observation"]["source_revision"])
+        attempt["observation_sha256"]
         for attempt in current if attempt.get("observation_result") == "OBSCURED"
+        and isinstance(attempt.get("observation_sha256"), str)
     }
     current_digests = {attempt.get("observation_sha256") for attempt in current}
     observations = []
@@ -234,13 +235,18 @@ def next_observation(node):
         observations.append(dict(
             candidate, observation_sha256=digest, previously_assessed=digest in current_digests,
             observed_occluded=candidate.get("observed_occluded", False)
-            or (candidate["view"], candidate["source_revision"]) in previously_obscured,
+            or digest in previously_obscured,
         ))
     review = select_observation(boundaries=request["boundaries"], candidates=observations, unit=node["unit"])
     node["observation_review"] = review
     selected = review["selected"]
     if selected is None:
-        node["stop_reason"] = "supply a view or section that exposes the unresolved boundaries"
+        source_revisions = sorted({candidate["source_revision"] for candidate in review["candidates"]})
+        node["stop_reason"] = (
+            "no eligible observation for feature " + node["feature"]
+            + "; source revisions " + ", ".join(source_revisions)
+            + "; unresolved boundaries " + ", ".join(review["boundaries"])
+        )
         return None
     return dict(operation="assess observation", observation=selected,
                 operation_revision=revision, observation_sha256=selected["observation_sha256"])
