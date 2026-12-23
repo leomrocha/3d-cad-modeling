@@ -208,16 +208,27 @@ def next_observation(node):
     revision = request["operation_revision"]
     if not isinstance(revision, str) or not revision.strip():
         raise ValueError("Supply the observation operation revision")
+    def observation_digest(attempt):
+        digest = attempt.get("observation_sha256")
+        if not isinstance(digest, str):
+            observation = attempt.get("observation")
+            digest = observation.get("observation_sha256") if isinstance(observation, dict) else None
+        return digest if isinstance(digest, str) else None
+
     current = [attempt for attempt in node["observation_attempts"]
                if attempt.get("input_sha256") == node["assessment"]["input_sha256"]
                and attempt.get("operation_revision") == revision
                and attempt.get("prerequisite_pins", []) == node["prerequisite_pins"]]
+    if any(attempt.get("observation_result") == "OBSCURED" and observation_digest(attempt) is None
+           for attempt in current):
+        node["stop_reason"] = "previous obscured observation is missing its observation identity"
+        return None
     previously_obscured = {
-        attempt["observation_sha256"]
+        observation_digest(attempt)
         for attempt in current if attempt.get("observation_result") == "OBSCURED"
-        and isinstance(attempt.get("observation_sha256"), str)
+        and observation_digest(attempt) is not None
     }
-    current_digests = {attempt.get("observation_sha256") for attempt in current}
+    current_digests = {observation_digest(attempt) for attempt in current}
     observations = []
     for candidate in request["candidates"]:
         evidence = {key: candidate[key] for key in (

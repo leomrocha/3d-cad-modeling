@@ -336,7 +336,7 @@
     },
     "scripts/assembly_plan.py": {
       "source": "scripts/assembly_plan.py",
-      "sha256": "f043dfb2b31d95cae13b2fd7329c71b4d59b12fcf51dbca3982a77e7dd8f0d31"
+      "sha256": "29e46109d4052a675a26a9ee8ac77253106c7af9fa7a92dced88f8acaa70e65b"
     },
     "scripts/assembly_repair.py": {
       "source": "scripts/assembly_repair.py",

@@ -231,6 +231,7 @@ class AssemblyPlanning(unittest.TestCase):
         first = self.plan()["next_operation"]
         self.assertEqual(first["observation"]["view"], "front")
         no_id_attempt = dict(first, feature="face", state="ASSESSED", observation_result="OBSCURED")
+        no_id_attempt.pop("observation_sha256")
         self.entry["attempts"] = [no_id_attempt]
         self.data["previous_plan"] = self.plan()
         repeated = self.plan()
@@ -256,6 +257,12 @@ class AssemblyPlanning(unittest.TestCase):
         self.assertIn("source revisions source-1", stopped["stop_reason"])
         self.assertIn("unresolved boundaries seat", stopped["stop_reason"])
         self.assertEqual(rows[("other",)]["next_operation"]["observation"]["view"], "front")
+        incomplete = dict(no_id_attempt, observation=deepcopy(no_id_attempt["observation"]))
+        incomplete["observation"].pop("observation_sha256")
+        self.entry["attempts"] = [incomplete]
+        incomplete_result = self.plan()
+        housing_check = incomplete_result["occurrences"][0]["checks"]["face"]
+        self.assertIn("missing its observation identity", housing_check["stop_reason"])
         self.entry["observations"]["face"]["candidates"][1]["visibility"]["seat"] = "visible"
         self.entry["attempts"] = []
         self.entry["attempts"] = [dict(first, feature="face", state="UNCERTAIN",
