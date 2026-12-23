@@ -18,9 +18,9 @@ from batch_request import (
 from part_index import load_index, read_json
 from job_paths import NAMED_PATH, parse_roots, rooted_path, selected_roots
 try:
-    from component_records import validate_geometry_requirement, RecordError
+    from component_records import validate_geometry_requirement, RecordError, AssessmentCache
 except ImportError:
-    from .component_records import validate_geometry_requirement, RecordError
+    from .component_records import validate_geometry_requirement, RecordError, AssessmentCache
 
 def resolve_locator(value, base, root_map=None, *, observe=None):
     roots = root_map or {}
@@ -189,6 +189,7 @@ class InventoryBatch:
         self.audits = {}
         self.catalogues = {}
         self.files = {}
+        self.assessments = AssessmentCache()
         self.scans = 0
 
     def inventory(self, roots):

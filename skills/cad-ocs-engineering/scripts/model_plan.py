@@ -96,6 +96,8 @@ def _plan(request, *, review=None, inventory_batch=None, reviewed_sources=()):
     if job is not None and (job["part_id"] != part or job.get("configuration") != config):
         raise ValueError("Job component or configuration differs from the request")
     if review is not None:
+        review = dict(review)
+        review.pop("assessment_cache", None)
         identity = dict(part_id=part, configuration=config, models=sorted(
             {model["sha256"] for model in row["models"]}
         ))
@@ -109,6 +111,8 @@ def _plan(request, *, review=None, inventory_batch=None, reviewed_sources=()):
                         dependencies=[key], missing_inventory_entry=True,
                     ))
             review["inventory"] = inventory
+        if inventory_batch is not None:
+            review = dict(review, assessment_cache=inventory_batch.assessments)
         decision = purpose_review(**review)
         purpose = review["purpose"]
         active = decision["purposes"][purpose]["features"]

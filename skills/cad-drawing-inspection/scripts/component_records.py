@@ -28,6 +28,13 @@ class RecordError(ValueError):
     pass
 
 
+class AssessmentCache:
+    """Validated scalar results scoped to one trusted planning batch."""
+
+    def __init__(self):
+        self.results = {}
+
+
 def resolve_source_locator(locator, root_map=None, *, base=None):
     """Resolve a source path from its record and configured origins."""
     try:
@@ -192,7 +199,7 @@ def append_occurrence(path, occurrence):
     return occurrence['occurrence_id']
 
 
-def _tolerance_result(feature, spec, receipt):
+def _tolerance_result(feature, spec, receipt, *, evidence=None, cache=None):
     """Repeat the configured scalar assessment and compare its full receipt."""
     record = spec['tolerance_record']
     if (not isinstance(record, dict) or not isinstance(receipt, dict)
@@ -206,25 +213,44 @@ def _tolerance_result(feature, spec, receipt):
     assessor = Path(configured) if configured else None
     if not assessor or not assessor.is_absolute() or not assessor.is_file():
         return 'OPEN'
+    rules_present = 'tolerance_rules' in spec
+    rules = spec.get('tolerance_rules')
     try:
+        assessor_digest = None
+        cache_key = None
+        if cache is not None:
+            assessor_digest = hashlib.sha256(assessor.read_bytes()).hexdigest()
+            cache_key = hashlib.sha256(json.dumps(
+                [feature, record, rules_present, rules, str(assessor.resolve()), assessor_digest,
+                 receipt, evidence],
+                sort_keys=True, allow_nan=False,
+            ).encode()).hexdigest()
+            if cache_key in cache.results:
+                return cache.results[cache_key]
         with tempfile.TemporaryDirectory() as temporary:
             record_path = Path(temporary) / 'record.json'
             record_path.write_text(json.dumps(record, allow_nan=False))
             command = [sys.executable, '-B', str(assessor), str(record_path)]
-            if 'tolerance_rules' in spec:
+            if rules_present:
                 rules_path = Path(temporary) / 'rules.json'
-                rules_path.write_text(json.dumps(spec['tolerance_rules'], allow_nan=False))
+                rules_path.write_text(json.dumps(rules, allow_nan=False))
                 command.extend(['--rules', str(rules_path)])
             run = subprocess.run(command, cwd=temporary, capture_output=True, text=True, timeout=15)
             if run.returncode != 0 or json.loads(run.stdout) != receipt:
                 return 'OPEN'
+        if cache is not None and hashlib.sha256(assessor.read_bytes()).hexdigest() != assessor_digest:
+            return 'OPEN'
     except (OSError, ValueError, subprocess.SubprocessError):
         return 'OPEN'
     comparison = receipt.get('comparison')
     assessment = receipt.get('assessment')
     if isinstance(assessment, dict) and assessment.get('resolved') is True:
         comparison = assessment.get('status')
-    return comparison if comparison in ('WITHIN', 'OUTSIDE') else 'OPEN'
+    if comparison not in ('WITHIN', 'OUTSIDE'):
+        return 'OPEN'
+    if isinstance(cache, AssessmentCache):
+        cache.results[cache_key] = comparison
+    return comparison
 
 
 def scoped_features(inventory, purpose, feature_ids=None, *, prerequisite_ids=(), occurrence=None, allow_empty=False):
@@ -331,7 +357,8 @@ def feature_state(rows):
 
 def purpose_review(*, occurrence, domain, placement, representation, revisions, checks,
                    requirements=None, inventory=None, purpose=None, feature_ids=None,
-                   prerequisite_ids=(), component_identity=None, allow_empty=False):
+                   prerequisite_ids=(), component_identity=None, allow_empty=False,
+                   assessment_cache=None):
     """Assess only the feature inventory declared by this occurrence's discipline.
 
     A per-check input digest binds the feature, purpose, source, pose and every
@@ -342,6 +369,8 @@ def purpose_review(*, occurrence, domain, placement, representation, revisions, 
             raise RecordError('Expected a nonempty identifier')
         return value
 
+    if not isinstance(assessment_cache, AssessmentCache):
+        assessment_cache = None
     scoped = inventory is not None
     occurrence = named(occurrence)
     omitted = {}
@@ -395,7 +424,9 @@ def purpose_review(*, occurrence, domain, placement, representation, revisions, 
                 # Consume the feature-tolerances assessor output verbatim. Its
                 # exit code alone says nothing about the measured interval.
                 receipt = check.get('assessor', {})
-                comparison = _tolerance_result(feature, spec, receipt)
+                comparison = _tolerance_result(
+                    feature, spec, receipt, evidence=check.get('evidence'), cache=assessment_cache,
+                )
                 row.update(comparison=comparison,
                            state={'WITHIN': 'PASS', 'OUTSIDE': 'FAIL'}.get(comparison, 'OPEN'))
                 if comparison == 'WITHIN':

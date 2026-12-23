@@ -17,6 +17,7 @@ sys.path.insert(0, str(SCRIPT_ROOT))
 from assembly_plan import plan
 import model_inventory
 import model_plan
+import component_records
 from model_plan import plan as component_plan
 from batch_request import require_fresh_inventory
 
@@ -116,6 +117,51 @@ class AssemblyPlanning(unittest.TestCase):
             ["REUSE_EXISTING_MODEL", "REUSE_EXISTING_MODEL"],
         )
         self.assertTrue(all("inventory_pin" in row["component"] for row in result["occurrences"]))
+
+    def test_batch_reuses_only_identical_validated_scalar_assessments(self):
+        self.data["stage"]["purpose"] = "exact"
+        self.entry["representation"] = "detailed"
+        second = deepcopy(self.entry)
+        second["path"] = ["frame", "housing"]
+        self.data["occurrences"].append(second)
+        record = dict(feature="blind_bore_depth", characteristic="depth", unit="mm",
+                      observation=dict(value="8", unit="mm", source="fixture measurement"),
+                      requirement=dict(state="SPECIFIED", source="fixture drawing",
+                                       range={"upper": dict(value="10", inclusive=True)}))
+        for occurrence in self.data["occurrences"]:
+            occurrence["inventory"]["blind_bore_depth"].update(
+                characteristic="depth", unit="mm", tolerance_record=record,
+            )
+        assessor = self.root / "assessor.py"
+        assessor.write_text("# fixture assessor identity\\n")
+        assessor_env = patch.dict(os.environ, FEATURE_TOLERANCES_ASSESSOR=str(assessor))
+        assessor_env.start()
+        self.addCleanup(assessor_env.stop)
+        receipt = dict(record=record, comparison="WITHIN")
+        with patch.object(component_records.subprocess, "run", return_value=subprocess.CompletedProcess(
+                args=[], returncode=0, stdout=json.dumps(receipt), stderr="")) as run:
+            pins = self.plan()
+            for index, occurrence in enumerate(self.data["occurrences"]):
+                path = occurrence["path"]
+                planned = next(row for row in pins["occurrences"] if row["occurrence_path"] == path)
+                pin = planned["checks"]["blind_bore_depth"]["assessment"]["input_sha256"]
+                occurrence.setdefault("checks", {}).setdefault("exact", {})["blind_bore_depth"] = dict(
+                    input_sha256=pin, evidence="same measurement receipt", assessor=receipt,
+                    independent=True,
+                )
+            result = self.plan()
+            self.assertEqual(run.call_count, 1)
+            self.assertTrue(all(
+                row["checks"]["blind_bore_depth"]["assessment"]["state"] == "PASS"
+                for row in result["occurrences"]
+            ))
+
+            changed = self.data["occurrences"][1]["checks"]["exact"]["blind_bore_depth"]
+            changed["evidence"] = "different measurement receipt"
+            result = self.plan()
+            self.assertEqual(run.call_count, 3)
+            self.assertEqual(result["occurrences"][0]["checks"]["blind_bore_depth"]["assessment"]["state"], "PASS")
+            self.assertEqual(result["occurrences"][1]["checks"]["blind_bore_depth"]["assessment"]["state"], "PASS")
 
     def test_move_rebinds_local_measurement_to_current_purpose_pose(self):
         self.data["stage"]["purpose"] = "interface"

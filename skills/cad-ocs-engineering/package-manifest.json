@@ -476,7 +476,7 @@
     },
     "scripts/component_records.py": {
       "source": "scripts/component_records.py",
-      "sha256": "3b6b61131389ea15509cd761971fdb4deb9cff55778d0374bf9def0bad2d3b3c"
+      "sha256": "713f92ac03c59ff7a6ee20a4a723858c311c621162da55dd0aaf519d1aac1f60"
     },
     "scripts/conical_washer_profile.py": {
       "source": "scripts/conical_washer_profile.py",
@@ -612,11 +612,11 @@
     },
     "scripts/model_inventory.py": {
       "source": "scripts/model_inventory.py",
-      "sha256": "3dfaa5059e79cc533f05058d5747b163cc1c77528920bba7d16003e9c906b039"
+      "sha256": "950348a6fb0484fb536107aa0b573518bf7ce62243b50bd627fa96c99957e2c3"
     },
     "scripts/model_plan.py": {
       "source": "scripts/model_plan.py",
-      "sha256": "8bf05a40bff8d0226c1561b714304e8bd2fe023cf99603448893eee90803dd72"
+      "sha256": "5207fe97c0a0ba0c374da7d8f5f2d40e2f11191218b165b177c52cde9df9b3d9"
     },
     "scripts/mounting_pattern.py": {
       "source": "scripts/mounting_pattern.py",
