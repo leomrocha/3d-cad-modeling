@@ -1,14 +1,16 @@
 # Skill packages
 
-Each skill directory is its installation unit. The skills CLI copies the selected directory and its contents.
+Each skill directory is its installation unit. The skills CLI copies the selected directory and its contents. See the [skill catalogue](../skills/README.md) for the procedures and the [architecture guide](architecture/overview.md) for how the skills work together.
 
-1. **Source intake:** source capture, component-record hashing and part-index parsing; Python standard library.
-2. **Drawing inspection:** DXF inspection, component-record hashing and part-index parsing; pinned native-reader dependencies.
-3. **CAD OCS Engineering:** the complete OCS and component workflows, original OCS references and agent metadata, shared modeling and inspection helpers, `cadtools` geometry/runtime/save-reopen code, OCS transport and coordinate-contract checker; pinned native-reader dependencies and a running OpenCADStudio session.
-
-4. **CAD MCP translator:** independent, standard-library-only offline planner, local ledger, mappings, procedures and geometric fixture. [User guide](cad-mcp-translator.md).
-
-5. **CAD format translator:** owns `format_translation/`, its directional inventory example and source fixture. The installed planner runs independently. OpenSCAD and CadQuery are optional conversion runtimes. [User guide](cad-format-translator.md).
+1. **Source intake** records source revisions and job scope. Optional image operations use the dependencies and models of the selected method.
+2. **Drawing inspection** reads DXF entities, raster profiles and dimension leaders. Use the specified reader dependencies for the selected input.
+3. **CAD OCS Engineering** supplies component and assembly workflows, shared modeling and inspection helpers, coordinate contracts and native transport. Live OCS operations require a running OpenCADStudio session.
+4. **CAD MCP translator** adapts operations to any CAD MCP server. The offline planner uses the Python standard library. The project keeps its operation mappings, ledger and checks. [User guide](cad-mcp-translator.md).
+5. **CAD format translator** owns `format_translation/`, its directional inventory example and source fixture. The installed planner runs independently. OpenSCAD and CadQuery are optional conversion runtimes. [User guide](cad-format-translator.md).
+6. **Model navigation** supplies naming, layers, roles and tags for locating parts and assembly occurrences. [User guide](model-navigation.md).
+7. **Model repair** supports targeted changes to existing geometry, material assignments and navigation records. The selected repair determines the required application and checks.
+8. **OpenCV setup** checks a selected interpreter for contours, plane calibration or thinning. Separate setup requires an explicit installation request.
+9. **Material catalogue** locates sources and compiles reviewed material records from registered originals. [User guide](material-catalogue.md).
 
 The [installation examples](../README.md#installing) select an agent and project/global scope, assign `SKILL_ROOT` to the installed directory, use a selected Python environment and check available operations. The skills CLI requires Node.js >=22.20 and npm/npx. Resolve bundled helpers from `SKILL_ROOT/scripts`. Supply source files, project roots, job records, output locations and the OCS session as caller inputs. [Installation](../README.md#installing).
 
@@ -19,6 +21,8 @@ The [uv project](../pyproject.toml) declares the native reader and rendering lib
 Run `uv lock --offline --check` to validate the lockfile. Run `uv export --offline --locked --only-group native --no-hashes` to inspect the installed versions that the native skills require. Select the existing uv environment with `export NATIVE_READER_ROOT="$(uv run --offline --no-sync python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"`. Skill execution uses the selected environment without downloading software.
 
 ## Maintain the packages
+
+Follow the [documentation procedure](architecture/agent-guide.md#documentation-procedure) in the same iteration as the package change. Reuse the applicable package checks below as evidence.
 
 1. Edit reusable implementations under `scripts/`; edit each skill's instructions and references in its skill directory. New Python helpers automatically belong to CAD OCS Engineering. Source intake and drawing inspection receive their entry points' transitive local imports, including package initializers. The builder's `HOST_ONLY` declaration assigns build-only scripts to repository tooling. An import of build-only code or an unregistered script inside a distributed package fails validation.
 2. Run `uv run --offline --no-sync python3 scripts/build_skill_packages.py --finalize` after adding, changing or deleting reusable helpers or package dependencies/instructions. Supply the existing skills CLI and pinned Python dependency directories through `SKILLS_CLI_ROOT` and `NATIVE_READER_ROOT`, or `--cli-root` and `--reader-root`. The operation regenerates package copies, dependencies, licenses and source/hash manifests, then requires lifecycle and isolated installation checks. Missing prerequisites and failed checks return a nonzero exit status.

@@ -2,13 +2,9 @@
 
 Reusable tools and agent instructions for creating, inspecting and modifying 3D models from descriptions, dimensions, drawings, photographs and existing geometry.
 
-This project keeps a _local_ log and scripts made during a build, and they are reused afterwards (meaning it'll keep improving for you). You can keep those for yourself OR use the skills in the repo to open a Pull Request and improve the project for everybody.
-
 This project now works with any CAD application that presents an MCP server, OpenSCAD, Blender and any STEP file. I have tested migrating STEP files, Python CadQuery scripts and a Blender model (one of the videos on the page).
 
-Just be sure to be patient. Geometry calculations and checks do take time. The agent checks which modeling operations the MCP server provides and tests each adapted procedure on the new software.
-
-Current scripts default to [OpenCADStudio](https://www.opencadstudio.com/), but the skills do check the MCP server and the documentation to make the code needed for the adaptation and improve automatically.
+The CAD MCP translator adapts an operation to your chosen server. The agent checks the server's tools and documentation, reuses matching procedures and records the result for that connection. The project keeps the mappings, scripts and checks locally so you can reuse them. The default native workflow uses [OpenCADStudio](https://www.opencadstudio.com/).
 
 This is ONGOING WORK. I'll be updating it **often**. Please collaborate, copy it and share it. That is why the license is MIT.
 
@@ -21,6 +17,8 @@ npx skills add leomrocha/3d-cad-modeling
 Choose the skills and AI agent in the installer.
 
 Then tell your agent to use those skills.
+
+[How 3dmodeling works](docs/architecture/overview.md) · [Agent workflow and documentation procedure](docs/architecture/agent-guide.md)
 
 ## License
 
@@ -49,14 +47,14 @@ I'll also share the things that I've been working on in other repositories when 
 
 The project develops a common workflow for mechanical parts, assemblies, buildings and model handoffs to physics simulation.
 
-The main pipeline for a 3D recreation from known things is:
+For a reconstruction, tell the agent which result you need and which features must stay unchanged.
 
-1. Give the agent the part name, drawings, pictures and known measurements.
-2. The agent checks whether a matching 3D model already exists.
-3. It reads the dimensions and identifies the separate pieces, holes and mounting points.
-4. It builds the missing shapes in CAD, or updates the existing model.
-5. It measures the result, compares it with the references, saves it and opens it again to check the saved file.
-6. It records the result and improves the reusable instructions or code for the next part.
+1. Supply the part name, variant, drawings, photographs and known dimensions.
+2. The agent checks the existing models, work records and available parts sources.
+3. It reuses matching work and resolves missing dimensions, interfaces and reference frames.
+4. For authorized changes, it edits a compatible parameter or uses the appropriate CAD operation to build missing geometry.
+5. It checks the requested property and follows the selected tool's persistence procedure. A simple file transfer needs only the transfer result.
+6. It records the actual result, outstanding issues and reusable procedures in the project.
 
 And the main pipeline that I use for NEW things is:
 

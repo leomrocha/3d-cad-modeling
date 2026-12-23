@@ -2,6 +2,10 @@
 
 This repository SCOPE is ONLY GENERIC tasks, procedures, tooling and skills for 2D and 3D modeling.
 
+## Documentation for each development iteration
+
+For every change follow the [documentation procedure](docs/architecture/agent-guide.md#documentation-procedure). Update affected user guidance, agent instructions and architecture diagrams in the same iteration. Use the existing checks to verify the documented behavior. Identify changed pages or explain why the current guidance still applies in the normal handoff.
+
 ## Authorization and scope
 
 1. Discussion is the default for questions, ideas, comparisons and proposals. Discussion does not authorize implementation or design selection.
