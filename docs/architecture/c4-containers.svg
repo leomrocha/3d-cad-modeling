@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="758" viewBox="0 0 840 758" role="img" aria-labelledby="title description">
+  <title id="title">02   /   PROGRAMS AND STORAGE     •     PROPOSED CONNECTIONS</title>
+  <desc id="description">The caller uses the runtime to find an existing observation. If necessary it runs local tools on project files, registers saved evidence and reuses it on later requests.</desc>
+  <defs>
+    <marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5 0 10Z" fill="#435973"/></marker>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; text-anchor: middle; fill: #142e46 }
+      .tag { font-size: 13px; font-weight: bold; letter-spacing: 1.5px }
+      .title { font-size: 20px; font-weight: bold }
+      .body { font-size: 16px }
+      .label { font-size: 15px; font-weight: bold; fill: #314a61 }
+      .edge { stroke: #435973; stroke-width: 2; fill: none; marker-end: url(#end) }
+      .dark text { fill: white }
+    </style>
+  </defs>
+  <rect width="840" height="758" rx="16" fill="#f6f9fc"/>
+  <text class="tag" x="420" y="32">02   /   PROGRAMS AND STORAGE     •     PROPOSED CONNECTIONS</text>
+  <g transform="translate(24 57)" class="dark">
+    <rect width="330" height="124" rx="12" fill="#154367" stroke="#154367" stroke-width="1.5"/>
+    <text class="tag" x="165" y="25">PROJECT WORKFLOW</text>
+    <text class="title" x="165" y="55">Project caller</text>
+    <text class="body" x="165" y="83">Checks scope and requests</text>
+    <text class="body" x="165" y="105">a specific observation.</text>
+  </g>
+  <g transform="translate(486 57)" class="dark">
+    <rect width="330" height="124" rx="12" fill="#154367" stroke="#154367" stroke-width="1.5"/>
+    <text class="tag" x="165" y="25">BOUND RUNTIME</text>
+    <text class="title" x="165" y="55">Engineering Skills</text>
+    <text class="body" x="165" y="83">Finds applicable evidence</text>
+    <text class="body" x="165" y="105">and the next action.</text>
+  </g>
+  <g transform="translate(24 316)" class="light">
+    <rect width="330" height="124" rx="12" fill="#daf3eb" stroke="#58a992" stroke-width="1.5"/>
+    <text class="tag" x="165" y="25">LOCAL SCRIPTS</text>
+    <text class="title" x="165" y="55">3dmodeling</text>
+    <text class="body" x="165" y="83">Extracts, checks and measures</text>
+    <text class="body" x="165" y="105">the missing feature.</text>
+  </g>
+  <g transform="translate(486 316)" class="light">
+    <rect width="330" height="124" rx="12" fill="#e4f2fb" stroke="#6da0bf" stroke-width="1.5"/>
+    <text class="tag" x="165" y="25">WORKING MEMORY</text>
+    <text class="title" x="165" y="55">Task records</text>
+    <text class="body" x="165" y="83">Store references, dependencies</text>
+    <text class="body" x="165" y="105">and previous attempts.</text>
+  </g>
+  <g transform="translate(24 586)" class="light">
+    <rect width="330" height="124" rx="12" fill="#e4f2fb" stroke="#6da0bf" stroke-width="1.5"/>
+    <text class="tag" x="165" y="25">PROJECT STORAGE</text>
+    <text class="title" x="165" y="55">Working files</text>
+    <text class="body" x="165" y="83">Keep sources, overlays, masks</text>
+    <text class="body" x="165" y="105">and measurements.</text>
+  </g>
+  <g transform="translate(486 586)" class="light">
+    <rect width="330" height="124" rx="12" fill="#daf3eb" stroke="#58a992" stroke-width="1.5"/>
+    <text class="tag" x="165" y="25">PROJECT MCP</text>
+    <text class="title" x="165" y="55">Knowledge reader</text>
+    <text class="body" x="165" y="83">Resolves original sources,</text>
+    <text class="body" x="165" y="105">pages and illustrations.</text>
+  </g>
+  <path class="edge" d="M355 92 H482"/>
+  <text class="label" x="420" y="81">Request</text>
+  <path class="edge" d="M485 152 H358"/>
+  <text class="label" x="420" y="141">Result</text>
+  <path class="edge" d="M76 182 V312"/>
+  <text class="label" x="151" y="232">Run on miss</text>
+  <path class="edge" d="M308 315 V185"/>
+  <text class="label" x="230" y="282">Return IDs</text>
+  <path class="edge" d="M583 182 V312"/>
+  <text class="label" x="661" y="236">Index result</text>
+  <path class="edge" d="M747 315 V185"/>
+  <text class="label" x="684" y="285">Recall</text>
+  <path class="edge" d="M78 441 V582"/>
+  <text class="label" x="159" y="498">Save artifacts</text>
+  <path class="edge" d="M302 585 V444"/>
+  <text class="label" x="221" y="549">Read inputs</text>
+  <path class="edge" d="M799 182 H822 V524 H651 V582"/>
+  <text class="label" x="669" y="508">Resolve missing sources</text>
+</svg>

@@ -26,6 +26,8 @@ Choose the skills and AI agent in the installer.
 
 Then tell your agent to use those skills.
 
+See [How a drawing becomes engineering evidence](architecture/visual-evidence.html) for the architecture diagrams, current tools and proposed automatic workflow.
+
 ## License
 
 [MIT](https://github.com/leomrocha/3d-cad-modeling/blob/master/LICENSE) for project code and documentation.

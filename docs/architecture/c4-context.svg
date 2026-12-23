@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="655" viewBox="0 0 840 655" role="img" aria-labelledby="title description">
+  <title id="title">01   /   SYSTEM CONTEXT     •     PROPOSED WORKFLOW</title>
+  <desc id="description">The owner sets the goal. The workflow consults original sources, delivers results to the project and reports evidence and decisions.</desc>
+  <defs>
+    <marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5 0 10Z" fill="#435973"/></marker>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; text-anchor: middle; fill: #142e46 }
+      .tag { font-size: 13px; font-weight: bold; letter-spacing: 1.5px }
+      .title { font-size: 20px; font-weight: bold }
+      .body { font-size: 16px }
+      .label { font-size: 15px; font-weight: bold; fill: #314a61 }
+      .edge { stroke: #435973; stroke-width: 2; fill: none; marker-end: url(#end) }
+      .dark text { fill: white }
+    </style>
+  </defs>
+  <rect width="840" height="655" rx="16" fill="#f6f9fc"/>
+  <text class="tag" x="420" y="32">01   /   SYSTEM CONTEXT     •     PROPOSED WORKFLOW</text>
+  <g transform="translate(200 54)" class="light">
+    <rect width="440" height="124" rx="12" fill="#fff1d7" stroke="#dfae59" stroke-width="1.5"/>
+    <text class="tag" x="220" y="25">PERSON</text>
+    <text class="title" x="220" y="55">Project owner</text>
+    <text class="body" x="220" y="83">Chooses the goal, permitted actions</text>
+    <text class="body" x="220" y="105">and decisions to keep.</text>
+  </g>
+  <g transform="translate(200 251)" class="dark">
+    <rect width="440" height="124" rx="12" fill="#154367" stroke="#154367" stroke-width="1.5"/>
+    <text class="tag" x="220" y="25">SYSTEM</text>
+    <text class="title" x="220" y="55">Engineering workflow</text>
+    <text class="body" x="220" y="83">Finds evidence, selects a method</text>
+    <text class="body" x="220" y="105">and performs authorized work.</text>
+  </g>
+  <g transform="translate(24 502)" class="light">
+    <rect width="380" height="124" rx="12" fill="#e4f2fb" stroke="#6da0bf" stroke-width="1.5"/>
+    <text class="tag" x="190" y="25">EXTERNAL SYSTEM</text>
+    <text class="title" x="190" y="55">Source collection</text>
+    <text class="body" x="190" y="83">Original drawings, photographs,</text>
+    <text class="body" x="190" y="105">manuals and knowledge records.</text>
+  </g>
+  <g transform="translate(436 502)" class="light">
+    <rect width="380" height="124" rx="12" fill="#daf3eb" stroke="#58a992" stroke-width="1.5"/>
+    <text class="tag" x="190" y="25">EXTERNAL SYSTEM</text>
+    <text class="title" x="190" y="55">Project workspace</text>
+    <text class="body" x="190" y="83">Current model, measured results,</text>
+    <text class="body" x="190" y="105">reports and retained evidence.</text>
+  </g>
+  <path class="edge" d="M244 179 V247"/>
+  <text class="label" x="139" y="219">Sets scope</text>
+  <path class="edge" d="M596 250 V182"/>
+  <text class="label" x="707" y="211">Reports results</text>
+  <path class="edge" d="M285 376 V437 H214 V498"/>
+  <text class="label" x="146" y="422">Reads sources</text>
+  <path class="edge" d="M555 376 V437 H626 V498"/>
+  <text class="label" x="695" y="422">Saves results</text>
+</svg>
