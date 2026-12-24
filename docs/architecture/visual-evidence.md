@@ -94,6 +94,17 @@ python3 scripts/source_intake.py --revision "$SOURCE_INDEX" --component-job "$JO
 
 Inspect `attempts` and the overlay. Use `component_job.path` for planning. A second job can use its own link to the same observation. If every outline is clipped, a complete boundary check stays open. Supply a wider authorized view and repeat the request. Each view needs its own calibration for physical dimensions.
 
+For a planar estimate in millimetres, set `"require_calibrated_estimate": true` in the visual request. Source intake tries the next authorized view if calibration fails. Without a usable estimate, intake retains the pixel evidence and reports `PARTIAL`. Supply matching controls and retry with the same index. The planner verifies the estimate against the pixel artifact, controls identifier, units and digest before returning its reference.
+
+```mermaid
+flowchart LR
+    pixels[Saved contours in pixels] --> calibration[Check controls and error limit]
+    calibration -->|Within limit| estimate[Estimate in millimetres]
+    calibration -->|Missing or invalid controls| alternate[Try next authorized view]
+    estimate --> verify[Planner checks saved estimate and pixel reference]
+    pixels -->|Pixel task| ordinary[Planner checks pixel reference]
+```
+
 ## Read a result and correct it
 
 **Illustrative example.** The drawing shows a front face and a mounting slot. The photograph shows a pipe behind the pump. The project needs a front width and a rear clearance.

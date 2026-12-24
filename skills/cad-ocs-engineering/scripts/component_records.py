@@ -213,7 +213,29 @@ def required_visual_observations(job, *, job_path=None):
             artifact_hash = hashlib.sha256(artifact.read_bytes()).hexdigest()
             if artifact_hash != receipt.get('sha256'):
                 raise RecordError('Visual observation artifact changed: ' + ident)
-            resolved.append(dict(id=ident, path=str(artifact), sha256=artifact_hash,
+            estimate = {}
+            if row.get('require_calibrated_estimate') is True:
+                pointer = row.get('estimate')
+                if not isinstance(pointer, dict):
+                    raise RecordError('Required calibrated estimate unavailable: ' + ident)
+                controls = pointer.get('controls_sha256')
+                if (not isinstance(controls, str) or len(controls) != 24
+                        or any(c not in '0123456789abcdef' for c in controls)
+                        or pointer.get('artifact') != 'estimates/' + controls + '/estimates.json'):
+                    raise RecordError('Invalid calibrated estimate reference: ' + ident)
+                location = receipt_path.parent / pointer['artifact']
+                if location.resolve() != receipt_path.resolve().parent / pointer['artifact']:
+                    raise RecordError('Invalid calibrated estimate location: ' + ident)
+                data = location.read_bytes()
+                if hashlib.sha256(data).hexdigest() != pointer.get('sha256'):
+                    raise RecordError('Calibrated estimate changed: ' + ident)
+                saved = json.loads(data)
+                if (not isinstance(saved, dict) or saved.get('source_features_sha256') != artifact_hash
+                        or saved.get('controls_sha256') != controls
+                        or saved.get('units') != 'mm' or pointer.get('units') != 'mm'):
+                    raise RecordError('Calibrated estimate scope differs: ' + ident)
+                estimate['estimate'] = dict(pointer, artifact=str(location))
+            resolved.append(dict(id=ident, path=str(artifact), sha256=artifact_hash, **estimate,
                                  units=receipt['units'], permitted_use=receipt['permitted_use'],
                                  dependencies=receipt.get('dependencies', [])))
         except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:

@@ -337,6 +337,25 @@ class IntakeTests(unittest.TestCase):
                         self.assertEqual(corrected['observation_id'], visual['observation_id'])
                         estimates.append(json.loads(Path(corrected['estimate']['artifact']).read_text())['features'])
                     self.assertNotEqual(*estimates)
+                    calibrated_request = dict(primary, **rear, require_calibrated_estimate=True)
+                    for bad in (None, dict(controls, source_sha256='wrong'), dict(controls, held_mm=[[25,25]])):
+                        trial = dict(calibrated_request, calibration_controls=bad)
+                        partial = intake.process_visual(index, out, trial)
+                        self.assertEqual(partial['state'], 'PARTIAL')
+                        missing_link = intake.publish_component_job(job_path, partial['required_observation'], out)['path']
+                        with self.assertRaisesRegex(RecordError, 'estimate unavailable'):
+                            required_visual_observations(load_component_job(missing_link)[0], job_path=missing_link)
+                        trial['alternate_views'] = [dict(rear, calibration_controls=controls)]
+                        chosen = intake.process_visual(index, out, trial)
+                        self.assertEqual([x['state'] for x in chosen['attempts']], ['PARTIAL', 'COMPLETE'])
+                        self.assertEqual(chosen['observation_id'], visual['observation_id'])
+                        success = intake.publish_component_job(job_path, chosen['required_observation'], out)['path']
+                        consumed, = required_visual_observations(load_component_job(success)[0], job_path=success)
+                        self.assertEqual(consumed['estimate'], corrected['estimate'])
+                    Path(corrected['estimate']['artifact']).write_bytes(b'changed')
+                    with self.assertRaisesRegex(RecordError, 'estimate changed'):
+                        required_visual_observations(load_component_job(success)[0], job_path=success)
+                    self.assertEqual(required_visual_observations(load_component_job(first)[0], job_path=first)[0]['units'], 'px')
                     trace.assert_not_called()
                 second_job.write_text(json.dumps(dict(job, job_id='corrected')))
                 with self.assertRaisesRegex(RecordError, 'revision changed'):

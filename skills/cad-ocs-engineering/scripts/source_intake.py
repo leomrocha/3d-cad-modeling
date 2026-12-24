@@ -251,6 +251,8 @@ def _process_view(index_path, index, output_dir, request):
         return {'state': 'FAILED', 'diagnostic': 'threshold must be an integer in [0,255]'}
     if type(request['dark']) is not bool:
         return {'state': 'FAILED', 'diagnostic': 'dark must be boolean foreground polarity'}
+    if 'require_calibrated_estimate' in request and type(request['require_calibrated_estimate']) is not bool:
+        return {'state': 'FAILED', 'diagnostic': 'require_calibrated_estimate must be boolean'}
     if 'require_complete_boundary' in request and type(request['require_complete_boundary']) is not bool:
         return {'state': 'FAILED', 'diagnostic': 'require_complete_boundary must be boolean'}
     if any(not isinstance(request[key], str) or not request[key].strip()
@@ -339,6 +341,9 @@ def _visual_result(folder, manifest, observation_id, request, index, index_path)
         result['diagnostic'] = ('Pixel evidence saved; contour boundary touches region_px edge '
                                 + '(feature IDs: ' + ', '.join(map(str, clipped))
                                 + '); expand region_px to check boundary visibility.')
+    if request.get('require_calibrated_estimate'):
+        evidence_ref['require_calibrated_estimate'] = True
+        result['state'] = 'PARTIAL'
     controls = request.get('calibration_controls')
     if controls is None:
         result['estimate'] = None
@@ -352,6 +357,8 @@ def _visual_result(folder, manifest, observation_id, request, index, index_path)
             raise ValueError('calibration_controls.source_sha256 must match saved source pixels')
         estimate_key = digest(json.dumps(controls, sort_keys=True, separators=(',', ':')).encode())[:24]
         estimate_folder = folder / 'estimates' / estimate_key
+        if estimate_folder.is_symlink():
+            raise ValueError('Estimate must stay inside the observation directory')
         if estimate_folder.exists():
             estimate_path = estimate_folder / 'estimates.json'
             receipt_path = estimate_folder / 'receipt.json'
@@ -377,8 +384,11 @@ def _visual_result(folder, manifest, observation_id, request, index, index_path)
         estimate_path = estimate_folder / 'estimates.json'
         result['estimate'] = {'artifact': str(estimate_path), 'sha256': digest(estimate_path.read_bytes()),
                               'units': 'mm', 'controls_sha256': estimate_key}
+        if request.get('require_calibrated_estimate'):
+            evidence_ref['estimate'] = dict(result['estimate'], artifact=estimate_path.relative_to(folder).as_posix())
         if not clipped:
-            result['diagnostic'] = 'Pixel evidence reused; calibrated estimate available.'
+            result['state'] = 'COMPLETE'
+            result['diagnostic'] = 'Calibrated estimate available for the saved pixels.'
     except Exception as error:
         result['estimate'] = None
         result['diagnostic'] = 'Pixel evidence saved; physical estimate unavailable: ' + str(error)

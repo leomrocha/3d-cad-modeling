@@ -44,7 +44,7 @@
     },
     "scripts/component_records.py": {
       "source": "scripts/component_records.py",
-      "sha256": "b1f73c2135e2b94263acf114a6f8aa9da95fa8c7d0a1ced49e5f0d29c5788804"
+      "sha256": "eaafed24c7f0e53e57ab69c24b7ada52361d6afdf11c027c9cded7cb81131982"
     },
     "scripts/dxf_inspect.py": {
       "source": "scripts/dxf_inspect.py",
