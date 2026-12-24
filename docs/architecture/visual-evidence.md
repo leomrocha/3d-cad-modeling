@@ -9,7 +9,7 @@ Suppose you need to fit a pump inside a machine. You have a drawing, a photograp
 
 **What works today.** The 3dmodeling scripts can register sources, extract contours, process local detections and masks, rank suitable views and calculate measurements from supplied references. Source intake dispatches a scoped raster request using a named source, page label, feature ID, pixel region, threshold and foreground polarity. It verifies the published source revision, saves or reuses the pixel contours and overlay, and reports missing calibration separately. Its result includes an evidence receipt with the artifact digest, units, permitted use and dependencies. A component job can list the receipt ID in `required_observations`; `model_plan.py` verifies the receipt and artifact before returning it to the caller. Availability depends on installed dependencies and permissions.
 
-**Integration boundary.** Source intake and component-job retrieval now support one retained local raster observation path. The project caller still supplies the authorized region and request, and stage route evidence still binds the returned observation ID to its path and digest. Installing the modeling skills alone does not activate automatic discovery or route updates.
+**Integration boundary.** The project supplies authorized local views and regions. Intake tries the listed views in order and links each consuming job to the selected observation. The caller binds the observation ID to its path and digest in the stage evidence.
 
 ## What to ask for
 
@@ -85,6 +85,14 @@ The script writes `features.json` and `overlay.png`. The JSON identifies the ori
 The command above ends at the two files. Source intake can instead publish the evidence receipt and a component job can retrieve it by ID after checking the artifact digest and permitted use. A physical measurement also needs scale and geometry evidence.
 
 For a completed source index, `source_intake.py --revision SOURCE_INDEX --visual-request REQUEST --visual-output DIRECTORY` uses the same operation without creating a new intake. The saved pixel identity excludes calibration controls. A matching request reuses the contour evidence; controls with source hash, independent held-out points and a residual limit produce a separate millimetre estimate. A missing or invalid control leaves the pixel evidence and reports the exact calibration issue.
+
+For example, the pump job can include a `visual_request` for its listed port feature. If the front crop clips the port, add `"alternate_views": [{"source_id":"rear","page":"rear","region_px":[10,10,80,80]}]` to the request. These illustrative pixel coordinates assume the registered rear image contains the port in that region. Set `require_complete_boundary` to true for a closed outline.
+
+```sh
+python3 scripts/source_intake.py --revision "$SOURCE_INDEX" --component-job "$JOB" --visual-output "$DIRECTORY"
+```
+
+Inspect `attempts` and the overlay. Use `component_job.path` for planning. A second job can use its own link to the same observation. If every outline is clipped, a complete boundary check stays open. Supply a wider authorized view and repeat the request. Each view needs its own calibration for physical dimensions.
 
 ## Read a result and correct it
 

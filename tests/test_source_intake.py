@@ -235,4 +235,116 @@ class IntakeTests(unittest.TestCase):
             required_visual_observations(clipped_job, job_path=clipped_link['path'])
 
 
+    @unittest.skipUnless(importlib.util.find_spec('cv2') and importlib.util.find_spec('numpy'),
+                         'optional OpenCV and NumPy')
+    def test_scoped_component_views_through_consumer_and_corrected_controls(self):
+        import contextlib
+        import io
+        import cv2
+        import numpy as np
+        import raster_features
+        from component_records import load_component_job, required_visual_observations, RecordError
+        for feature, dark, clip in [('flange', True, [44, 38, 18, 19]),
+                                    ('window', False, [35, 40, 26, 9]),
+                                    ('gusset', True, [40, 45, 28, 16])]:
+            with self.subTest(feature=feature):
+                root = self.root / feature
+                root.mkdir()
+                out = root / 'observations'
+                spec = copy.deepcopy(self.spec)
+                spec['job_name'] = feature
+                spec['scope']['authorized_paths'] = [str(root)]
+                spec['sources'] = []
+                for label in ('front', 'rear'):
+                    image = np.full((100, 100), 255 if dark else 0, np.uint8)
+                    color = 0 if dark else 255
+                    if feature == 'flange':
+                        cv2.circle(image, (50, 50), 22, color, -1)
+                    elif feature == 'window':
+                        cv2.rectangle(image, (28, 30), (64, 59), color, -1)
+                    else:
+                        cv2.fillConvexPoly(image, np.array([[25, 70], [50, 22], [75, 70]]), color)
+                    if label == 'front':
+                        image[0, 0] = 100
+                    src = root / (label + '.png')
+                    self.assertTrue(cv2.imwrite(str(src), image))
+                    spec['sources'].append(dict(self.spec['sources'][0], id=label, page=label, locator=str(src)))
+                spec['sources'].append(dict(self.spec['sources'][0], kind='url', id='web',
+                                            locator='https://example.invalid/forbidden'))
+                primary = dict(source_id='front', page='front', feature_id=feature,
+                               permitted_use=feature + ' outline', region_px=clip, units='px',
+                               threshold=127, dark=dark, require_complete_boundary=True)
+                rear = dict(source_id='rear', page='rear', region_px=[10, 10, 80, 80])
+                request = dict(primary, alternate_views=[
+                    None, dict(rear, permitted_use='other'), dict(rear, source_id='web'),
+                    dict(rear, page='wrong'), dict(rear, region_px=[0]), rear, dict(rear, dark=not dark)])
+                job = dict(features=[{'id': feature}], job_id='first', visual_request=request)
+                job_path = root / 'job.json'
+                job_path.write_text(json.dumps(job))
+                inp = root / 'input.json'
+                inp.write_text(json.dumps(spec))
+                with (patch('socket.socket.connect', side_effect=AssertionError('network')) as network,
+                      patch.object(raster_features, 'trace', wraps=raster_features.trace) as trace):
+                    result = intake.run(inp, root / 'intake', visual_output=out, component_job=job_path)
+                    self.assertEqual(trace.call_count, 2, result)
+                    network.assert_not_called()
+                index = Path(result['revision']) / 'source-index.json'
+                visual = result['visual']
+                self.assertEqual([x['state'] for x in visual['attempts']], ['PARTIAL'] + ['FAILED']*5 + ['COMPLETE'])
+                self.assertEqual(visual['source_id'], 'rear')
+                self.assertIsNone(visual['estimate'])
+                first = result['component_job']['path']
+                second_job = root / 'second.json'
+                second_job.write_text(json.dumps(dict(job, job_id='inspection')))
+                record = out / visual['required_observation']['record_path']
+                record.unlink()  # simulate a lost pointer in this synthetic fixture
+                with patch.object(raster_features, 'trace', side_effect=AssertionError('re-extracted')) as trace:
+                    denied = intake.process_visual(index, out, dict(primary, **rear, permitted_use='unrelated'))
+                    self.assertEqual(denied['state'], 'FAILED')
+                    self.assertFalse(record.exists())
+                    stdout = io.StringIO()
+                    with contextlib.redirect_stdout(stdout):
+                        status = intake.main(['--revision', str(index), '--component-job', str(second_job),
+                                              '--visual-output', str(out)])
+                    self.assertEqual(status, 0, stdout.getvalue())
+                    second = json.loads(stdout.getvalue())['component_job']['path']
+                    self.assertNotEqual(first, second)
+                    for link in (first, second):
+                        loaded, _ = load_component_job(link)
+                        observation, = required_visual_observations(loaded, job_path=link)
+                        self.assertEqual(observation['id'], visual['observation_id'])
+                        self.assertEqual(observation['units'], 'px')
+                        self.assertEqual(observation['sha256'], visual['sha256'])
+                    limited = intake.process_visual(index, out, dict(primary, alternate_views=[
+                        {k: primary[k] for k in ('page','source_id','region_px')}, dict(rear, source_id='missing')]))
+                    self.assertEqual(limited['state'], 'PARTIAL')
+                    self.assertEqual(limited['attempts'][1]['state'], 'SKIPPED')
+                    link = intake.publish_component_job(job_path, limited['required_observation'], out)['path']
+                    with self.assertRaisesRegex(RecordError, 'boundary is partial'):
+                        required_visual_observations(load_component_job(link)[0], job_path=link)
+                    controls = dict(source_sha256=visual['source_sha256'], pixels=[[0,0],[90,0],[90,90],[0,90]],
+                                    held_pixels=[[45,45]], limit_mm=0.01)
+                    estimates = []
+                    for scale in (10, 15):
+                        controls.update(plane_mm=[[0,0],[scale,0],[scale,scale],[0,scale]],
+                                        held_mm=[[scale/2, scale/2]])
+                        for bad in (dict(source_sha256='wrong'), dict(held_pixels=[[0,0]]), dict(held_mm=[[25,25]])):
+                            missing = intake.process_visual(index, out, dict(primary, **rear,
+                                calibration_controls=dict(controls, **bad)))
+                            self.assertIsNone(missing['estimate'])
+                            self.assertEqual(missing['sha256'], visual['sha256'])
+                        corrected = intake.process_visual(index, out, dict(primary, **rear, calibration_controls=controls))
+                        self.assertEqual(corrected['observation_id'], visual['observation_id'])
+                        estimates.append(json.loads(Path(corrected['estimate']['artifact']).read_text())['features'])
+                    self.assertNotEqual(*estimates)
+                    trace.assert_not_called()
+                second_job.write_text(json.dumps(dict(job, job_id='corrected')))
+                with self.assertRaisesRegex(RecordError, 'revision changed'):
+                    load_component_job(second)
+                with self.assertRaisesRegex(ValueError, 'changed during'):
+                    intake.publish_component_job(second_job, visual['required_observation'], out,
+                                                 expected_job_sha256='old')
+                self.assertEqual(load_component_job(first)[0]['job_id'], 'first')
+
+
 if __name__=='__main__':unittest.main()

@@ -788,7 +788,7 @@
     },
     "scripts/source_intake.py": {
       "source": "scripts/source_intake.py",
-      "sha256": "1a509a7b991aa47eecdfb35bf0db679614789394be8e23d1f549eeab812bdef5"
+      "sha256": "3ac1568501182dfb5685388c054c863bbad7e9f56e07921ea9257a468084d7b8"
     },
     "scripts/source_metadata.py": {
       "source": "scripts/source_metadata.py",

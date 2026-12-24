@@ -161,12 +161,13 @@ def _evidence_record(folder, manifest, observation_id, request):
             'dependencies': manifest['dependencies']}
 
 
-def publish_component_job(job_path, observation, output_dir):
+def publish_component_job(job_path, observation, output_dir, *, expected_job_sha256=None):
     """Publish a compact, digest-bound sidecar for one component job observation."""
     job_path = Path(job_path).resolve()
     before = observe_file(job_path)
     job = parse_json(job_path.read_text(encoding='utf-8'))
-    if observe_file(job_path)['sha256'] != before['sha256']:
+    if (observe_file(job_path)['sha256'] != before['sha256']
+            or expected_job_sha256 is not None and before['sha256'] != expected_job_sha256):
         raise ValueError('Component job changed during visual handoff')
     feature_id = observation.get('feature_id')
     features = job.get('features')
@@ -176,7 +177,6 @@ def publish_component_job(job_path, observation, output_dir):
     ):
         raise ValueError('Visual feature_id does not identify a component job feature')
     target_root = Path(output_dir).resolve()
-    target = target_root / ('component-job-' + observation['id'] + '.json')
     encoded = json.dumps({
         'record_type': 'component_visual_observation_link',
         'component_job_path': os.path.relpath(job_path, target_root),
@@ -184,19 +184,61 @@ def publish_component_job(job_path, observation, output_dir):
         'required_observations': [observation['id']],
         'visual_observations': [observation],
     }, indent=2, ensure_ascii=False, allow_nan=False) + '\n'
-    if target.exists():
-        if target.read_text(encoding='utf-8') != encoded:
+    # One observation can serve distinct jobs, revisions and boundary requirements.
+    legacy = target_root / ('component-job-' + observation['id'] + '.json')
+    target = target_root / ('component-job-' + digest(encoded.encode())[:32] + '.json')
+    if legacy.is_file() and legacy.read_bytes() == encoded.encode():
+        target = legacy
+    try:
+        with target.open('x', encoding='utf-8') as stream:
+            stream.write(encoded)
+    except FileExistsError:
+        if target.read_bytes() != encoded.encode():
             raise ValueError('Linked component job output already exists with different contents')
-    else:
-        target.write_text(encoded, encoding='utf-8')
     return {'path': str(target), 'sha256': digest(target.read_bytes()),
             'parent_job_sha256': before['sha256'], 'required_observation_id': observation['id']}
 
 
 def process_visual(source_index_path, output_dir, request):
-    """Extract or reuse authorized pixel evidence from a completed revision."""
+    """Try only the registered local views explicitly supplied for this feature."""
     index_path = Path(source_index_path).resolve()
     index = verify_revision(index_path)
+    if not isinstance(request, dict) or 'alternate_views' not in request:
+        return _process_view(index_path, index, output_dir, request)
+    primary = dict(request)
+    views = primary.pop('alternate_views')
+    if not isinstance(views, list):
+        return {'state': 'FAILED', 'diagnostic': 'alternate_views must be a list'}
+    allowed = {'source_id', 'page', 'region_px', 'threshold', 'dark', 'calibration_controls'}
+    attempts, seen = [], set()
+    best = None
+    for pos, view in enumerate([primary, *views]):
+        if pos and (not isinstance(view, dict) or set(view) - allowed
+                    or not {'source_id', 'page', 'region_px'} <= view.keys()):
+            attempts.append({'index': pos, 'state': 'FAILED',
+                             'diagnostic': 'Invalid alternate view fields or scope override'})
+            continue
+        # A scale for one source must never carry over to another view.
+        candidate = {k: v for k, v in primary.items() if k != 'calibration_controls'}
+        candidate.update(view)
+        key = json.dumps(candidate, sort_keys=True)
+        if key in seen:
+            attempts.append({'index': pos, 'state': 'SKIPPED', 'diagnostic': 'Duplicate view'})
+            continue
+        seen.add(key)
+        result = _process_view(index_path, index, output_dir, candidate)
+        attempts.append({'index': pos, 'source_id': candidate.get('source_id'),
+                         'page': candidate.get('page'), 'region_px': candidate.get('region_px'),
+                         **{k: result[k] for k in ('state', 'observation_id', 'diagnostic') if k in result}})
+        if best is None or (result['state'] == 'PARTIAL' and best['state'] == 'FAILED'):
+            best = result
+        if result['state'] == 'COMPLETE':
+            best = result
+            break
+    return dict(best, attempts=attempts)
+
+
+def _process_view(index_path, index, output_dir, request):
     required = ('source_id', 'page', 'feature_id', 'region_px', 'threshold',
                 'dark', 'permitted_use', 'units')
     if not isinstance(request, dict) or any(key not in request for key in required):
@@ -238,12 +280,16 @@ def process_visual(source_index_path, output_dir, request):
     identity = _visual_identity(index_path, index, request, source)
     observation_id = digest(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode())[:24]
     folder = Path(output_dir).resolve() / observation_id
+    if folder.is_symlink() or (folder / 'estimates').is_symlink():
+        return {'state': 'FAILED', 'diagnostic': 'Visual output must stay under its authorized directory'}
     names = ('features.json', 'overlay.png')
     if folder.exists():
         try:
             manifest = _check_artifacts(folder, names)
             if manifest['identity'] != identity:
                 raise ValueError('Saved visual identity differs')
+            if any(manifest.get(k) != request[k] for k in ('permitted_use', 'units')):
+                raise ValueError('Saved visual use or units differ')
             return _visual_result(folder, manifest, observation_id, request, index, index_path)
         except (OSError, KeyError, ValueError, TypeError) as error:
             return {'state': 'FAILED', 'observation_id': observation_id,
@@ -390,6 +436,20 @@ def scope_markdown(index):
             'Source observations, corrections and conflicts: source-index.json\n')
 
 
+def _job_request(job_path):
+    raw = Path(job_path).read_bytes()
+    job = parse_json(raw.decode('utf-8'))
+    if not isinstance(job, dict) or not isinstance(job.get('features'), list):
+        raise ValueError('Component job needs a feature list')
+    request = job.get('visual_request')
+    if not isinstance(request, dict) or not any(
+        isinstance(f, dict) and f.get('id', f.get('name')) == request.get('feature_id')
+        for f in job.get('features', [])
+    ):
+        raise ValueError('Component job needs a visual_request for a listed feature')
+    return request, digest(raw)
+
+
 def run(input_path, output, visual_request=None, visual_output=None, component_job=None):
     started=time.perf_counter();input_path=Path(input_path).resolve();output=Path(output).absolute()
     before=observe_file(input_path);raw=input_path.read_bytes();spec=validate(parse_json(raw.decode('utf-8')))
@@ -415,14 +475,18 @@ def run(input_path, output, visual_request=None, visual_output=None, component_j
         os.rename(stage,output/'revision')
         result = {'state':'COMPLETE','revision':str(output/'revision'),
                   'source_count':len(index['sources']),'elapsed_seconds':receipt['elapsed_seconds']}
-        if visual_request is not None:
+        if visual_request is not None or (component_job is not None and visual_output is not None):
             try:
+                job_hash = None
+                if visual_request is None:
+                    visual_request, job_hash = _job_request(component_job)
                 result['visual'] = process_visual(output/'revision'/'source-index.json',
                                                   visual_output, visual_request)
                 if component_job is not None and result['visual']['state'] in ('COMPLETE', 'PARTIAL'):
                     try:
                         result['component_job'] = publish_component_job(
-                            component_job, result['visual']['required_observation'], visual_output)
+                            component_job, result['visual']['required_observation'], visual_output,
+                            expected_job_sha256=job_hash)
                     except (OSError, ValueError, KeyError, TypeError) as error:
                         result['component_job'] = {'state': 'FAILED', 'diagnostic': str(error)}
             except Exception as error:
@@ -446,27 +510,30 @@ def main(argv=None):
                    help='Publish a compact linked job sidecar for this visual observation')
     args=p.parse_args(argv)
     try:
-        if bool(args.visual_request) != bool(args.visual_output):
-            raise ValueError('--visual-request and --visual-output must be supplied together')
-        if args.component_job and not args.visual_request:
-            raise ValueError('--component-job requires a visual request')
+        if bool(args.visual_request or args.component_job) != bool(args.visual_output):
+            raise ValueError('--visual-output requires --visual-request or --component-job and vice versa')
+        request = parse_json(args.visual_request.read_text(encoding='utf-8')) if args.visual_request else None
+        if args.visual_request and not isinstance(request, dict):
+            raise ValueError('Visual request must be a JSON object')
         if args.revision:
-            if args.input or args.output or not args.visual_request:
+            if args.input or args.output or not args.visual_output:
                 raise ValueError('--revision requires visual request/output and excludes --input/--output')
-            result = process_visual(args.revision, args.visual_output,
-                                    parse_json(args.visual_request.read_text(encoding='utf-8')))
+            job_hash = None
+            if not args.visual_request:
+                request, job_hash = _job_request(args.component_job)
+            result = process_visual(args.revision, args.visual_output, request)
             if args.component_job and result['state'] in ('COMPLETE', 'PARTIAL'):
                 try:
                     result['component_job'] = publish_component_job(
-                        args.component_job, result['required_observation'], args.visual_output)
+                        args.component_job, result['required_observation'], args.visual_output,
+                        expected_job_sha256=job_hash)
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     result['component_job'] = {'state': 'FAILED', 'diagnostic': str(error)}
-            print(json.dumps(result,ensure_ascii=False));return 0 if result['state']=='COMPLETE' else 2
+            print(json.dumps(result,ensure_ascii=False))
+            return 0 if result['state']=='COMPLETE' and result.get('component_job', {}).get('state') != 'FAILED' else 2
         if not args.input or not args.output:
             raise ValueError('--input and --output are required for new intake')
-        request = parse_json(args.visual_request.read_text(encoding='utf-8')) if args.visual_request else None
-        result = run(args.input,args.output,request,args.visual_output if request is not None else None,
-                     args.component_job)
+        result = run(args.input,args.output,request,args.visual_output,args.component_job)
         print(json.dumps(result,ensure_ascii=False));return 0
     except (SourceConflict,RecordError) as error:
         print(json.dumps({'state':'FAILED','error':str(error)}));return 1

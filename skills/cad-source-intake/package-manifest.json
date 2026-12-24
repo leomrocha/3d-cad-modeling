@@ -12,7 +12,7 @@
     },
     "SKILL.md": {
       "source": "SKILL.md",
-      "sha256": "b85ff22874e23030c76937bd3bc5db78c43ff77e981bdf6dfd604912b3034e4a"
+      "sha256": "3e982e656142e60c2e3b03d799ef864cc771a2f21870cf7d418f73a4553af284"
     },
     "references/modeling-operation-selection.md": {
       "source": "references/modeling-operation-selection.md",
@@ -80,7 +80,7 @@
     },
     "scripts/source_intake.py": {
       "source": "scripts/source_intake.py",
-      "sha256": "1a509a7b991aa47eecdfb35bf0db679614789394be8e23d1f549eeab812bdef5"
+      "sha256": "3ac1568501182dfb5685388c054c863bbad7e9f56e07921ea9257a468084d7b8"
     },
     "scripts/step_placements.py": {
       "source": "scripts/step_placements.py",
